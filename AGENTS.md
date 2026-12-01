@@ -73,3 +73,11 @@
 - `src/koubo/audio.py`：先降噪后轻压的自适应 STFT Wiener 人声母带、5 套情绪 BGM 与多段交叉淡化、Vocal Pocket EQ 挖槽、17 类物理材质拟真微音效（含 Round-Robin 微变体与人声活跃动态避让，支持 `assets/audio/custom/` 真实 Foley 覆盖）。
 - `src/koubo/graphics.py` / `compose.py` / `jianying.py`：项目专属 `stage.html` 优先加载、按需透明背景叠层、四层混合合成 + Punch Zoom 微推镜与剪映独立 B-roll 多轨草稿导出。
 - `src/koubo/qa.py`：8 维自动化质量门禁（`qa_report.json`）与带四类画面占比仪表盘的审片接触表（`contact_sheet.jpg` / `contact_sheet.html`）。
+
+## 4. 本地模板库与知识库（`vendor/`，已加入 `.gitignore`）
+
+制作新视频前，**先检索本地现成模板库，再按需扩展定制**，禁止无视现有模板盲目重造简陋页面，也**严禁在用户未提供实拍素材时为了凑比例硬塞不相干的照片或空镜（不矫枉过正，一切服务内容表达）**：
+
+- **内置通用模板库**：`templates/stage.html`（16 套开箱动效原语：`person_callout`、`kinetic_hero`、`chapter_bumper`、`myth_buster`、`browser_agent`、`social_feed_sim`、`speed_race`、`radar_to_sheet`、`split_showcase`、`counter_equation`、`pipeline`、`compare`、`metrics` 等）。
+- **阿杜动效模板库**：`vendor/adu-motion-video/`（6 大类 11 种风格、13 套现成模板包 `packs/` + 机器目录 `references/template-catalog.json` + 本地可视化画廊 `examples/gallery/index.html`，底层同样采用 `window.renderAt(t)` + Playwright）。
+- **人类视频创作知识库**：`vendor/human-video-knowledge/`（收录 3,567 份清单 / 449 个上游开源剪辑与动效项目资料，按需检索 `COLLECTION.json` 与 `upstream/` 作为节奏与分镜参考，禁止整库塞进上下文）。

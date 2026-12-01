@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 from pathlib import Path
 from typing import Any
+
+from PIL import Image
 
 from pyJianYingDraft import (
     AudioMaterial,
@@ -337,6 +340,21 @@ def _make_broll_clip_and_mask(
     return ClipSettings(alpha=alpha, scale_x=base_scale, scale_y=base_scale, transform_x=tx, transform_y=ty), mask_cfg, base_scale
 
 
+def _ensure_jianying_compatible_image(src_path: Path, cache_dir: Path) -> Path:
+    """确保静态 B-roll 图片格式与扩展名匹配（兼容 Openverse 返回 WebP 伪装 .jpg 导致 MediaInfo 宽高为空）。"""
+    ext = src_path.suffix.lower()
+    with Image.open(src_path) as im:
+        fmt = (im.format or "").upper()
+        if (fmt == "JPEG" and ext in (".jpg", ".jpeg")) or (fmt == "PNG" and ext == ".png"):
+            return src_path
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        digest = hashlib.sha1(str(src_path.resolve()).encode("utf-8")).hexdigest()[:8]
+        out_png = cache_dir / f"{src_path.stem}_{digest}_jy.png"
+        if not out_png.is_file() or out_png.stat().st_mtime < src_path.stat().st_mtime:
+            im.convert("RGBA" if im.mode in ("RGBA", "LA") else "RGB").save(out_png, format="PNG")
+        return out_png
+
+
 def _append_broll_layer_tracks(
     script: Any,
     layer_clips: list[dict[str, Any]],
@@ -369,7 +387,7 @@ def _append_broll_layer_tracks(
         if clip["actual_kind"] == "video":
             mat_path = prepare_broll_video_clip(clip, broll_cache_dir, fps=fps)
         else:
-            mat_path = src_path
+            mat_path = _ensure_jianying_compatible_image(src_path, broll_cache_dir)
 
         key = str(mat_path.resolve())
         if key not in broll_mats:

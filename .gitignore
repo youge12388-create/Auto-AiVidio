@@ -30,6 +30,7 @@ assets/broll_library/*/*
 
 # 本地工具二进制与临时缓存
 tools/
+vendor/
 output/
 *.log
 .DS_Store
