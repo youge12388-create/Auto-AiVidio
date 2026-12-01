@@ -1,0 +1,6 @@
+faster-whisper>=1.0.3
+playwright>=1.48.0
+opencv-python-headless>=4.10.0
+numpy>=1.26.0
+pillow>=10.4.0
+pyJianYingDraft>=0.3.1

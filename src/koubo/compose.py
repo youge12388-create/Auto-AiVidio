@@ -1,0 +1,1219 @@
+"""视频合成模块：图形底图 + 平滑缩放移动人物窗口 + PIL 黑底字幕。"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import time
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+from .audio import render_mixed_audio
+from .config import (
+    DEFAULT_FONT_PATH,
+    DEFAULT_FPS,
+    DEFAULT_HEIGHT,
+    DEFAULT_WIDTH,
+    SLOTS,
+    STAGE_HTML_PATH,
+    TOP_BAR_HEIGHT,
+    resolve_ffmpeg_binaries,
+)
+from .graphics import render_graphics_frames
+from .media import MediaClipTrack
+from .probe import probe_video
+
+
+def _clamp(v: float, lo: float, hi: float) -> float:
+    return lo if v < lo else hi if v > hi else v
+
+
+def _ease_in_out_cubic(x: float) -> float:
+    x = _clamp(x, 0.0, 1.0)
+    return 4 * x * x * x if x < 0.5 else 1 - ((-2 * x + 2) ** 3) / 2
+
+
+def _ease_out_back(x: float) -> float:
+    x = _clamp(x, 0.0, 1.0)
+    c1 = 1.70158
+    c3 = c1 + 1.0
+    return 1.0 + c3 * ((x - 1.0) ** 3) + c1 * ((x - 1.0) ** 2)
+
+
+def _lerp(a: float, b: float, k: float) -> float:
+    return a + (b - a) * k
+
+
+def _resolve_slot_center(slot: Any, canvas_w: int, canvas_h: int) -> tuple[float, float]:
+    if isinstance(slot, (list, tuple)) and len(slot) == 2:
+        return float(slot[0]), float(slot[1])
+    if isinstance(slot, str) and slot in SLOTS:
+        cx, cy = SLOTS[slot]
+        return float(cx), float(cy)
+    return float(canvas_w) * 0.2, float(canvas_h) * 0.72
+
+
+def _cover_crop_rect(
+    src_w: int,
+    src_h: int,
+    canvas_w: int,
+    canvas_h: int,
+    face: dict[str, Any],
+) -> tuple[float, float, float, float]:
+    """计算按 cover 模式铺满目标宽高比时的源裁切矩形 (sx, sy, sw, sh)。"""
+    face_cx = float(face.get("cx", 0.5))
+    face_cy = float(face.get("cy", 0.4))
+    target_ar = canvas_w / canvas_h
+    src_ar = src_w / src_h
+    if src_ar > target_ar:
+        sh = float(src_h)
+        sw = sh * target_ar
+        sx = _clamp(face_cx * src_w - sw / 2.0, 0.0, max(0.0, src_w - sw))
+        sy = 0.0
+    else:
+        sw = float(src_w)
+        sh = sw / target_ar
+        sx = 0.0
+        sy = _clamp(face_cy * src_h - sh * 0.45, 0.0, max(0.0, src_h - sh))
+    return sx, sy, sw, sh
+
+
+def _resolve_stage_html(proj: Path, storyboard: dict[str, Any]) -> Path:
+    """优先使用工程专属 stage.html（或 meta.stage_html），不存在时回退全局默认模板。"""
+    meta = storyboard.get("meta") or {}
+    custom = meta.get("stage_html")
+    if custom:
+        candidate = (proj / str(custom)).resolve()
+        if candidate.is_file():
+            return candidate
+    local_stage = proj / "stage.html"
+    if local_stage.is_file():
+        return local_stage
+    return STAGE_HTML_PATH
+
+
+def _apply_zoom_to_crop(
+    crop: tuple[float, float, float, float],
+    zoom: float,
+    src_w: int,
+    src_h: int,
+    face: dict[str, Any],
+) -> tuple[float, float, float, float]:
+    """以人脸为中心对源裁切框做微推镜（Punch Zoom），不超出原片边界。"""
+    z = _clamp(float(zoom), 1.0, 1.5)
+    if z <= 1.001:
+        return crop
+    sx, sy, sw, sh = crop
+    nw = max(32.0, sw / z)
+    nh = max(32.0, sh / z)
+    face_cx = float(face.get("cx", 0.5)) * src_w
+    face_cy = float(face.get("cy", 0.4)) * src_h
+    # 焦点柔和拉向人脸中心与原裁切中心之间，避免画面大幅跳动
+    cur_cx = sx + sw * 0.5
+    cur_cy = sy + sh * 0.5
+    focus_x = _lerp(cur_cx, face_cx, 0.55)
+    focus_y = _lerp(cur_cy, face_cy, 0.55)
+    nx = _clamp(focus_x - nw * 0.5, 0.0, max(0.0, float(src_w) - nw))
+    ny = _clamp(focus_y - nh * 0.5, 0.0, max(0.0, float(src_h) - nh))
+    return nx, ny, nw, nh
+
+
+def _compute_kf_state(
+    kf: dict[str, Any],
+    src_w: int,
+    src_h: int,
+    canvas_w: int,
+    canvas_h: int,
+    face: dict[str, Any],
+    topbar_h: int = TOP_BAR_HEIGHT,
+) -> dict[str, Any]:
+    """计算单个 person 关键帧对应的目标框、圆角、源裁切矩形与权重。"""
+    mode = kf.get("mode", "pip")
+    zoom = _clamp(float(kf.get("zoom", 1.0)), 1.0, 1.5)
+    face_cx = float(face.get("cx", 0.5))
+    face_cy = float(face.get("cy", 0.4))
+    face_size = float(face.get("size", 0.55))
+
+    if mode == "hidden":
+        h = float(kf.get("height", 790.0))
+        w = h * (src_w / max(1, src_h))
+        return {
+            "box": (130.0, 118.0, w, h),
+            "radius": 28.0,
+            "crop": (0.0, 0.0, float(src_w), float(src_h)),
+            "pip_weight": 0.0,
+            "bg_weight": 0.0,
+            "alpha_weight": 0.0,
+            "border_tone": "auto",
+        }
+
+    if mode == "full":
+        if kf.get("layout") == "card":
+            h = float(kf.get("height", 790.0))
+            w = h * (src_w / max(1, src_h))
+            align = kf.get("align", "left")
+            if align == "center":
+                x = (canvas_w - w) / 2.0
+            elif align == "right":
+                x = float(canvas_w) - w - float(kf.get("margin_x", 130.0))
+            else:
+                x = float(kf.get("x", 130.0))
+            y = float(kf.get("y", 118.0))
+            crop = _apply_zoom_to_crop((0.0, 0.0, float(src_w), float(src_h)), zoom, src_w, src_h, face)
+            return {
+                "box": (x, y, w, h),
+                "radius": float(kf.get("radius", 28.0)),
+                "crop": crop,
+                "pip_weight": 1.0,
+                "bg_weight": 0.0,
+                "alpha_weight": 1.0,
+                "border_tone": kf.get("border_tone", "auto"),
+            }
+        if (src_w / src_h) < (canvas_w / canvas_h) * 0.9:
+            bg_mode = kf.get("bg", "blur")
+            crop = _apply_zoom_to_crop((0.0, 0.0, float(src_w), float(src_h)), zoom, src_w, src_h, face)
+            if bg_mode == "stage":
+                pad_v = float(kf.get("pad_v", 24.0))
+                radius = float(kf.get("radius", 24.0))
+                h = float(canvas_h - topbar_h - pad_v * 2)
+                w = h * src_w / src_h
+                x = (canvas_w - w) / 2.0
+                y = float(topbar_h) + pad_v
+                return {
+                    "box": (x, y, w, h),
+                    "radius": radius,
+                    "crop": crop,
+                    "pip_weight": 0.9,
+                    "bg_weight": 0.0,
+                    "alpha_weight": 1.0,
+                    "border_tone": kf.get("border_tone", "auto"),
+                }
+            h = float(canvas_h - topbar_h)
+            w = h * src_w / src_h
+            x = (canvas_w - w) / 2.0
+            y = float(topbar_h)
+            return {
+                "box": (x, y, w, h),
+                "radius": 0.0,
+                "crop": crop,
+                "pip_weight": 0.0,
+                "bg_weight": 1.0,
+                "alpha_weight": 1.0,
+                "border_tone": "auto",
+            }
+        crop = _apply_zoom_to_crop(_cover_crop_rect(src_w, src_h, canvas_w, canvas_h, face), zoom, src_w, src_h, face)
+        return {
+            "box": (0.0, 0.0, float(canvas_w), float(canvas_h)),
+            "radius": 0.0,
+            "crop": crop,
+            "pip_weight": 0.0,
+            "bg_weight": 0.0,
+            "alpha_weight": 1.0,
+            "border_tone": "auto",
+        }
+
+    if mode == "panel":
+        w = float(kf.get("width", 356.0))
+        h = min(float(canvas_h - topbar_h - 180), w * (src_h / max(1, src_w)))
+        x = float(kf.get("x", 60.0))
+        y = float(kf.get("y", max(float(topbar_h + 24), 96.0)))
+        radius = float(kf.get("radius", 28.0))
+
+        cw_s = float(src_w)
+        ch_s = min(float(src_h), cw_s * (h / max(1.0, w)))
+        sx = 0.0
+        sy = _clamp((face_cy + 0.04) * src_h - ch_s * 0.5, 0.0, max(0.0, src_h - ch_s))
+        crop = _apply_zoom_to_crop((sx, sy, cw_s, ch_s), zoom, src_w, src_h, face)
+        return {
+            "box": (x, y, w, h),
+            "radius": radius,
+            "crop": crop,
+            "pip_weight": 1.0,
+            "bg_weight": 0.0,
+            "alpha_weight": 1.0,
+            "border_tone": kf.get("border_tone", "auto"),
+        }
+
+    # pip 小窗模式
+    shape = kf.get("shape", "circle")
+    size = float(kf.get("size", 320))
+    if shape == "rounded":
+        w = size
+        h = size * 1.25  # 宽高比 4:5
+        radius = 32.0
+    else:
+        w = size
+        h = size
+        radius = size / 2.0
+
+    cx, cy = _resolve_slot_center(kf.get("slot", "bottom-left"), canvas_w, canvas_h)
+    x = _clamp(cx - w / 2.0, 16.0, max(16.0, canvas_w - w - 16.0))
+    y = _clamp(cy - h / 2.0, float(topbar_h + 12), max(float(topbar_h + 12), canvas_h - h - 16.0))
+
+    # 源裁切以人脸为中心
+    if shape == "rounded":
+        ch = min(float(src_h), max(64.0, face_size * src_h * 1.12))
+        cw = ch * 0.8
+        if cw > src_w:
+            cw = float(src_w)
+            ch = cw / 0.8
+    else:
+        side = min(float(src_w), float(src_h), max(64.0, face_size * src_h))
+        cw = side
+        ch = side
+
+    sx = _clamp(face_cx * src_w - cw / 2.0, 0.0, max(0.0, src_w - cw))
+    sy = _clamp(face_cy * src_h - ch * 0.45, 0.0, max(0.0, src_h - ch))
+    crop = _apply_zoom_to_crop((sx, sy, cw, ch), zoom, src_w, src_h, face)
+
+    return {
+        "box": (x, y, w, h),
+        "radius": radius,
+        "crop": crop,
+        "pip_weight": 1.0,
+        "bg_weight": 0.0,
+        "alpha_weight": 1.0,
+        "border_tone": kf.get("border_tone", "auto"),
+    }
+
+
+def _build_person_timeline(
+    storyboard: dict[str, Any],
+    src_w: int,
+    src_h: int,
+    canvas_w: int,
+    canvas_h: int,
+    topbar_h: int = TOP_BAR_HEIGHT,
+) -> list[dict[str, Any]]:
+    raw_kfs = storyboard.get("person") or [{"t": 0.0, "mode": "full"}]
+    kfs = sorted(raw_kfs, key=lambda item: float(item.get("t", 0.0)))
+    face = (storyboard.get("meta") or {}).get("face") or {"cx": 0.5, "cy": 0.4, "size": 0.55}
+
+    resolved: list[dict[str, Any]] = []
+    prev_mode = "full"
+    prev_shape = "circle"
+    prev_size = 320.0
+    prev_slot: Any = "bottom-left"
+    prev_zoom = 1.0
+
+    for item in kfs:
+        mode = item.get("mode")
+        if mode is None:
+            mode = "pip" if any(k in item for k in ("slot", "shape", "size")) else prev_mode
+        shape = item.get("shape", prev_shape)
+        size = float(item.get("size", prev_size))
+        slot = item.get("slot", prev_slot)
+        zoom = _clamp(float(item.get("zoom", 1.0)), 1.0, 1.5)
+
+        is_punch_zoom = (
+            bool(item.get("cut"))
+            or (
+                resolved
+                and mode == prev_mode
+                and abs(zoom - prev_zoom) > 0.01
+                and "dur" not in item
+            )
+        )
+        if is_punch_zoom:
+            default_dur = 0.0
+        elif mode == "hidden" or prev_mode == "hidden" or item.get("layout") == "card":
+            default_dur = 0.22
+        else:
+            default_dur = 0.55
+
+        norm = {
+            **item,
+            "t": float(item.get("t", 0.0)),
+            "mode": mode,
+            "shape": shape,
+            "size": size,
+            "slot": slot,
+            "zoom": zoom,
+            "ease": item.get("ease", "smooth"),
+            "dur": float(item.get("dur", default_dur)),
+        }
+        state = _compute_kf_state(norm, src_w, src_h, canvas_w, canvas_h, face, topbar_h=topbar_h)
+        resolved.append({**norm, "state": state})
+
+        prev_mode = mode
+        prev_zoom = zoom
+        if mode == "pip":
+            prev_shape = shape
+            prev_size = size
+            prev_slot = slot
+
+    return resolved
+
+
+def _eval_person_state(timeline: list[dict[str, Any]], t: float) -> dict[str, Any]:
+    idx = 0
+    for i, kf in enumerate(timeline):
+        if t >= kf["t"]:
+            idx = i
+        else:
+            break
+
+    cur = timeline[idx]
+    if idx == 0:
+        return cur["state"]
+
+    dur = cur["dur"]
+    dt = t - cur["t"]
+    if dur <= 0 or dt >= dur:
+        return cur["state"]
+
+    prev_kf = timeline[idx - 1]
+    prev_s = prev_kf["state"]
+    cur_s = cur["state"]
+    u = _clamp(dt / dur, 0.0, 1.0)
+    k = _ease_out_back(u) if cur["ease"] == "pop" else _ease_in_out_cubic(u)
+
+    # hidden <-> visible 之间做原位微缩放淡入/淡出，避免画框跨屏乱飘
+    if prev_kf["mode"] == "hidden" and cur["mode"] != "hidden":
+        bx, by, bw, bh = cur_s["box"]
+        sc = _lerp(0.92, 1.0, k)
+        nbw, nbh = bw * sc, bh * sc
+        nbx = bx + (bw - nbw) * 0.5
+        nby = by + (bh - nbh) * 0.5
+        return {
+            "box": (nbx, nby, max(16.0, nbw), max(16.0, nbh)),
+            "radius": cur_s["radius"],
+            "crop": cur_s["crop"],
+            "pip_weight": cur_s["pip_weight"],
+            "bg_weight": cur_s["bg_weight"] * u,
+            "alpha_weight": _ease_in_out_cubic(u),
+            "border_tone": cur_s.get("border_tone", "auto"),
+        }
+
+    if cur["mode"] == "hidden" and prev_kf["mode"] != "hidden":
+        bx, by, bw, bh = prev_s["box"]
+        sc = _lerp(1.0, 0.93, _ease_in_out_cubic(u))
+        nbw, nbh = bw * sc, bh * sc
+        nbx = bx + (bw - nbw) * 0.5
+        nby = by + (bh - nbh) * 0.5
+        return {
+            "box": (nbx, nby, max(16.0, nbw), max(16.0, nbh)),
+            "radius": prev_s["radius"],
+            "crop": prev_s["crop"],
+            "pip_weight": prev_s["pip_weight"],
+            "bg_weight": prev_s["bg_weight"] * (1.0 - u),
+            "alpha_weight": 1.0 - _ease_in_out_cubic(u),
+            "border_tone": prev_s.get("border_tone", "auto"),
+        }
+
+    box = tuple(_lerp(prev_s["box"][j], cur_s["box"][j], k) for j in range(4))
+    crop = tuple(_lerp(prev_s["crop"][j], cur_s["crop"][j], k) for j in range(4))
+    radius = max(0.0, _lerp(prev_s["radius"], cur_s["radius"], _clamp(k, 0.0, 1.0)))
+    pip_weight = _clamp(_lerp(prev_s["pip_weight"], cur_s["pip_weight"], u), 0.0, 1.0)
+    bg_weight = _clamp(_lerp(prev_s["bg_weight"], cur_s["bg_weight"], u), 0.0, 1.0)
+    alpha_weight = _clamp(_lerp(prev_s.get("alpha_weight", 1.0), cur_s.get("alpha_weight", 1.0), u), 0.0, 1.0)
+
+    return {
+        "box": (box[0], box[1], max(16.0, box[2]), max(16.0, box[3])),
+        "radius": radius,
+        "crop": (crop[0], crop[1], max(16.0, crop[2]), max(16.0, crop[3])),
+        "pip_weight": pip_weight,
+        "bg_weight": bg_weight,
+        "alpha_weight": alpha_weight,
+        "border_tone": cur_s.get("border_tone", "auto"),
+    }
+
+
+class _MaskCache:
+    """缓存 2x 超采样抗锯齿圆角遮罩与描边图，避免每帧重绘。"""
+
+    def __init__(self) -> None:
+        self._cache: dict[tuple[int, int, int, int], tuple[np.ndarray, np.ndarray]] = {}
+
+    def get(self, w: int, h: int, r: int, border_px: int = 6) -> tuple[np.ndarray, np.ndarray]:
+        key = (w, h, min(r, w // 2, h // 2), border_px)
+        if key in self._cache:
+            return self._cache[key]
+
+        rw, rh, rr, bp = key
+        ss = 2
+        pad = bp + 2
+        mw, mh = rw + pad * 2, rh + pad * 2
+
+        # 填充遮罩
+        fill_hi = Image.new("L", (mw * ss, mh * ss), 0)
+        d_fill = ImageDraw.Draw(fill_hi)
+        d_fill.rounded_rectangle(
+            [pad * ss, pad * ss, (pad + rw) * ss - 1, (pad + rh) * ss - 1],
+            radius=rr * ss,
+            fill=255,
+        )
+        fill_mask = np.array(fill_hi.resize((mw, mh), Image.Resampling.LANCZOS), dtype=np.float32) / 255.0
+
+        # 外边框遮罩
+        stroke_hi = Image.new("L", (mw * ss, mh * ss), 0)
+        d_stroke = ImageDraw.Draw(stroke_hi)
+        d_stroke.rounded_rectangle(
+            [pad * ss, pad * ss, (pad + rw) * ss - 1, (pad + rh) * ss - 1],
+            radius=rr * ss,
+            outline=255,
+            width=bp * ss,
+        )
+        stroke_mask = np.array(stroke_hi.resize((mw, mh), Image.Resampling.LANCZOS), dtype=np.float32) / 255.0
+
+        # 控制缓存容量
+        if len(self._cache) > 64:
+            self._cache.clear()
+        self._cache[key] = (fill_mask, stroke_mask)
+        return fill_mask, stroke_mask
+
+
+class _SubtitleRenderer:
+    """使用 PIL 渲染并缓存当前字幕透明图层。"""
+
+    def __init__(self, canvas_w: int, canvas_h: int, font_path: str = DEFAULT_FONT_PATH) -> None:
+        self.canvas_w = canvas_w
+        self.canvas_h = canvas_h
+        self.font_size = 42
+        if Path(font_path).is_file():
+            self.font = ImageFont.truetype(font_path, self.font_size)
+        else:
+            self.font = ImageFont.load_default()
+        self._last_text: str | None = None
+        self._last_patch: tuple[int, int, np.ndarray, np.ndarray] | None = None
+
+    def render_overlay(self, frame: np.ndarray, text: str | None) -> None:
+        if not text:
+            return
+
+        if text != self._last_text or self._last_patch is None:
+            dummy = Image.new("RGBA", (10, 10))
+            dd = ImageDraw.Draw(dummy)
+            bbox = dd.textbbox((0, 0), text, font=self.font)
+            tw = bbox[2] - bbox[0]
+            th = bbox[3] - bbox[1]
+
+            pad_x = 24
+            pad_y = 18
+            bw = tw + pad_x * 2
+            bh = th + pad_y * 2
+
+            img = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(img)
+            draw.rounded_rectangle(
+                [0, 0, bw - 1, bh - 1],
+                radius=14,
+                fill=(15, 17, 23, 236),
+                outline=(255, 255, 255, 48),
+                width=2,
+            )
+            tx = pad_x - bbox[0]
+            ty = pad_y - bbox[1]
+            draw.text((tx, ty), text, font=self.font, fill=(255, 255, 255, 255))
+
+            rgba = np.array(img, dtype=np.uint8)
+            bgr = rgba[:, :, [2, 1, 0]].astype(np.float32)
+            alpha = (rgba[:, :, 3:4].astype(np.float32)) / 255.0
+
+            x0 = max(0, (self.canvas_w - bw) // 2)
+            y0 = max(0, self.canvas_h - 54 - bh)
+            self._last_text = text
+            self._last_patch = (x0, y0, bgr, alpha)
+
+        x0, y0, bgr, alpha = self._last_patch
+        bh, bw = bgr.shape[:2]
+        x1 = min(self.canvas_w, x0 + bw)
+        y1 = min(self.canvas_h, y0 + bh)
+        pw, ph = x1 - x0, y1 - y0
+        if pw <= 0 or ph <= 0:
+            return
+
+        roi = frame[y0:y1, x0:x1].astype(np.float32)
+        blended = roi * (1.0 - alpha[:ph, :pw]) + bgr[:ph, :pw] * alpha[:ph, :pw]
+        frame[y0:y1, x0:x1] = np.clip(blended, 0, 255).astype(np.uint8)
+
+
+def _find_subtitle(subtitles: list[dict[str, Any]], t: float) -> str | None:
+    for item in subtitles:
+        if item["start"] <= t <= item["end"]:
+            return item["text"]
+    return None
+
+
+def _apply_subtitle_overrides(
+    subtitles: list[dict[str, Any]],
+    overrides: dict[str, str],
+) -> list[dict[str, Any]]:
+    if not overrides:
+        return subtitles
+    result: list[dict[str, Any]] = []
+    for idx, item in enumerate(subtitles):
+        text = item["text"]
+        if str(idx) in overrides:
+            text = overrides[str(idx)]
+        elif text in overrides:
+            text = overrides[text]
+        result.append({**item, "text": text})
+    return result
+
+
+def _composite_person(
+    canvas: np.ndarray,
+    src_frame: np.ndarray,
+    state: dict[str, Any],
+    mask_cache: _MaskCache,
+) -> None:
+    ch, cw = canvas.shape[:2]
+    sh, sw = src_frame.shape[:2]
+
+    x, y, w, h = state["box"]
+    sx, sy, crop_w, crop_h = state["crop"]
+    radius = state["radius"]
+    pip_w = state["pip_weight"]
+    alpha_w = float(state.get("alpha_weight", 1.0))
+
+    if alpha_w <= 0.01:
+        return
+
+    # 从源视频裁切
+    ix0 = max(0, min(sw - 2, int(round(sx))))
+    iy0 = max(0, min(sh - 2, int(round(sy))))
+    ix1 = max(ix0 + 2, min(sw, int(round(sx + crop_w))))
+    iy1 = max(iy0 + 2, min(sh, int(round(sy + crop_h))))
+    crop_img = src_frame[iy0:iy1, ix0:ix1]
+
+    rw = max(2, int(round(w)))
+    rh = max(2, int(round(h)))
+    interp = cv2.INTER_AREA if (rw < (ix1 - ix0) and rh < (iy1 - iy0)) else cv2.INTER_LANCZOS4
+    person_resized = cv2.resize(crop_img, (rw, rh), interpolation=interp)
+
+    # 纯全屏状态下直接铺在底图之上（调用方随后会补回顶栏）
+    if pip_w < 0.02 and radius < 1.5 and abs(x) < 2 and abs(y) < 2 and rw == cw and rh == ch:
+        canvas[:] = person_resized
+        return
+
+    border_px = 6
+    pad = border_px + 2
+    fill_mask, stroke_mask = mask_cache.get(rw, rh, int(round(radius)), border_px=border_px)
+    mh, mw = fill_mask.shape
+
+    px0 = int(round(x)) - pad
+    py0 = int(round(y)) - pad
+
+    # 人物图嵌入到 (mh, mw) 缓冲中
+    person_padded = np.zeros((mh, mw, 3), dtype=np.float32)
+    person_padded[pad : pad + rh, pad : pad + rw] = person_resized.astype(np.float32)
+
+    # 先在略微偏移位置铺一层柔和投影
+    if pip_w > 0.05:
+        sx0 = px0 + 6
+        sy0 = py0 + 10
+        dx0 = max(0, sx0)
+        dy0 = max(0, sy0)
+        dx1 = min(cw, sx0 + mw)
+        dy1 = min(ch, sy0 + mh)
+        if dx1 > dx0 and dy1 > dy0:
+            mx0 = dx0 - sx0
+            my0 = dy0 - sy0
+            mx1 = mx0 + (dx1 - dx0)
+            my1 = my0 + (dy1 - dy0)
+            sh_alpha = (fill_mask[my0:my1, mx0:mx1, None] * (0.24 * pip_w * alpha_w))
+            roi_s = canvas[dy0:dy1, dx0:dx1].astype(np.float32)
+            canvas[dy0:dy1, dx0:dx1] = np.clip(roi_s * (1.0 - sh_alpha), 0, 255).astype(np.uint8)
+
+    # 计算有效画布交集，混合人物与自适应描边
+    dx0 = max(0, px0)
+    dy0 = max(0, py0)
+    dx1 = min(cw, px0 + mw)
+    dy1 = min(ch, py0 + mh)
+    if dx1 <= dx0 or dy1 <= dy0:
+        return
+
+    mx0 = dx0 - px0
+    my0 = dy0 - py0
+    mx1 = mx0 + (dx1 - dx0)
+    my1 = my0 + (dy1 - dy0)
+
+    alpha_f = fill_mask[my0:my1, mx0:mx1, None] * alpha_w
+    alpha_s = stroke_mask[my0:my1, mx0:mx1, None] * pip_w * alpha_w
+
+    roi = canvas[dy0:dy1, dx0:dx1].astype(np.float32)
+    fg = person_padded[my0:my1, mx0:mx1]
+    out = roi * (1.0 - alpha_f) + fg * alpha_f
+    tone = state.get("border_tone", "auto")
+    if tone == "gold":
+        border_col = np.array([81.0, 196.0, 245.0], dtype=np.float32)
+    else:
+        if tone == "auto":
+            is_dark_bg = float(np.mean(roi)) < 110.0
+        else:
+            is_dark_bg = (tone == "light")
+        # 暗底自动切换冷紫银高光边框，浅底用深黑边框（BGR）
+        border_col = np.array([250.0, 175.0, 145.0] if is_dark_bg else [17.0, 17.0, 17.0], dtype=np.float32)
+    out = out * (1.0 - alpha_s) + border_col * alpha_s
+    canvas[dy0:dy1, dx0:dx1] = np.clip(out, 0, 255).astype(np.uint8)
+
+
+def _blur_background(
+    src_frame: np.ndarray,
+    cw: int,
+    ch: int,
+    face: dict[str, Any],
+) -> np.ndarray:
+    """将竖屏原片按 cover 裁切、降采样高斯模糊并提亮为白底协调背景。"""
+    sh, sw = src_frame.shape[:2]
+    sx, sy, crop_w, crop_h = _cover_crop_rect(sw, sh, cw, ch, face)
+    ix0 = max(0, min(sw - 2, int(round(sx))))
+    iy0 = max(0, min(sh - 2, int(round(sy))))
+    ix1 = max(ix0 + 2, min(sw, int(round(sx + crop_w))))
+    iy1 = max(iy0 + 2, min(sh, int(round(sy + crop_h))))
+    crop_img = src_frame[iy0:iy1, ix0:ix1]
+
+    small = cv2.resize(crop_img, (max(2, cw // 10), max(2, ch // 10)), interpolation=cv2.INTER_AREA)
+    blurred = cv2.GaussianBlur(small, (0, 0), 6)
+    bg = cv2.resize(blurred, (cw, ch), interpolation=cv2.INTER_LINEAR)
+    return np.clip(bg.astype(np.float32) * 0.72 + 255.0 * 0.28, 0, 255).astype(np.uint8)
+
+
+def _blend_stage_over_bg(bg_bgr: np.ndarray, gfx_frame: np.ndarray) -> np.ndarray:
+    """将透明 BGRA 图形舞台叠在底层实拍/视频画布之上；普通 BGR 帧直接返回副本。"""
+    if gfx_frame.ndim == 3 and gfx_frame.shape[2] == 4:
+        fg = gfx_frame[:, :, :3].astype(np.float32)
+        alpha = gfx_frame[:, :, 3:4].astype(np.float32) / 255.0
+        out = bg_bgr.astype(np.float32) * (1.0 - alpha) + fg * alpha
+        return np.clip(out, 0, 255).astype(np.uint8)
+    return gfx_frame.copy()
+
+
+def _compose_stage_layer(
+    gfx_frame: np.ndarray,
+    src_frame: np.ndarray,
+    state: dict[str, Any],
+    face: dict[str, Any],
+    topbar_h: int = TOP_BAR_HEIGHT,
+    media_track: MediaClipTrack | None = None,
+    t: float = 0.0,
+    sequential: bool = True,
+) -> tuple[np.ndarray, np.ndarray | None]:
+    """构建纯净舞台底图（支持 bg_dim 实拍视频底纹透明叠层与竖屏模糊背景）。"""
+    ch, cw = gfx_frame.shape[:2]
+
+    if media_track is not None and media_track.is_bg_dim_active(t):
+        bg_canvas = np.full((ch, cw, 3), 14, dtype=np.uint8)
+        media_track.render_layer(bg_canvas, t, "under_stage", sequential=sequential)
+        stage = _blend_stage_over_bg(bg_canvas, gfx_frame)
+    elif gfx_frame.ndim == 3 and gfx_frame.shape[2] == 4:
+        bg_canvas = np.full((ch, cw, 3), 14, dtype=np.uint8)
+        stage = _blend_stage_over_bg(bg_canvas, gfx_frame)
+    else:
+        stage = gfx_frame.copy()
+
+    bg_w = float(state.get("bg_weight", 0.0))
+    if bg_w > 0.01:
+        topbar = stage[:topbar_h, :].copy() if topbar_h > 0 else None
+        blur_bg = _blur_background(src_frame, cw, ch, face)
+        if bg_w >= 0.99:
+            stage[:] = blur_bg
+        else:
+            blended = stage.astype(np.float32) * (1.0 - bg_w) + blur_bg.astype(np.float32) * bg_w
+            stage = np.clip(blended, 0, 255).astype(np.uint8)
+        if topbar is not None:
+            stage[:topbar_h, :] = topbar
+        return stage, topbar
+
+    return stage, None
+
+
+def _compose_frame(
+    gfx_frame: np.ndarray,
+    src_frame: np.ndarray,
+    state: dict[str, Any],
+    mask_cache: _MaskCache,
+    sub_renderer: _SubtitleRenderer,
+    sub_text: str | None,
+    face: dict[str, Any],
+    topbar_h: int = TOP_BAR_HEIGHT,
+    media_track: MediaClipTrack | None = None,
+    t: float = 0.0,
+    sequential: bool = True,
+) -> tuple[np.ndarray, np.ndarray]:
+    """单帧合成公共路径，返回 (最终成片帧 canvas, 供剪映使用的舞台底轨帧 stage_frame)。"""
+    stage_frame, topbar = _compose_stage_layer(
+        gfx_frame,
+        src_frame,
+        state,
+        face,
+        topbar_h=topbar_h,
+        media_track=media_track,
+        t=t,
+        sequential=sequential,
+    )
+    canvas = stage_frame.copy()
+    if media_track is not None and media_track.has_clips():
+        media_track.render_layer(canvas, t, "over_stage", sequential=sequential)
+    _composite_person(canvas, src_frame, state, mask_cache)
+    if media_track is not None and media_track.has_clips():
+        media_track.render_layer(canvas, t, "over_person", sequential=sequential)
+    hide_topbar = media_track is not None and media_track.has_full_cover_no_topbar(t)
+    if topbar is not None and topbar_h > 0 and not hide_topbar:
+        canvas[:topbar_h, :] = topbar
+    sub_renderer.render_overlay(canvas, sub_text)
+    return canvas, stage_frame
+
+
+def _load_project_inputs(project_dir: Path) -> tuple[dict[str, Any], list[dict[str, Any]], Path]:
+    sb_path = project_dir / "storyboard.json"
+    if not sb_path.is_file():
+        raise FileNotFoundError(f"找不到分镜文件: {sb_path}")
+    storyboard = json.loads(sb_path.read_text(encoding="utf-8"))
+
+    cut_path = project_dir / "cut.mp4"
+    if not cut_path.is_file():
+        raise FileNotFoundError(f"找不到预处理视频: {cut_path}，请先执行 prep。")
+
+    sub_path = project_dir / "subtitles.json"
+    subtitles = json.loads(sub_path.read_text(encoding="utf-8")) if sub_path.is_file() else []
+    subtitles = _apply_subtitle_overrides(subtitles, storyboard.get("subtitle_overrides") or {})
+    return storyboard, subtitles, cut_path
+
+
+def export_stills(
+    project_dir: str | Path,
+    times: list[float],
+    use_cache: bool = False,
+) -> list[Path]:
+    """渲染指定时间点的合成静帧到 output/stills/，用于快速审片。"""
+    ffmpeg_bin, _ = resolve_ffmpeg_binaries()
+    proj = Path(project_dir)
+    storyboard, subtitles, cut_path = _load_project_inputs(proj)
+
+    meta = storyboard.get("meta") or {}
+    cw = int(meta.get("width", DEFAULT_WIDTH))
+    ch = int(meta.get("height", DEFAULT_HEIGHT))
+    fps = int(meta.get("fps", DEFAULT_FPS))
+    topbar_h = int(meta.get("topbar_height", TOP_BAR_HEIGHT))
+    face = meta.get("face") or {"cx": 0.5, "cy": 0.4, "size": 0.55}
+    stage_html_path = _resolve_stage_html(proj, storyboard)
+    info = probe_video(cut_path)
+    src_w, src_h = info["width"], info["height"]
+    duration = info["duration"]
+
+    valid_times = [round(_clamp(t, 0.0, max(0.0, duration - 0.04)), 3) for t in times]
+    timeline = _build_person_timeline(storyboard, src_w, src_h, cw, ch, topbar_h=topbar_h)
+    mask_cache = _MaskCache()
+    sub_renderer = _SubtitleRenderer(cw, ch)
+    media_track = MediaClipTrack(
+        proj,
+        storyboard,
+        duration=duration,
+        canvas_w=cw,
+        canvas_h=ch,
+        fps=fps,
+        topbar_h=topbar_h,
+        face=face,
+        prepare_videos=True,
+    )
+
+    stills_dir = proj / "output" / "stills"
+    stills_dir.mkdir(parents=True, exist_ok=True)
+
+    gfx_iter = render_graphics_frames(
+        storyboard,
+        valid_times,
+        use_cache=use_cache,
+        stage_html_path=stage_html_path,
+        transparent_intervals=media_track.bg_dim_intervals(),
+    )
+    saved: list[Path] = []
+
+    try:
+        for idx, (t, gfx_frame) in enumerate(zip(valid_times, gfx_iter)):
+            cmd = [
+                ffmpeg_bin,
+                "-v",
+                "error",
+                "-ss",
+                f"{t:.3f}",
+                "-i",
+                str(cut_path),
+                "-frames:v",
+                "1",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "bgr24",
+                "-",
+            ]
+            res = subprocess.run(cmd, capture_output=True, check=True)
+            expected = src_w * src_h * 3
+            if len(res.stdout) < expected:
+                raise RuntimeError(f"解码 t={t:.3f}s 源帧失败，字节数不足。")
+            src_frame = np.frombuffer(res.stdout[:expected], dtype=np.uint8).reshape((src_h, src_w, 3))
+
+            p_state = _eval_person_state(timeline, t)
+            sub_text = _find_subtitle(subtitles, t)
+            canvas, _ = _compose_frame(
+                gfx_frame,
+                src_frame,
+                p_state,
+                mask_cache,
+                sub_renderer,
+                sub_text,
+                face,
+                topbar_h=topbar_h,
+                media_track=media_track,
+                t=t,
+                sequential=False,
+            )
+
+            out_file = stills_dir / f"still_{idx:02d}_{t:.2f}s.png"
+            cv2.imwrite(str(out_file), canvas)
+            saved.append(out_file)
+    finally:
+        gfx_iter.close()
+        media_track.close()
+
+    return saved
+
+
+def _rawvideo_decode_cmd(ffmpeg_bin: str, cut_path: Path, fps: int) -> list[str]:
+    return [
+        ffmpeg_bin,
+        "-hide_banner",
+        "-v",
+        "warning",
+        "-i",
+        str(cut_path),
+        "-vf",
+        f"fps={fps}",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "bgr24",
+        "-",
+    ]
+
+
+def _stage_encode_cmd(ffmpeg_bin: str, cw: int, ch: int, fps: int, out_path: Path) -> list[str]:
+    return [
+        ffmpeg_bin,
+        "-y",
+        "-hide_banner",
+        "-v",
+        "warning",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "bgr24",
+        "-s",
+        f"{cw}x{ch}",
+        "-r",
+        str(fps),
+        "-i",
+        "-",
+        "-an",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "20",
+        "-pix_fmt",
+        "yuv420p",
+        str(out_path),
+    ]
+
+
+def export_clean_stage_video(
+    project_dir: str | Path,
+    use_cache: bool = True,
+) -> Path:
+    """单独导出无人物小窗与无字幕的纯净舞台底轨视频 output/assets/stage_clean.mp4。"""
+    ffmpeg_bin, _ = resolve_ffmpeg_binaries()
+    proj = Path(project_dir)
+    storyboard, _, cut_path = _load_project_inputs(proj)
+
+    meta = storyboard.get("meta") or {}
+    cw = int(meta.get("width", DEFAULT_WIDTH))
+    ch = int(meta.get("height", DEFAULT_HEIGHT))
+    fps = int(meta.get("fps", DEFAULT_FPS))
+    topbar_h = int(meta.get("topbar_height", TOP_BAR_HEIGHT))
+    face = meta.get("face") or {"cx": 0.5, "cy": 0.4, "size": 0.55}
+    stage_html_path = _resolve_stage_html(proj, storyboard)
+
+    info = probe_video(cut_path)
+    src_w, src_h = info["width"], info["height"]
+    duration = info["duration"]
+    total_frames = max(1, int(round(duration * fps)))
+    times = [i / fps for i in range(total_frames)]
+    timeline = _build_person_timeline(storyboard, src_w, src_h, cw, ch, topbar_h=topbar_h)
+    media_track = MediaClipTrack(
+        proj,
+        storyboard,
+        duration=duration,
+        canvas_w=cw,
+        canvas_h=ch,
+        fps=fps,
+        topbar_h=topbar_h,
+        face=face,
+        prepare_videos=True,
+    )
+
+    assets_dir = proj / "output" / "assets"
+    assets_dir.mkdir(parents=True, exist_ok=True)
+    stage_mp4 = assets_dir / "stage_clean.mp4"
+    dec_log = assets_dir / "stage_decode.ffmpeg.log"
+    enc_log = assets_dir / "stage_encode.ffmpeg.log"
+
+    dec_cmd = _rawvideo_decode_cmd(ffmpeg_bin, cut_path, fps)
+    stage_cmd = _stage_encode_cmd(ffmpeg_bin, cw, ch, fps, stage_mp4)
+    frame_bytes = src_w * src_h * 3
+
+    with open(dec_log, "w", encoding="utf-8") as dec_f, open(enc_log, "w", encoding="utf-8") as enc_f:
+        dec_proc = subprocess.Popen(dec_cmd, stdout=subprocess.PIPE, stderr=dec_f)
+        stage_proc = subprocess.Popen(stage_cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=enc_f)
+        gfx_iter = None
+        try:
+            assert dec_proc.stdout is not None
+            assert stage_proc.stdin is not None
+            gfx_iter = render_graphics_frames(
+                storyboard,
+                times,
+                use_cache=use_cache,
+                stage_html_path=stage_html_path,
+                transparent_intervals=media_track.bg_dim_intervals(),
+            )
+            last_src: np.ndarray | None = None
+            for t, gfx_frame in zip(times, gfx_iter):
+                raw = dec_proc.stdout.read(frame_bytes)
+                if len(raw) == frame_bytes:
+                    src_frame = np.frombuffer(raw, dtype=np.uint8).reshape((src_h, src_w, 3))
+                    last_src = src_frame
+                elif last_src is not None:
+                    src_frame = last_src
+                else:
+                    raise RuntimeError("解码管道未输出任何源视频帧。")
+
+                p_state = _eval_person_state(timeline, t)
+                stage_frame, _ = _compose_stage_layer(
+                    gfx_frame,
+                    src_frame,
+                    p_state,
+                    face,
+                    topbar_h=topbar_h,
+                    media_track=media_track,
+                    t=t,
+                    sequential=True,
+                )
+                stage_proc.stdin.write(stage_frame.tobytes())
+            stage_proc.stdin.close()
+        finally:
+            if gfx_iter is not None:
+                gfx_iter.close()
+            media_track.close()
+            if dec_proc.stdout:
+                dec_proc.stdout.close()
+            dec_rc = dec_proc.wait()
+            stage_rc = stage_proc.wait()
+
+    if dec_rc != 0:
+        raise RuntimeError(f"舞台轨解码失败 ({dec_rc})，日志: {dec_log}")
+    if stage_rc != 0:
+        raise RuntimeError(f"舞台轨编码失败 ({stage_rc})，日志: {enc_log}")
+    return stage_mp4
+
+
+def render_final_video(
+    project_dir: str | Path,
+    use_cache: bool = True,
+) -> dict[str, Any]:
+    """完整合成 1920x1080 30fps 成片到 output/final.mp4，同步输出混音与纯净舞台轨。"""
+    ffmpeg_bin, _ = resolve_ffmpeg_binaries()
+    proj = Path(project_dir)
+    storyboard, subtitles, cut_path = _load_project_inputs(proj)
+
+    meta = storyboard.get("meta") or {}
+    cw = int(meta.get("width", DEFAULT_WIDTH))
+    ch = int(meta.get("height", DEFAULT_HEIGHT))
+    fps = int(meta.get("fps", DEFAULT_FPS))
+    topbar_h = int(meta.get("topbar_height", TOP_BAR_HEIGHT))
+    face = meta.get("face") or {"cx": 0.5, "cy": 0.4, "size": 0.55}
+    stage_html_path = _resolve_stage_html(proj, storyboard)
+
+    info = probe_video(cut_path)
+    src_w, src_h = info["width"], info["height"]
+    duration = info["duration"]
+    total_frames = max(1, int(round(duration * fps)))
+    times = [i / fps for i in range(total_frames)]
+
+    timeline = _build_person_timeline(storyboard, src_w, src_h, cw, ch, topbar_h=topbar_h)
+    mask_cache = _MaskCache()
+    sub_renderer = _SubtitleRenderer(cw, ch)
+    media_track = MediaClipTrack(
+        proj,
+        storyboard,
+        duration=duration,
+        canvas_w=cw,
+        canvas_h=ch,
+        fps=fps,
+        topbar_h=topbar_h,
+        face=face,
+        prepare_videos=True,
+    )
+    if media_track.has_clips():
+        v_cnt = sum(1 for c in media_track.clips if c["actual_kind"] == "video")
+        p_cnt = len(media_track.clips) - v_cnt
+        print(f"[media] 已加载 {len(media_track.clips)} 段原生 B-roll 媒体轨（真视频 {v_cnt} 段，摄影/截图 {p_cnt} 段）")
+
+    out_dir = proj / "output"
+    assets_dir = out_dir / "assets"
+    assets_dir.mkdir(parents=True, exist_ok=True)
+    out_mp4 = out_dir / "final.mp4"
+    stage_mp4 = assets_dir / "stage_clean.mp4"
+    mixed_wav = out_dir / "mixed_audio.wav"
+    dec_log = out_dir / "decode.ffmpeg.log"
+    enc_log = out_dir / "encode.ffmpeg.log"
+    stage_log = assets_dir / "stage_encode.ffmpeg.log"
+
+    # 1. 先混音生成：自适应降噪人声 + 挖槽闪避多情绪 BGM + 内容驱动克制微音效
+    audio_report = render_mixed_audio(cut_path, storyboard, mixed_wav, duration=duration)
+    vm = audio_report.get("voice_metrics") or {}
+    v_mast = vm.get("mastered") or {}
+    print(
+        f"[audio] 混音完成: 降噪={vm.get('denoise_mode', 'auto')} "
+        f"(底噪p05={v_mast.get('noise_p05_db', '-')}dB, SNR={v_mast.get('snr_db', '-')}dB, ΔSNR={vm.get('snr_gain_db', 0):+.1f}dB)，"
+        f"BGM={'开启' if audio_report['bgm_enabled'] else '关闭'}，"
+        f"动效 {audio_report['sfx_count']} 处/{audio_report.get('sfx_types_used', 0)} 类 (SFX峰值 {audio_report.get('sfx_peak_level', 0):.3f})，"
+        f"总峰值 {audio_report['peak_level']}"
+    )
+
+    # 2. 启动解码管道与双路编码管道（成品 final.mp4 + 纯净舞台底轨 stage_clean.mp4）
+    dec_cmd = _rawvideo_decode_cmd(ffmpeg_bin, cut_path, fps)
+    enc_cmd = [
+        ffmpeg_bin,
+        "-y",
+        "-hide_banner",
+        "-v",
+        "warning",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "bgr24",
+        "-s",
+        f"{cw}x{ch}",
+        "-r",
+        str(fps),
+        "-i",
+        "-",
+        "-i",
+        str(mixed_wav),
+        "-map",
+        "0:v",
+        "-map",
+        "1:a:0",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "medium",
+        "-crf",
+        "20",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "192k",
+        "-shortest",
+        str(out_mp4),
+    ]
+    stage_cmd = _stage_encode_cmd(ffmpeg_bin, cw, ch, fps, stage_mp4)
+
+    t0 = time.perf_counter()
+    frame_bytes = src_w * src_h * 3
+    written_frames = 0
+
+    with (
+        open(dec_log, "w", encoding="utf-8") as dec_f,
+        open(enc_log, "w", encoding="utf-8") as enc_f,
+        open(stage_log, "w", encoding="utf-8") as stg_f,
+    ):
+        dec_proc = subprocess.Popen(dec_cmd, stdout=subprocess.PIPE, stderr=dec_f)
+        enc_proc = subprocess.Popen(enc_cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=enc_f)
+        stage_proc = subprocess.Popen(stage_cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=stg_f)
+
+        gfx_iter = None
+        try:
+            assert dec_proc.stdout is not None
+            assert enc_proc.stdin is not None
+            assert stage_proc.stdin is not None
+            gfx_iter = render_graphics_frames(
+                storyboard,
+                times,
+                use_cache=use_cache,
+                stage_html_path=stage_html_path,
+                transparent_intervals=media_track.bg_dim_intervals(),
+            )
+
+            last_src_frame: np.ndarray | None = None
+            for idx, (t, gfx_frame) in enumerate(zip(times, gfx_iter)):
+                raw = dec_proc.stdout.read(frame_bytes)
+                if len(raw) == frame_bytes:
+                    src_frame = np.frombuffer(raw, dtype=np.uint8).reshape((src_h, src_w, 3))
+                    last_src_frame = src_frame
+                elif last_src_frame is not None:
+                    src_frame = last_src_frame
+                else:
+                    raise RuntimeError("解码管道未输出任何源视频帧。")
+
+                p_state = _eval_person_state(timeline, t)
+                sub_text = _find_subtitle(subtitles, t)
+                canvas, stage_frame = _compose_frame(
+                    gfx_frame,
+                    src_frame,
+                    p_state,
+                    mask_cache,
+                    sub_renderer,
+                    sub_text,
+                    face,
+                    topbar_h=topbar_h,
+                    media_track=media_track,
+                    t=t,
+                    sequential=True,
+                )
+
+                try:
+                    stage_proc.stdin.write(stage_frame.tobytes())
+                    enc_proc.stdin.write(canvas.tobytes())
+                    written_frames += 1
+                except BrokenPipeError as exc:
+                    raise RuntimeError(f"编码管道提前关闭，请查看日志: {enc_log}") from exc
+
+            stage_proc.stdin.close()
+            enc_proc.stdin.close()
+        finally:
+            if gfx_iter is not None:
+                gfx_iter.close()
+            media_track.close()
+            if dec_proc.stdout:
+                dec_proc.stdout.close()
+            dec_rc = dec_proc.wait()
+            stage_rc = stage_proc.wait()
+            enc_rc = enc_proc.wait()
+
+    if dec_rc != 0:
+        raise RuntimeError(f"视频解码进程异常退出 ({dec_rc})，日志: {dec_log}")
+    if stage_rc != 0:
+        raise RuntimeError(f"舞台轨编码进程异常退出 ({stage_rc})，日志: {stage_log}")
+    if enc_rc != 0:
+        raise RuntimeError(f"视频编码进程异常退出 ({enc_rc})，日志: {enc_log}")
+
+    elapsed = time.perf_counter() - t0
+    out_info = probe_video(out_mp4)
+    return {
+        "output_path": str(out_mp4),
+        "stage_clean_path": str(stage_mp4),
+        "audio_report": audio_report,
+        "frames": written_frames,
+        "broll_clips_count": len(media_track.clips),
+        "elapsed_sec": round(elapsed, 2),
+        "probe": out_info,
+    }

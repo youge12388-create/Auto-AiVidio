@@ -1,0 +1,776 @@
+"""原生 B-roll 媒体轨（media_clips）管理、静音高光切片与 PIL 亚像素推镜合成模块。
+
+设计要点：
+- 支持 4 种融合布局：
+  1. full：全屏空镜切出（Cutaway，人声不断、原声强制静音、按需保留或隐藏顶栏）
+  2. overlay：避人脸侧翼悬浮（40%-55% 宽度，同片固定单侧不左右乱跳，带圆角投影与淡入淡出）
+  3. right_panel：右侧实拍画中画（配合左侧 9:16 主讲舱 panel）
+  4. bg_dim：暗化动态视频/实景底纹（位于舞台底层，配合透明 HTML 动态图叠层）
+- 静态配图/网页证据统一使用 PIL 浮点 box 亚像素推镜（默认 1.5%/s，上限 2.0%/s，绝不使用易抖动的 FFmpeg zoompan）。
+- 真视频片段经 FFmpeg 预裁切为标准 30fps 静音高光短片，既保障 compose 顺序解码零卡顿，又能直接进入剪映独立 B-roll 媒体轨。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+from .config import (
+    ASSETS_BROLL_LIBRARY_DIR,
+    DEFAULT_FONT_PATH,
+    DEFAULT_FPS,
+    DEFAULT_HEIGHT,
+    DEFAULT_WIDTH,
+    ROOT_DIR,
+    TOP_BAR_HEIGHT,
+    resolve_ffmpeg_binaries,
+)
+from .probe import probe_video
+
+VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+VALID_LAYOUTS = {"full", "overlay", "right_panel", "bg_dim"}
+VALID_MEDIA_TYPES = {"video", "photo", "receipt", "ai_image"}
+MAX_KEN_BURNS_RATE = 0.02
+
+
+def _clamp(v: float, lo: float, hi: float) -> float:
+    return lo if v < lo else hi if v > hi else v
+
+
+def _smoothstep(u: float) -> float:
+    u = _clamp(u, 0.0, 1.0)
+    return u * u * (3.0 - 2.0 * u)
+
+
+def is_video_path(path: Path) -> bool:
+    return path.suffix.lower() in VIDEO_EXTS
+
+
+def is_image_path(path: Path) -> bool:
+    return path.suffix.lower() in IMAGE_EXTS
+
+
+def resolve_media_path(proj: Path, raw_src: str) -> Path:
+    """按工程目录 -> 仓库根目录 -> 全局素材池顺序解析媒体路径。"""
+    p = Path(raw_src)
+    if p.is_absolute():
+        return p
+    cand_proj = (proj / p).resolve()
+    if cand_proj.is_file():
+        return cand_proj
+    cand_root = (ROOT_DIR / p).resolve()
+    if cand_root.is_file():
+        return cand_root
+    cand_lib = (ASSETS_BROLL_LIBRARY_DIR / p).resolve()
+    if cand_lib.is_file():
+        return cand_lib
+    return cand_proj
+
+
+def _resolve_default_overlay_side(storyboard: dict[str, Any], face: dict[str, Any]) -> str:
+    """确定全片统一的侧翼悬浮方位，避免左右乱跳。"""
+    meta_side = str((storyboard.get("meta") or {}).get("overlay_side", "")).strip().lower()
+    if meta_side in ("left", "right"):
+        return meta_side
+
+    # 若存在左侧 card/panel 人像，默认放在右侧避让
+    for kf in storyboard.get("person") or []:
+        mode = kf.get("mode")
+        if mode == "panel":
+            x = float(kf.get("x", 60.0))
+            return "right" if x < 960 else "left"
+        if mode == "full" and kf.get("layout") == "card":
+            align = str(kf.get("align", "left"))
+            if align == "left":
+                return "right"
+            if align == "right":
+                return "left"
+
+    face_cx = float(face.get("cx", 0.5))
+    return "right" if face_cx <= 0.52 else "left"
+
+
+def _resolve_clip_box(
+    clip: dict[str, Any],
+    canvas_w: int,
+    canvas_h: int,
+    topbar_h: int,
+    src_ar: float,
+    default_side: str,
+) -> tuple[int, int, int, int]:
+    """计算媒体片段在 1920x1080 画布中的整数像素边界 (x, y, w, h)。"""
+    custom_box = clip.get("box")
+    if isinstance(custom_box, (list, tuple)) and len(custom_box) == 4:
+        bx, by, bw, bh = [int(round(float(v))) for v in custom_box]
+        bw = max(16, min(canvas_w, bw))
+        bh = max(16, min(canvas_h, bh))
+        bx = int(_clamp(bx, 0, canvas_w - bw))
+        by = int(_clamp(by, 0, canvas_h - bh))
+        return bx, by, bw, bh
+
+    layout = clip["layout"]
+    if layout == "bg_dim":
+        return 0, 0, canvas_w, canvas_h
+
+    if layout == "full":
+        y0 = topbar_h if clip.get("keep_topbar", True) else 0
+        return 0, y0, canvas_w, max(16, canvas_h - y0)
+
+    if layout == "right_panel":
+        margin_r = int(clip.get("margin_x", 56))
+        x0 = int(clip.get("x", 456))
+        y0 = int(clip.get("y", max(topbar_h + 24, 96)))
+        bottom_safe = int(clip.get("bottom_safe", 142))
+        w = max(320, canvas_w - x0 - margin_r)
+        h = max(240, canvas_h - y0 - bottom_safe)
+        return x0, y0, w, h
+
+    # overlay：避人脸侧翼悬浮（占画面宽 40%~55%，底部留足字幕安全区）
+    width_ratio = _clamp(float(clip.get("overlay_width_ratio", 0.46)), 0.34, 0.56)
+    side = str(clip.get("overlay_side", "auto")).lower()
+    if side not in ("left", "right"):
+        side = default_side
+
+    margin_x = int(clip.get("margin_x", 64))
+    top_safe = topbar_h + 44
+    bottom_safe = 152
+    max_h = max(260, canvas_h - top_safe - bottom_safe)
+
+    w = int(round(canvas_w * width_ratio))
+    # 依据原素材宽高比估算舒适卡片高度，并钳位在视觉安全区内
+    target_ar = _clamp(src_ar if src_ar > 0.1 else (16.0 / 9.0), 0.75, 2.0)
+    h = int(round(w / target_ar))
+    if h > max_h:
+        h = max_h
+        w = min(int(canvas_w * 0.56), max(int(canvas_w * 0.36), int(round(h * target_ar))))
+    elif h < 360:
+        h = min(max_h, 420)
+
+    x0 = (canvas_w - margin_x - w) if side == "right" else margin_x
+    y0 = top_safe + max(0, (max_h - h) // 2)
+    return x0, y0, w, h
+
+
+def _probe_media_dimensions(path: Path) -> tuple[int, int, float]:
+    """探测图片或视频的 (width, height, duration_sec)。"""
+    if not path.is_file():
+        return 1920, 1080, 0.0
+    if is_video_path(path):
+        info = probe_video(path)
+        return int(info["width"]), int(info["height"]), float(info["duration"])
+    with Image.open(path) as im:
+        w, h = im.size
+    return int(w), int(h), 0.0
+
+
+def normalize_media_clips(
+    proj: Path,
+    storyboard: dict[str, Any],
+    duration: float,
+    canvas_w: int = DEFAULT_WIDTH,
+    canvas_h: int = DEFAULT_HEIGHT,
+    topbar_h: int = TOP_BAR_HEIGHT,
+    face: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """规范化 storyboard.media_clips，补全默认布局、时间区间、z_layer 与源尺寸。"""
+    raw_clips = storyboard.get("media_clips") or []
+    if not raw_clips:
+        return []
+
+    face_cfg = face or (storyboard.get("meta") or {}).get("face") or {"cx": 0.5, "cy": 0.4, "size": 0.55}
+    default_side = _resolve_default_overlay_side(storyboard, face_cfg)
+
+    normalized: list[dict[str, Any]] = []
+    for idx, item in enumerate(raw_clips):
+        src_raw = str(item.get("src", "")).strip()
+        if not src_raw:
+            continue
+        src_path = resolve_media_path(proj, src_raw)
+
+        raw_start = float(item.get("start", 0.0))
+        raw_end = float(item.get("end", raw_start + 3.0))
+        lead_sec = max(0.0, float(item.get("lead_sec", 0.0)))
+        eff_start = _clamp(raw_start - lead_sec, 0.0, max(0.0, duration - 0.04))
+        eff_end = _clamp(raw_end, eff_start + 0.04, duration)
+        clip_dur = max(0.04, eff_end - eff_start)
+
+        actual_kind = "video" if is_video_path(src_path) else ("photo" if is_image_path(src_path) else "unknown")
+        declared_type = str(item.get("media_type", "")).strip().lower()
+        if declared_type not in VALID_MEDIA_TYPES:
+            media_type = "video" if actual_kind == "video" else "photo"
+        else:
+            media_type = declared_type
+
+        layout = str(item.get("layout", "full")).strip().lower()
+        if layout not in VALID_LAYOUTS:
+            layout = "full"
+
+        src_w, src_h, src_dur = _probe_media_dimensions(src_path) if src_path.is_file() else (1920, 1080, 0.0)
+        src_ar = src_w / max(1, src_h)
+
+        # z_layer 决定在合成栈中的层级
+        default_z = {
+            "bg_dim": "under_stage",
+            "full": "over_person",
+            "right_panel": "over_stage",
+            "overlay": "over_person",
+        }[layout]
+        z_layer = str(item.get("z_layer", default_z))
+        if z_layer not in ("under_stage", "over_stage", "over_person"):
+            z_layer = default_z
+
+        # Ken Burns 参数（仅静图生效）
+        kb_raw = item.get("ken_burns")
+        if kb_raw is False:
+            kb_rate_raw = 0.0
+            kb_focus = (0.5, 0.45)
+        elif isinstance(kb_raw, dict):
+            default_r = 0.010 if media_type == "receipt" else 0.015
+            kb_rate_raw = float(kb_raw.get("rate_per_sec", default_r))
+            foc = kb_raw.get("focus")
+            if isinstance(foc, (list, tuple)) and len(foc) == 2:
+                kb_focus = (_clamp(float(foc[0]), 0.0, 1.0), _clamp(float(foc[1]), 0.0, 1.0))
+            else:
+                kb_focus = (0.5, 0.15 if media_type == "receipt" else 0.45)
+        else:
+            kb_rate_raw = 0.0 if actual_kind == "video" else (0.010 if media_type == "receipt" else 0.015)
+            kb_focus = (0.5, 0.15 if media_type == "receipt" else 0.45)
+
+        fade_in = min(float(item.get("fade_in", 0.18)), clip_dur * 0.4)
+        fade_out = min(float(item.get("fade_out", 0.18)), clip_dur * 0.4)
+        default_dim = 0.58 if layout == "bg_dim" else 0.0
+        default_radius = 22 if layout in ("overlay", "right_panel") else 0
+
+        entry: dict[str, Any] = {
+            **item,
+            "id": str(item.get("id") or f"clip_{idx + 1:02d}"),
+            "src_raw": src_raw,
+            "src_path": src_path,
+            "media_type": media_type,
+            "actual_kind": actual_kind,
+            "declared_media_type": declared_type or media_type,
+            "layout": layout,
+            "z_layer": z_layer,
+            "start": round(eff_start, 4),
+            "end": round(eff_end, 4),
+            "raw_start": round(raw_start, 4),
+            "lead_sec": round(lead_sec, 4),
+            "duration": round(clip_dur, 4),
+            "trim_start": max(0.0, float(item.get("trim_start", 0.0))),
+            "loop": bool(item.get("loop", True)),
+            "ken_burns_rate_raw": round(kb_rate_raw, 5),
+            "ken_burns_rate": round(_clamp(kb_rate_raw, 0.0, MAX_KEN_BURNS_RATE), 5),
+            "ken_burns_focus": kb_focus,
+            "fit": str(item.get("fit", "cover")).lower(),
+            "overlay_side": str(item.get("overlay_side", default_side)).lower()
+            if str(item.get("overlay_side", "auto")).lower() in ("left", "right")
+            else default_side,
+            "overlay_width_ratio": _clamp(float(item.get("overlay_width_ratio", 0.46)), 0.34, 0.56),
+            "dim": _clamp(float(item.get("dim", default_dim)), 0.0, 0.92),
+            "vignette": bool(item.get("vignette", layout == "bg_dim")),
+            "radius": max(0, int(item.get("radius", default_radius))),
+            "keep_topbar": bool(item.get("keep_topbar", True)),
+            "fade_in": max(0.0, fade_in),
+            "fade_out": max(0.0, fade_out),
+            "caption": str(item.get("caption", "")).strip(),
+            "src_width": src_w,
+            "src_height": src_h,
+            "src_duration": round(src_dur, 3),
+        }
+        entry["box"] = _resolve_clip_box(entry, canvas_w, canvas_h, topbar_h, src_ar, default_side)
+        normalized.append(entry)
+
+    normalized.sort(key=lambda c: (c["start"], c["id"]))
+    return normalized
+
+
+def collect_bg_dim_intervals(clips: list[dict[str, Any]]) -> list[tuple[float, float]]:
+    """收集所有需要舞台透明底层的 bg_dim 区间。"""
+    return [(c["start"], c["end"]) for c in clips if c["layout"] == "bg_dim"]
+
+
+def _cover_crop_box_float(
+    src_w: int,
+    src_h: int,
+    target_w: int,
+    target_h: int,
+    focus: tuple[float, float],
+) -> tuple[float, float, float, float]:
+    """计算 cover 模式的基准浮点裁切框 (x0, y0, cw, ch)。"""
+    target_ar = target_w / max(1, target_h)
+    src_ar = src_w / max(1, src_h)
+    fx, fy = focus
+    if src_ar > target_ar:
+        ch = float(src_h)
+        cw = ch * target_ar
+        x0 = _clamp(fx * src_w - cw * 0.5, 0.0, max(0.0, src_w - cw))
+        y0 = 0.0
+    else:
+        cw = float(src_w)
+        ch = cw / target_ar
+        x0 = 0.0
+        y0 = _clamp(fy * src_h - ch * 0.5, 0.0, max(0.0, src_h - ch))
+    return x0, y0, cw, ch
+
+
+def render_photo_subpixel(
+    pil_img: Image.Image,
+    target_w: int,
+    target_h: int,
+    elapsed_sec: float,
+    rate_per_sec: float = 0.015,
+    focus: tuple[float, float] = (0.5, 0.45),
+    fit: str = "cover",
+) -> np.ndarray:
+    """使用 PIL 浮点 box 进行亚像素缓慢推镜渲染（零整数像素抖动），返回 BGR 数组。"""
+    src_w, src_h = pil_img.size
+    rate = _clamp(rate_per_sec, 0.0, MAX_KEN_BURNS_RATE)
+    zoom = 1.0 + rate * max(0.0, elapsed_sec)
+
+    if fit == "contain":
+        # 适合需要完整展示边框的证据图：先等比缩放贴入深色底板，再微推
+        scale = min(target_w / max(1, src_w), target_h / max(1, src_h))
+        nw = max(2, int(round(src_w * scale)))
+        nh = max(2, int(round(src_h * scale)))
+        fitted = pil_img.resize((nw, nh), Image.Resampling.LANCZOS)
+        bg = Image.new("RGB", (target_w, target_h), (18, 20, 26))
+        bg.paste(fitted, ((target_w - nw) // 2, (target_h - nh) // 2))
+        if zoom <= 1.0001:
+            rgb = np.array(bg, dtype=np.uint8)
+            return rgb[:, :, ::-1].copy()
+        cw = target_w / zoom
+        ch = target_h / zoom
+        fx, fy = focus
+        x0 = _clamp(fx * target_w - cw * 0.5, 0.0, target_w - cw)
+        y0 = _clamp(fy * target_h - ch * 0.5, 0.0, target_h - ch)
+        zoomed = bg.resize((target_w, target_h), Image.Resampling.LANCZOS, box=(x0, y0, x0 + cw, y0 + ch))
+        rgb = np.array(zoomed, dtype=np.uint8)
+        return rgb[:, :, ::-1].copy()
+
+    bx, by, bw, bh = _cover_crop_box_float(src_w, src_h, target_w, target_h, focus)
+    cw = bw / zoom
+    ch = bh / zoom
+    fx, fy = focus
+    cx = bx + bw * fx
+    cy = by + bh * fy
+    x0 = _clamp(cx - cw * 0.5, 0.0, max(0.0, src_w - cw))
+    y0 = _clamp(cy - ch * 0.5, 0.0, max(0.0, src_h - ch))
+    x1 = min(float(src_w), x0 + cw)
+    y1 = min(float(src_h), y0 + ch)
+
+    out_im = pil_img.resize((target_w, target_h), Image.Resampling.LANCZOS, box=(x0, y0, x1, y1))
+    rgb = np.array(out_im, dtype=np.uint8)
+    return rgb[:, :, ::-1].copy()
+
+
+def _clip_cache_signature(clip: dict[str, Any], fps: int) -> str:
+    src_path: Path = clip["src_path"]
+    st = src_path.stat()
+    payload = {
+        "src": str(src_path.resolve()),
+        "size": st.st_size,
+        "mtime": int(st.st_mtime),
+        "trim_start": clip["trim_start"],
+        "duration": clip["duration"],
+        "loop": clip["loop"],
+        "box": clip["box"],
+        "fps": fps,
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
+def prepare_broll_video_clip(
+    clip: dict[str, Any],
+    out_dir: Path,
+    fps: int = DEFAULT_FPS,
+) -> Path:
+    """将真视频 B-roll 预裁切为标准 30fps 静音高光 MP4（带缓存，供合成与剪映共享）。"""
+    src_path: Path = clip["src_path"]
+    if not src_path.is_file():
+        raise FileNotFoundError(f"找不到 B-roll 视频素材: {src_path}")
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    safe_id = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in clip["id"])
+    out_mp4 = out_dir / f"{safe_id}.mp4"
+    sig_file = out_dir / f"{safe_id}.sig"
+    sig = _clip_cache_signature(clip, fps)
+
+    if out_mp4.is_file() and sig_file.is_file() and sig_file.read_text(encoding="utf-8").strip() == sig:
+        return out_mp4
+
+    ffmpeg_bin, _ = resolve_ffmpeg_binaries()
+    _, _, tw, th = clip["box"]
+    # H.264 yuv420p 要求宽高为偶数
+    enc_w = max(2, tw - (tw % 2))
+    enc_h = max(2, th - (th % 2))
+    trim_start = float(clip["trim_start"])
+    dur = float(clip["duration"])
+    src_dur = float(clip["src_duration"])
+    need_loop = bool(clip["loop"]) and (src_dur <= 0.1 or (src_dur - trim_start) < dur - 0.05)
+
+    vf = (
+        f"fps={fps},"
+        f"scale={enc_w}:{enc_h}:force_original_aspect_ratio=increase:flags=lanczos,"
+        f"crop={enc_w}:{enc_h},setsar=1"
+    )
+
+    cmd: list[str] = [ffmpeg_bin, "-y", "-hide_banner", "-v", "error"]
+    if need_loop:
+        cmd += ["-stream_loop", "-1"]
+    if trim_start > 0.001 and (src_dur <= 0.1 or trim_start < src_dur - 0.1):
+        cmd += ["-ss", f"{trim_start:.3f}"]
+    cmd += [
+        "-i",
+        str(src_path),
+        "-t",
+        f"{dur:.3f}",
+        "-an",
+        "-vf",
+        vf,
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "19",
+        "-pix_fmt",
+        "yuv420p",
+        str(out_mp4),
+    ]
+    subprocess.run(cmd, check=True)
+    sig_file.write_text(sig, encoding="utf-8")
+    return out_mp4
+
+
+def _apply_dim_and_vignette(frame_bgr: np.ndarray, dim: float, vignette: bool) -> np.ndarray:
+    if dim <= 0.005 and not vignette:
+        return frame_bgr
+    out = frame_bgr.astype(np.float32) * (1.0 - _clamp(dim, 0.0, 0.92))
+    if vignette:
+        h, w = out.shape[:2]
+        yy = np.linspace(-1.0, 1.0, h, dtype=np.float32)[:, None]
+        xx = np.linspace(-1.0, 1.0, w, dtype=np.float32)[None, :]
+        dist2 = xx * xx + yy * yy
+        vig = np.clip(1.0 - 0.32 * dist2, 0.52, 1.0)[:, :, None]
+        out *= vig
+    return np.clip(out, 0, 255).astype(np.uint8)
+
+
+def _draw_caption_badge(frame_bgr: np.ndarray, caption: str, font_path: str = DEFAULT_FONT_PATH) -> np.ndarray:
+    if not caption:
+        return frame_bgr
+    h, w = frame_bgr.shape[:2]
+    font_size = 20 if w >= 900 else 17
+    font = ImageFont.truetype(font_path, font_size) if Path(font_path).is_file() else ImageFont.load_default()
+    dummy = Image.new("RGBA", (10, 10))
+    bbox = ImageDraw.Draw(dummy).textbbox((0, 0), caption, font=font)
+    tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+    pad_x, pad_y = 14, 7
+    bw, bh = tw + pad_x * 2, th + pad_y * 2
+    badge = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
+    d = ImageDraw.Draw(badge)
+    d.rounded_rectangle([0, 0, bw - 1, bh - 1], radius=8, fill=(14, 16, 22, 200), outline=(255, 255, 255, 50), width=1)
+    d.text((pad_x - bbox[0], pad_y - bbox[1]), caption, font=font, fill=(242, 244, 248, 255))
+
+    rgba = np.array(badge, dtype=np.uint8)
+    bgr = rgba[:, :, [2, 1, 0]].astype(np.float32)
+    alpha = rgba[:, :, 3:4].astype(np.float32) / 255.0
+
+    x0 = max(12, w - bw - 18)
+    y0 = max(12, h - bh - 16)
+    x1 = min(w, x0 + bw)
+    y1 = min(h, y0 + bh)
+    pw, ph = x1 - x0, y1 - y0
+    if pw > 0 and ph > 0:
+        out = frame_bgr.copy()
+        roi = out[y0:y1, x0:x1].astype(np.float32)
+        out[y0:y1, x0:x1] = np.clip(roi * (1.0 - alpha[:ph, :pw]) + bgr[:ph, :pw] * alpha[:ph, :pw], 0, 255).astype(np.uint8)
+        return out
+    return frame_bgr
+
+
+def _clip_envelope_alpha(clip: dict[str, Any], t: float) -> float:
+    st, ed = clip["start"], clip["end"]
+    if t < st or t > ed:
+        return 0.0
+    a = 1.0
+    fi = clip["fade_in"]
+    fo = clip["fade_out"]
+    if fi > 0.001 and (t - st) < fi:
+        a = min(a, _smoothstep((t - st) / fi))
+    if fo > 0.001 and (ed - t) < fo:
+        a = min(a, _smoothstep((ed - t) / fo))
+    return _clamp(a, 0.0, 1.0)
+
+
+class _RoundedMaskCache:
+    """2x 超采样圆角与描边遮罩缓存。"""
+
+    def __init__(self) -> None:
+        self._cache: dict[tuple[int, int, int, int], tuple[np.ndarray, np.ndarray]] = {}
+
+    def get(self, w: int, h: int, r: int, border_px: int = 3) -> tuple[np.ndarray, np.ndarray]:
+        key = (w, h, min(r, w // 2, h // 2), border_px)
+        if key in self._cache:
+            return self._cache[key]
+        rw, rh, rr, bp = key
+        ss = 2
+        pad = bp + 2
+        mw, mh = rw + pad * 2, rh + pad * 2
+
+        fill_hi = Image.new("L", (mw * ss, mh * ss), 0)
+        ImageDraw.Draw(fill_hi).rounded_rectangle(
+            [pad * ss, pad * ss, (pad + rw) * ss - 1, (pad + rh) * ss - 1],
+            radius=rr * ss,
+            fill=255,
+        )
+        fill_mask = np.array(fill_hi.resize((mw, mh), Image.Resampling.LANCZOS), dtype=np.float32) / 255.0
+
+        stroke_hi = Image.new("L", (mw * ss, mh * ss), 0)
+        if bp > 0:
+            ImageDraw.Draw(stroke_hi).rounded_rectangle(
+                [pad * ss, pad * ss, (pad + rw) * ss - 1, (pad + rh) * ss - 1],
+                radius=rr * ss,
+                outline=255,
+                width=bp * ss,
+            )
+        stroke_mask = np.array(stroke_hi.resize((mw, mh), Image.Resampling.LANCZOS), dtype=np.float32) / 255.0
+
+        if len(self._cache) > 48:
+            self._cache.clear()
+        self._cache[key] = (fill_mask, stroke_mask)
+        return fill_mask, stroke_mask
+
+
+def composite_media_clip(
+    canvas: np.ndarray,
+    clip_bgr: np.ndarray,
+    clip: dict[str, Any],
+    alpha_w: float,
+    mask_cache: _RoundedMaskCache,
+) -> None:
+    """将单个 B-roll 画面按布局、圆角投影与淡入淡出合成到 canvas。"""
+    if alpha_w <= 0.005:
+        return
+
+    ch, cw = canvas.shape[:2]
+    x, y, tw, th = clip["box"]
+    if clip_bgr.shape[1] != tw or clip_bgr.shape[0] != th:
+        clip_bgr = cv2.resize(clip_bgr, (tw, th), interpolation=cv2.INTER_LANCZOS4)
+
+    img = _apply_dim_and_vignette(clip_bgr, clip["dim"], clip["vignette"])
+    if clip["caption"]:
+        img = _draw_caption_badge(img, clip["caption"])
+
+    radius = int(clip["radius"])
+    # 无圆角全幅（full / bg_dim）走快速矩形混合路径
+    if radius <= 1 and clip["layout"] in ("full", "bg_dim"):
+        x0, y0 = max(0, x), max(0, y)
+        x1, y1 = min(cw, x + tw), min(ch, y + th)
+        pw, ph = x1 - x0, y1 - y0
+        if pw <= 0 or ph <= 0:
+            return
+        src_patch = img[y0 - y : y0 - y + ph, x0 - x : x0 - x + pw]
+        if alpha_w >= 0.995:
+            canvas[y0:y1, x0:x1] = src_patch
+        else:
+            roi = canvas[y0:y1, x0:x1].astype(np.float32)
+            out = roi * (1.0 - alpha_w) + src_patch.astype(np.float32) * alpha_w
+            canvas[y0:y1, x0:x1] = np.clip(out, 0, 255).astype(np.uint8)
+        return
+
+    border_px = 3 if clip["layout"] in ("overlay", "right_panel") else 0
+    pad = border_px + 2
+    fill_mask, stroke_mask = mask_cache.get(tw, th, radius, border_px=border_px)
+    mh, mw = fill_mask.shape
+    px0 = x - pad
+    py0 = y - pad
+
+    # 柔和悬浮阴影
+    if clip["layout"] in ("overlay", "right_panel"):
+        sx0 = px0 + 8
+        sy0 = py0 + 14
+        dx0, dy0 = max(0, sx0), max(0, sy0)
+        dx1, dy1 = min(cw, sx0 + mw), min(ch, sy0 + mh)
+        if dx1 > dx0 and dy1 > dy0:
+            mx0, my0 = dx0 - sx0, dy0 - sy0
+            mx1, my1 = mx0 + (dx1 - dx0), my0 + (dy1 - dy0)
+            sh_a = fill_mask[my0:my1, mx0:mx1, None] * (0.28 * alpha_w)
+            roi_s = canvas[dy0:dy1, dx0:dx1].astype(np.float32)
+            canvas[dy0:dy1, dx0:dx1] = np.clip(roi_s * (1.0 - sh_a), 0, 255).astype(np.uint8)
+
+    padded = np.zeros((mh, mw, 3), dtype=np.float32)
+    padded[pad : pad + th, pad : pad + tw] = img.astype(np.float32)
+
+    dx0, dy0 = max(0, px0), max(0, py0)
+    dx1, dy1 = min(cw, px0 + mw), min(ch, py0 + mh)
+    if dx1 <= dx0 or dy1 <= dy0:
+        return
+
+    mx0, my0 = dx0 - px0, dy0 - py0
+    mx1, my1 = mx0 + (dx1 - dx0), my0 + (dy1 - dy0)
+    af = fill_mask[my0:my1, mx0:mx1, None] * alpha_w
+    as_ = stroke_mask[my0:my1, mx0:mx1, None] * (0.55 * alpha_w)
+
+    roi = canvas[dy0:dy1, dx0:dx1].astype(np.float32)
+    fg = padded[my0:my1, mx0:mx1]
+    out = roi * (1.0 - af) + fg * af
+    if border_px > 0:
+        is_dark_bg = float(np.mean(roi)) < 115.0
+        bcol = np.array([245.0, 235.0, 225.0] if is_dark_bg else [42.0, 46.0, 56.0], dtype=np.float32)
+        out = out * (1.0 - as_) + bcol * as_
+    canvas[dy0:dy1, dx0:dx1] = np.clip(out, 0, 255).astype(np.uint8)
+
+
+class MediaClipTrack:
+    """管理整条视频的所有 media_clips 预裁切、缓存图像解码与按层合成。"""
+
+    def __init__(
+        self,
+        proj: Path,
+        storyboard: dict[str, Any],
+        duration: float,
+        canvas_w: int = DEFAULT_WIDTH,
+        canvas_h: int = DEFAULT_HEIGHT,
+        fps: int = DEFAULT_FPS,
+        topbar_h: int = TOP_BAR_HEIGHT,
+        face: dict[str, Any] | None = None,
+        prepare_videos: bool = True,
+    ) -> None:
+        self.proj = proj
+        self.fps = fps
+        self.canvas_w = canvas_w
+        self.canvas_h = canvas_h
+        self.clips = normalize_media_clips(
+            proj,
+            storyboard,
+            duration=duration,
+            canvas_w=canvas_w,
+            canvas_h=canvas_h,
+            topbar_h=topbar_h,
+            face=face,
+        )
+        self.broll_cache_dir = proj / "output" / "assets" / "broll_clips"
+        self._mask_cache = _RoundedMaskCache()
+        self._pil_cache: dict[str, Image.Image] = {}
+        self._caps: dict[str, cv2.VideoCapture] = {}
+        self._cap_next_idx: dict[str, int] = {}
+        self._last_frames: dict[str, np.ndarray] = {}
+
+        if prepare_videos:
+            for c in self.clips:
+                if c["actual_kind"] == "video":
+                    c["prepared_path"] = prepare_broll_video_clip(c, self.broll_cache_dir, fps=fps)
+
+    def has_clips(self) -> bool:
+        return bool(self.clips)
+
+    def bg_dim_intervals(self) -> list[tuple[float, float]]:
+        return collect_bg_dim_intervals(self.clips)
+
+    def is_bg_dim_active(self, t: float) -> bool:
+        return any(c["layout"] == "bg_dim" and c["start"] <= t <= c["end"] for c in self.clips)
+
+    def has_full_cover_no_topbar(self, t: float) -> bool:
+        return any(
+            c["layout"] == "full" and not c["keep_topbar"] and c["start"] <= t <= c["end"]
+            for c in self.clips
+        )
+
+    def _get_pil(self, clip: dict[str, Any]) -> Image.Image:
+        key = str(clip["src_path"])
+        if key not in self._pil_cache:
+            with Image.open(clip["src_path"]) as im:
+                self._pil_cache[key] = im.convert("RGB")
+        return self._pil_cache[key]
+
+    def _read_video_frame(self, clip: dict[str, Any], elapsed_sec: float, sequential: bool) -> np.ndarray:
+        cid = clip["id"]
+        vpath = Path(clip.get("prepared_path") or clip["src_path"])
+        frame_idx = max(0, int(round(elapsed_sec * self.fps)))
+
+        cap = self._caps.get(cid)
+        if cap is None:
+            cap = cv2.VideoCapture(str(vpath))
+            if not cap.isOpened():
+                raise RuntimeError(f"无法打开 B-roll 视频片段: {vpath}")
+            self._caps[cid] = cap
+            self._cap_next_idx[cid] = 0
+
+        expected_next = self._cap_next_idx.get(cid, 0)
+        if not sequential or frame_idx < expected_next or (frame_idx - expected_next) > 2:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
+            expected_next = frame_idx
+
+        frame: np.ndarray | None = None
+        while expected_next <= frame_idx:
+            ok, f = cap.read()
+            if not ok or f is None:
+                break
+            frame = f
+            expected_next += 1
+        self._cap_next_idx[cid] = expected_next
+
+        if frame is not None:
+            self._last_frames[cid] = frame
+            return frame
+        if cid in self._last_frames:
+            return self._last_frames[cid]
+        _, _, tw, th = clip["box"]
+        return np.zeros((th, tw, 3), dtype=np.uint8)
+
+    def _release_expired_caps(self, t: float) -> None:
+        for c in self.clips:
+            cid = c["id"]
+            if cid in self._caps and t > c["end"] + 0.1:
+                self._caps[cid].release()
+                del self._caps[cid]
+                self._cap_next_idx.pop(cid, None)
+                self._last_frames.pop(cid, None)
+
+    def render_layer(self, canvas: np.ndarray, t: float, z_layer: str, sequential: bool = True) -> bool:
+        """在指定层级（under_stage / over_stage / over_person）渲染全部激活的 media_clips。"""
+        rendered_any = False
+        for clip in self.clips:
+            if clip["z_layer"] != z_layer:
+                continue
+            alpha_w = _clip_envelope_alpha(clip, t)
+            if alpha_w <= 0.005:
+                continue
+            elapsed = max(0.0, t - clip["start"])
+            _, _, tw, th = clip["box"]
+            if clip["actual_kind"] == "video":
+                frame_bgr = self._read_video_frame(clip, elapsed, sequential=sequential)
+            else:
+                pil_im = self._get_pil(clip)
+                frame_bgr = render_photo_subpixel(
+                    pil_im,
+                    tw,
+                    th,
+                    elapsed_sec=elapsed,
+                    rate_per_sec=clip["ken_burns_rate"],
+                    focus=clip["ken_burns_focus"],
+                    fit=clip["fit"],
+                )
+            composite_media_clip(canvas, frame_bgr, clip, alpha_w, self._mask_cache)
+            rendered_any = True
+
+        if sequential:
+            self._release_expired_caps(t)
+        return rendered_any
+
+    def close(self) -> None:
+        for cap in self._caps.values():
+            cap.release()
+        self._caps.clear()
+        self._cap_next_idx.clear()
+        self._last_frames.clear()
+        self._pil_cache.clear()

@@ -1,0 +1,2605 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>Koubo Director Stage v2</title>
+<style>
+  @font-face {
+    font-family: "KouboSans";
+    src: local("Microsoft YaHei Bold"), local("PingFang SC Semibold"), local("Noto Sans CJK SC Bold"), local("Microsoft YaHei"), url("file:///C:/Windows/Fonts/msyhbd.ttc");
+    font-weight: 700;
+  }
+  @font-face {
+    font-family: "KouboSans";
+    src: local("Microsoft YaHei"), local("PingFang SC"), local("Noto Sans CJK SC"), url("file:///C:/Windows/Fonts/msyh.ttc");
+    font-weight: 400;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html, body {
+    width: 1920px;
+    height: 1080px;
+    overflow: hidden;
+    background: #0B0E14;
+    color: #111827;
+    font-family: "KouboSans", "Microsoft YaHei", "PingFang SC", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  #stage {
+    position: relative;
+    width: 1920px;
+    height: 1080px;
+    overflow: hidden;
+    background: #F7F8F4;
+  }
+
+  /* 浅色背景层 */
+  #bg-light {
+    position: absolute;
+    inset: 0;
+    background: #F7F8F4;
+    background-image:
+      radial-gradient(circle at 82% 18%, rgba(62, 123, 58, 0.08), transparent 42%),
+      radial-gradient(rgba(17, 24, 39, 0.055) 1.2px, transparent 1.2px);
+    background-size: 100% 100%, 28px 28px;
+    z-index: 1;
+  }
+
+  /* 深空暗场背景层（含柔和光晕与斜向漂移卡片纹理） */
+  #bg-dark {
+    position: absolute;
+    inset: 0;
+    background:
+      radial-gradient(circle at 20% 25%, rgba(124, 92, 255, 0.20), transparent 46%),
+      radial-gradient(circle at 80% 72%, rgba(16, 185, 129, 0.14), transparent 48%),
+      #0B0E14;
+    z-index: 2;
+    opacity: 0;
+    overflow: hidden;
+  }
+
+  #bg-dark-wall {
+    position: absolute;
+    left: -320px;
+    top: -220px;
+    width: 2800px;
+    height: 1520px;
+    transform-origin: center center;
+    opacity: 0.18;
+    display: grid;
+    grid-template-columns: repeat(5, 480px);
+    gap: 28px;
+    pointer-events: none;
+  }
+
+  .wall-tile {
+    height: 220px;
+    border-radius: 18px;
+    border: 1.5px solid rgba(255, 255, 255, 0.14);
+    background: linear-gradient(135deg, rgba(30, 36, 52, 0.85), rgba(16, 20, 30, 0.92));
+    padding: 20px 24px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+
+  .wall-tile-bar {
+    height: 10px;
+    border-radius: 5px;
+    background: rgba(124, 92, 255, 0.45);
+    width: 48%;
+  }
+
+  .wall-tile-lines {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .wall-tile-line {
+    height: 12px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.16);
+  }
+
+  /* 顶部常驻自适应栏目条（高度 72px） */
+  #topbar {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 1920px;
+    height: 72px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 44px;
+    z-index: 120;
+    border-bottom: 2px solid #E3E5DF;
+    background: rgba(247, 248, 244, 0.96);
+    color: #111827;
+  }
+
+  #topbar.is-dark {
+    background: rgba(13, 17, 26, 0.92);
+    border-bottom: 1.5px solid rgba(255, 255, 255, 0.10);
+    color: #F3F4F6;
+  }
+
+  #topbar.is-hidden {
+    display: none;
+  }
+
+  .brand-area {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    min-width: 360px;
+  }
+
+  .brand-dot {
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+    background: linear-gradient(135deg, #7C5CFF, #10B981);
+    border: 2px solid #111827;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #FFFFFF;
+    font-size: 14px;
+    font-weight: 700;
+    flex-shrink: 0;
+  }
+
+  #topbar.is-dark .brand-dot {
+    border-color: rgba(255, 255, 255, 0.35);
+  }
+
+  .brand-name {
+    font-size: 21px;
+    font-weight: 700;
+    letter-spacing: 0.4px;
+  }
+
+  .brand-sep {
+    width: 2px;
+    height: 18px;
+    background: rgba(128, 134, 145, 0.35);
+  }
+
+  .chapters-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px;
+    background: #EAECE5;
+    border: 1.5px solid #D5D9CE;
+    border-radius: 999px;
+  }
+
+  #topbar.is-dark .chapters-wrap {
+    background: rgba(255, 255, 255, 0.06);
+    border-color: rgba(255, 255, 255, 0.12);
+  }
+
+  #chapter-pill {
+    position: absolute;
+    top: 4px;
+    height: 36px;
+    background: #3E7B3A;
+    border-radius: 999px;
+    z-index: 1;
+  }
+
+  #topbar.is-dark #chapter-pill {
+    background: linear-gradient(90deg, #7C5CFF, #5B6EFF);
+  }
+
+  .chapter-item {
+    position: relative;
+    z-index: 2;
+    height: 36px;
+    line-height: 36px;
+    padding: 0 18px;
+    font-size: 18px;
+    font-weight: 700;
+    color: #555A52;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+
+  #topbar.is-dark .chapter-item {
+    color: #9CA3AF;
+  }
+
+  .chapter-item.active {
+    color: #FFFFFF !important;
+  }
+
+  .rec-area {
+    min-width: 240px;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 10px;
+    font-variant-numeric: tabular-nums;
+    font-size: 19px;
+    font-weight: 700;
+  }
+
+  .rec-dot {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: #EF4444;
+  }
+
+  /* 主内容层 */
+  #scenes-layer {
+    position: absolute;
+    left: 0;
+    top: 72px;
+    width: 1920px;
+    height: 1008px;
+    overflow: hidden;
+    z-index: 20;
+  }
+
+  #scenes-layer.fullscreen-bumper {
+    top: 0;
+    height: 1080px;
+    z-index: 150;
+  }
+
+  .scene-node {
+    position: absolute;
+  }
+
+  /* ================= 新版 10 大叙事镜头原语 ================= */
+
+  /* 1. 真人左侧立框时的右侧包装层 (x: 635..1785) */
+  .person-callout {
+    left: 635px;
+    top: 90px;
+    width: 1150px;
+    display: flex;
+    flex-direction: column;
+    gap: 28px;
+  }
+
+  .callout-badge {
+    align-self: flex-start;
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 22px;
+    border-radius: 999px;
+    font-size: 22px;
+    font-weight: 700;
+    background: rgba(124, 92, 255, 0.22);
+    border: 2px solid #8B6EFF;
+    color: #DDD6FE;
+  }
+
+  .is-light-scene .callout-badge {
+    background: #E9F4E7;
+    border-color: #3E7B3A;
+    color: #245322;
+  }
+
+  .callout-title {
+    font-size: 68px;
+    line-height: 1.24;
+    font-weight: 700;
+    color: #F9FAFB;
+    white-space: pre-line;
+  }
+
+  .is-light-scene .callout-title {
+    color: #111827;
+  }
+
+  .hl-neon-purple {
+    color: #C4B5FD;
+    background: linear-gradient(transparent 62%, rgba(124, 92, 255, 0.45) 62%);
+    padding: 0 8px;
+    margin: 0 4px;
+  }
+
+  .hl-neon-green {
+    color: #6EE7B7;
+    background: linear-gradient(transparent 62%, rgba(16, 185, 129, 0.36) 62%);
+    padding: 0 8px;
+    margin: 0 4px;
+  }
+
+  .is-light-scene .hl-neon-purple,
+  .is-light-scene .hl-neon-green {
+    color: #111827;
+    background: linear-gradient(transparent 58%, #A7F3D0 58%);
+  }
+
+  .callout-cards {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    margin-top: 6px;
+  }
+
+  .callout-card {
+    background: rgba(25, 31, 46, 0.90);
+    border: 2px solid rgba(255, 255, 255, 0.14);
+    border-left: 7px solid #8B6EFF;
+    border-radius: 16px;
+    padding: 20px 28px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 20px;
+  }
+
+  .is-light-scene .callout-card {
+    background: #FFFFFF;
+    border: 2.5px solid #111827;
+    border-left: 8px solid #3E7B3A;
+    box-shadow: 8px 8px 0px #DDEBD5;
+  }
+
+  .callout-card-main {
+    font-size: 30px;
+    font-weight: 700;
+    color: #F9FAFB;
+  }
+
+  .is-light-scene .callout-card-main {
+    color: #111827;
+  }
+
+  .callout-card-tag {
+    font-size: 20px;
+    font-weight: 700;
+    padding: 7px 16px;
+    border-radius: 10px;
+    background: rgba(16, 185, 129, 0.22);
+    color: #6EE7B7;
+    white-space: nowrap;
+  }
+
+  .is-light-scene .callout-card-tag {
+    background: #3E7B3A;
+    color: #FFFFFF;
+  }
+
+  /* 2. 全屏冲击巨字海报镜 */
+  .kinetic-hero {
+    left: 140px;
+    top: 130px;
+    width: 1640px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 34px;
+  }
+
+  .hero-eyebrow {
+    padding: 10px 26px;
+    border-radius: 999px;
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: 1px;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1.5px solid rgba(255, 255, 255, 0.22);
+    color: #A7F3D0;
+  }
+
+  .is-light-scene .hero-eyebrow {
+    background: #111827;
+    color: #FFFFFF;
+    border-color: #111827;
+  }
+
+  .hero-title {
+    font-size: 86px;
+    line-height: 1.25;
+    font-weight: 700;
+    color: #FFFFFF;
+    white-space: pre-line;
+  }
+
+  .is-light-scene .hero-title {
+    color: #111827;
+  }
+
+  .hero-pills {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 24px;
+    flex-wrap: wrap;
+    margin-top: 8px;
+  }
+
+  .hero-pill {
+    padding: 18px 34px;
+    border-radius: 18px;
+    background: rgba(27, 33, 48, 0.94);
+    border: 2px solid rgba(139, 110, 255, 0.45);
+    color: #F3F4F6;
+    font-size: 30px;
+    font-weight: 700;
+    box-shadow: 0 12px 26px rgba(0, 0, 0, 0.35);
+  }
+
+  .hero-pill.is-accent {
+    background: linear-gradient(135deg, #6D28D9, #7C5CFF);
+    border-color: #C4B5FD;
+    color: #FFFFFF;
+  }
+
+  .is-light-scene .hero-pill {
+    background: #FFFFFF;
+    border: 3px solid #111827;
+    color: #111827;
+    box-shadow: 8px 8px 0px #DDEBD5;
+  }
+
+  /* 3. 撞色分屏大章节扉页镜 (1920x1080) */
+  .chapter-bumper {
+    left: 0;
+    top: 0;
+    width: 1920px;
+    height: 1080px;
+    display: flex;
+    overflow: hidden;
+  }
+
+  .bumper-left {
+    width: 640px;
+    height: 1080px;
+    background: #090B10;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    padding: 0 70px;
+    gap: 16px;
+    position: relative;
+  }
+
+  .bumper-num {
+    font-size: 210px;
+    line-height: 0.95;
+    font-weight: 700;
+    background: linear-gradient(135deg, #A78BFA, #34D399);
+    -webkit-background-clip: text;
+    color: transparent;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .bumper-part {
+    font-size: 28px;
+    letter-spacing: 5px;
+    font-weight: 700;
+    color: rgba(255, 255, 255, 0.56);
+  }
+
+  .bumper-right {
+    flex: 1;
+    height: 1080px;
+    background: #FFFFFF;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    padding: 0 110px 80px 110px;
+    gap: 26px;
+  }
+
+  .bumper-title {
+    font-size: 88px;
+    line-height: 1.18;
+    font-weight: 700;
+    color: #0F172A;
+    white-space: pre-line;
+  }
+
+  .bumper-sub {
+    font-size: 34px;
+    color: #475569;
+    font-weight: 400;
+  }
+
+  .bumper-bar {
+    height: 10px;
+    border-radius: 5px;
+    background: linear-gradient(90deg, #7C5CFF, #10B981);
+    margin-top: 8px;
+  }
+
+  /* 4. 破立反差·红线划除反转镜 */
+  .myth-buster {
+    left: 160px;
+    top: 82px;
+    width: 1600px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 30px;
+  }
+
+  .myth-q {
+    font-size: 38px;
+    font-weight: 700;
+    color: #CBD5E1;
+  }
+
+  .myth-grid {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 32px;
+  }
+
+  .myth-card {
+    position: relative;
+    background: rgba(24, 30, 44, 0.92);
+    border: 2px solid rgba(255, 255, 255, 0.16);
+    border-radius: 20px;
+    padding: 34px 36px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    overflow: hidden;
+  }
+
+  .myth-card.struck {
+    border-color: rgba(239, 68, 68, 0.55);
+    background: rgba(28, 22, 30, 0.85);
+  }
+
+  .myth-tag {
+    font-size: 20px;
+    font-weight: 700;
+    color: #94A3B8;
+  }
+
+  .myth-text {
+    font-size: 40px;
+    font-weight: 700;
+    color: #F8FAFC;
+    line-height: 1.3;
+  }
+
+  .myth-strike-line {
+    position: absolute;
+    left: 24px;
+    right: 24px;
+    top: 56%;
+    height: 8px;
+    border-radius: 4px;
+    background: #FF3B5C;
+    transform-origin: left center;
+    box-shadow: 0 0 14px rgba(255, 59, 92, 0.65);
+  }
+
+  .myth-x-stamp {
+    position: absolute;
+    right: 24px;
+    top: 22px;
+    width: 46px;
+    height: 46px;
+    border-radius: 50%;
+    background: #FF3B5C;
+    color: #FFFFFF;
+    font-size: 26px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .myth-punch {
+    width: 100%;
+    background: linear-gradient(135deg, rgba(16, 185, 129, 0.18), rgba(124, 92, 255, 0.22));
+    border: 2.5px solid #34D399;
+    border-radius: 22px;
+    padding: 34px 48px;
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .myth-punch-main {
+    font-size: 62px;
+    font-weight: 700;
+    color: #FFFFFF;
+  }
+
+  .myth-punch-sub {
+    font-size: 28px;
+    color: #A7F3D0;
+  }
+
+  /* 5. 拟真浏览器 · AI 接管工作台与看板镜 */
+  .browser-agent {
+    left: 170px;
+    top: 54px;
+    width: 1580px;
+    height: 775px;
+    background: #141925;
+    border: 2px solid rgba(255, 255, 255, 0.18);
+    border-radius: 22px;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .browser-chrome {
+    height: 62px;
+    background: #1D2434;
+    border-bottom: 1.5px solid rgba(255, 255, 255, 0.10);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 24px;
+    gap: 20px;
+  }
+
+  .chrome-dots {
+    display: flex;
+    gap: 9px;
+  }
+
+  .chrome-dot {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+  }
+
+  .chrome-url {
+    flex: 1;
+    max-width: 780px;
+    height: 36px;
+    background: #0F131D;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 10px;
+    display: flex;
+    align-items: center;
+    padding: 0 18px;
+    color: #CBD5E1;
+    font-size: 18px;
+    gap: 10px;
+  }
+
+  .chrome-status {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 7px 16px;
+    border-radius: 999px;
+    background: rgba(16, 185, 129, 0.18);
+    border: 1.5px solid #34D399;
+    color: #6EE7B7;
+    font-size: 18px;
+    font-weight: 700;
+  }
+
+  .browser-body {
+    flex: 1;
+    position: relative;
+    padding: 28px 32px;
+    display: grid;
+    grid-template-columns: 440px 1fr;
+    gap: 28px;
+  }
+
+  .browser-body.is-dashboard {
+    grid-template-columns: 1fr;
+  }
+
+  .agent-log-panel {
+    background: #0E121B;
+    border: 1.5px solid rgba(255, 255, 255, 0.10);
+    border-radius: 16px;
+    padding: 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .agent-panel-title {
+    font-size: 22px;
+    font-weight: 700;
+    color: #C4B5FD;
+    padding-bottom: 10px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+  }
+
+  .agent-step {
+    padding: 15px 18px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1.5px solid rgba(255, 255, 255, 0.08);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 20px;
+    font-weight: 700;
+    color: #94A3B8;
+  }
+
+  .agent-step > span:last-child {
+    white-space: nowrap;
+    flex-shrink: 0;
+    font-size: 18px;
+  }
+
+  .agent-step.done {
+    background: rgba(16, 185, 129, 0.14);
+    border-color: #34D399;
+    color: #ECFDF5;
+  }
+
+  .agent-step.active {
+    background: rgba(124, 92, 255, 0.22);
+    border-color: #A78BFA;
+    color: #FFFFFF;
+  }
+
+  .agent-canvas-panel {
+    background: #1A2130;
+    border: 1.5px solid rgba(255, 255, 255, 0.10);
+    border-radius: 16px;
+    padding: 26px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 18px;
+  }
+
+  .canvas-top-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 20px;
+  }
+
+  .mock-widget {
+    background: #111622;
+    border: 1.5px solid rgba(255, 255, 255, 0.12);
+    border-radius: 14px;
+    padding: 20px 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .mock-widget.lit {
+    border-color: #8B6EFF;
+    background: rgba(124, 92, 255, 0.12);
+  }
+
+  .mock-w-tag {
+    font-size: 18px;
+    font-weight: 700;
+    color: #94A3B8;
+  }
+
+  .mock-w-title {
+    font-size: 26px;
+    font-weight: 700;
+    color: #F8FAFC;
+  }
+
+  .mock-action-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: #0E121B;
+    border: 1.5px solid rgba(255, 255, 255, 0.10);
+    border-radius: 14px;
+    padding: 18px 24px;
+  }
+
+  .mock-btn {
+    padding: 14px 30px;
+    border-radius: 12px;
+    font-size: 24px;
+    font-weight: 700;
+    background: #334155;
+    color: #CBD5E1;
+  }
+
+  .mock-btn.clicked {
+    background: linear-gradient(90deg, #7C5CFF, #10B981);
+    color: #FFFFFF;
+  }
+
+  .agent-cursor {
+    position: absolute;
+    pointer-events: none;
+    z-index: 50;
+  }
+
+  .cursor-ripple {
+    position: absolute;
+    left: -18px;
+    top: -18px;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    border: 3px solid #34D399;
+    pointer-events: none;
+  }
+
+  /* BI 看板子模式 */
+  .bi-kpis {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 20px;
+  }
+
+  .bi-kpi-card {
+    background: #0F1420;
+    border: 1.5px solid rgba(255, 255, 255, 0.14);
+    border-radius: 16px;
+    padding: 22px 26px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .bi-kpi-card.lit {
+    border-color: #34D399;
+    background: rgba(16, 185, 129, 0.12);
+  }
+
+  .bi-kpi-val {
+    font-size: 48px;
+    font-weight: 700;
+    color: #6EE7B7;
+  }
+
+  .bi-kpi-lbl {
+    font-size: 22px;
+    color: #CBD5E1;
+    font-weight: 700;
+  }
+
+  .bi-bars-box {
+    background: #0F1420;
+    border: 1.5px solid rgba(255, 255, 255, 0.12);
+    border-radius: 16px;
+    padding: 24px 30px;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+
+  .bi-bar-row {
+    display: grid;
+    grid-template-columns: 240px 1fr 110px;
+    align-items: center;
+    gap: 20px;
+  }
+
+  .bi-bar-name {
+    font-size: 24px;
+    font-weight: 700;
+    color: #E2E8F0;
+  }
+
+  .bi-bar-track {
+    height: 24px;
+    background: rgba(255, 255, 255, 0.08);
+    border-radius: 999px;
+    overflow: hidden;
+  }
+
+  .bi-bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #7C5CFF, #34D399);
+  }
+
+  .bi-bar-pct {
+    font-size: 24px;
+    font-weight: 700;
+    color: #A7F3D0;
+    text-align: right;
+  }
+
+  /* 6. 社媒图文生成 & 评论私信秒回模拟镜 */
+  .social-sim {
+    left: 160px;
+    top: 64px;
+    width: 1600px;
+    height: 750px;
+    display: grid;
+    grid-template-columns: 520px 1fr;
+    gap: 32px;
+  }
+
+  .social-post-card {
+    background: #FFFFFF;
+    border: 3px solid #111827;
+    border-radius: 22px;
+    box-shadow: 10px 10px 0px #DDEBD5;
+    padding: 26px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+
+  .post-cover {
+    height: 310px;
+    border-radius: 16px;
+    background: linear-gradient(135deg, #1E293B, #0F172A);
+    padding: 28px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    color: #FFFFFF;
+  }
+
+  .post-plat {
+    align-self: flex-start;
+    padding: 6px 14px;
+    border-radius: 8px;
+    background: #FF2442;
+    color: #FFFFFF;
+    font-size: 18px;
+    font-weight: 700;
+  }
+
+  .post-cover-title {
+    font-size: 40px;
+    line-height: 1.25;
+    font-weight: 700;
+  }
+
+  .post-meta-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding-top: 14px;
+    border-top: 2px solid #E5E7EB;
+  }
+
+  .post-status-badge {
+    padding: 8px 16px;
+    border-radius: 10px;
+    background: #DCFCE7;
+    border: 2px solid #16A34A;
+    color: #166534;
+    font-size: 19px;
+    font-weight: 700;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .social-chat-panel {
+    background: #FFFFFF;
+    border: 3px solid #111827;
+    border-radius: 22px;
+    box-shadow: 10px 10px 0px #DDEBD5;
+    padding: 28px 34px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+
+  .chat-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 16px;
+    border-bottom: 2px solid #E5E7EB;
+  }
+
+  .chat-head-title {
+    font-size: 30px;
+    font-weight: 700;
+    color: #111827;
+  }
+
+  .chat-live-pill {
+    padding: 7px 16px;
+    border-radius: 999px;
+    background: #16A34A;
+    color: #FFFFFF;
+    font-size: 18px;
+    font-weight: 700;
+  }
+
+  .chat-msg {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-width: 84%;
+  }
+
+  .chat-msg.is-ai {
+    align-self: flex-end;
+    align-items: flex-end;
+  }
+
+  .chat-sender {
+    font-size: 18px;
+    font-weight: 700;
+    color: #64748B;
+  }
+
+  .chat-bubble {
+    padding: 16px 22px;
+    border-radius: 16px;
+    font-size: 25px;
+    font-weight: 700;
+    line-height: 1.38;
+    background: #F1F5F9;
+    border: 2px solid #CBD5E1;
+    color: #0F172A;
+  }
+
+  .chat-msg.is-ai .chat-bubble {
+    background: #E9F6E8;
+    border-color: #3E7B3A;
+    color: #14532D;
+  }
+
+  /* 7. 效率碾压 · 双轨产能赛跑镜 */
+  .speed-race {
+    left: 160px;
+    top: 72px;
+    width: 1600px;
+    display: flex;
+    flex-direction: column;
+    gap: 28px;
+  }
+
+  .race-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .race-title {
+    font-size: 46px;
+    font-weight: 700;
+    color: #111827;
+  }
+
+  .race-tag {
+    padding: 8px 20px;
+    border-radius: 10px;
+    background: #111827;
+    color: #FFFFFF;
+    font-size: 22px;
+    font-weight: 700;
+  }
+
+  .race-lane {
+    background: #FFFFFF;
+    border: 3px solid #111827;
+    border-radius: 22px;
+    padding: 28px 36px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    box-shadow: 10px 10px 0px #E2E8F0;
+  }
+
+  .race-lane.is-ai {
+    border-color: #3E7B3A;
+    background: #F3FAF1;
+    box-shadow: 10px 10px 0px #3E7B3A;
+  }
+
+  .race-lane-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .race-lane-name {
+    font-size: 30px;
+    font-weight: 700;
+    color: #111827;
+  }
+
+  .race-lane-stat {
+    font-size: 36px;
+    font-weight: 700;
+    color: #DC2626;
+  }
+
+  .race-lane.is-ai .race-lane-stat {
+    color: #16A34A;
+  }
+
+  .race-bar-outer {
+    height: 36px;
+    background: #E2E8F0;
+    border-radius: 10px;
+    overflow: hidden;
+    padding: 4px;
+  }
+
+  .race-bar-old {
+    height: 100%;
+    border-radius: 7px;
+    background: #EF4444;
+  }
+
+  .race-blocks-grid {
+    display: grid;
+    grid-template-columns: repeat(8, 1fr);
+    gap: 10px;
+    height: 36px;
+  }
+
+  .race-block {
+    border-radius: 8px;
+    background: #D1D5DB;
+  }
+
+  .race-block.on {
+    background: linear-gradient(90deg, #10B981, #3E7B3A);
+  }
+
+  .race-verdict {
+    align-self: center;
+    padding: 16px 42px;
+    border-radius: 16px;
+    background: #111827;
+    color: #A7F3D0;
+    font-size: 34px;
+    font-weight: 700;
+  }
+
+  /* 8. 雷达扫描 -> 电子表格自动入库镜 */
+  .radar-sheet {
+    left: 130px;
+    top: 68px;
+    width: 1660px;
+    height: 750px;
+    display: grid;
+    grid-template-columns: 470px 90px 1fr;
+    align-items: center;
+  }
+
+  .radar-box {
+    height: 740px;
+    background: #FFFFFF;
+    border: 3px solid #111827;
+    border-radius: 22px;
+    box-shadow: 8px 8px 0px #DDEBD5;
+    padding: 24px;
+    position: relative;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .radar-head {
+    font-size: 26px;
+    font-weight: 700;
+    color: #111827;
+    padding-bottom: 12px;
+    border-bottom: 2px solid #E5E7EB;
+  }
+
+  .radar-comment {
+    padding: 16px 18px;
+    border-radius: 14px;
+    background: #F8FAFC;
+    border: 2px solid #CBD5E1;
+    font-size: 22px;
+    font-weight: 700;
+    color: #334155;
+    line-height: 1.38;
+  }
+
+  .radar-comment.hit {
+    background: #ECFDF5;
+    border-color: #10B981;
+    color: #065F46;
+  }
+
+  .radar-laser {
+    position: absolute;
+    left: 0;
+    right: 0;
+    height: 6px;
+    background: linear-gradient(90deg, transparent, #10B981, transparent);
+    box-shadow: 0 0 18px rgba(16, 185, 129, 0.8);
+    pointer-events: none;
+  }
+
+  .radar-arrow-col {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    font-size: 40px;
+    font-weight: 700;
+    color: #10B981;
+  }
+
+  .sheet-box {
+    height: 740px;
+    background: #FFFFFF;
+    border: 3px solid #111827;
+    border-radius: 22px;
+    box-shadow: 10px 10px 0px #3E7B3A;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .sheet-toolbar {
+    height: 68px;
+    background: #14532D;
+    color: #FFFFFF;
+    padding: 0 28px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 26px;
+    font-weight: 700;
+  }
+
+  .sheet-table-wrap {
+    padding: 20px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .sheet-row {
+    display: grid;
+    grid-template-columns: 1.2fr 1.6fr 0.9fr 1fr;
+    gap: 14px;
+    align-items: center;
+    padding: 16px 20px;
+    border-radius: 12px;
+    font-size: 22px;
+    font-weight: 700;
+    background: #F8FAFC;
+    border: 1.5px solid #E2E8F0;
+    color: #1E293B;
+  }
+
+  .sheet-row.is-header {
+    background: #E2E8F0;
+    color: #0F172A;
+    border-color: #CBD5E1;
+  }
+
+  .sheet-row.is-latest {
+    background: #ECFDF5;
+    border-color: #10B981;
+  }
+
+  .sheet-ok {
+    color: #15803D;
+  }
+
+  /* 9. 左导右演 · 手风琴目录联动面板镜 */
+  .split-showcase {
+    left: 150px;
+    top: 76px;
+    width: 1620px;
+    display: flex;
+    flex-direction: column;
+    gap: 28px;
+  }
+
+  .split-heading {
+    font-size: 46px;
+    font-weight: 700;
+    color: #111827;
+  }
+
+  .is-dark-scene .split-heading {
+    color: #FFFFFF;
+  }
+
+  .split-cols {
+    display: grid;
+    grid-template-columns: 520px 1fr;
+    gap: 32px;
+  }
+
+  .split-tabs {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+
+  .split-tab {
+    padding: 24px 28px;
+    border-radius: 18px;
+    background: #FFFFFF;
+    border: 2.5px solid #CBD5E1;
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    font-size: 28px;
+    font-weight: 700;
+    color: #475569;
+  }
+
+  .split-tab.active {
+    background: #111827;
+    border-color: #111827;
+    color: #FFFFFF;
+    box-shadow: 10px 10px 0px #3E7B3A;
+  }
+
+  .split-tab-no {
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+    background: #E2E8F0;
+    color: #1E293B;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 22px;
+    flex-shrink: 0;
+  }
+
+  .split-tab.active .split-tab-no {
+    background: #10B981;
+    color: #FFFFFF;
+  }
+
+  .split-detail {
+    background: #FFFFFF;
+    border: 3px solid #111827;
+    border-radius: 24px;
+    box-shadow: 12px 12px 0px #DDEBD5;
+    padding: 46px 52px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 24px;
+  }
+
+  .split-detail-badge {
+    align-self: flex-start;
+    padding: 8px 20px;
+    border-radius: 10px;
+    background: #FEF2F2;
+    border: 2px solid #EF4444;
+    color: #B91C1C;
+    font-size: 22px;
+    font-weight: 700;
+  }
+
+  .split-detail-title {
+    font-size: 52px;
+    line-height: 1.25;
+    font-weight: 700;
+    color: #111827;
+  }
+
+  .split-detail-desc {
+    font-size: 30px;
+    line-height: 1.5;
+    color: #475569;
+  }
+
+  /* 10. 巨数滚轮跳动 + 收益对比定格镜 */
+  .counter-eq {
+    left: 170px;
+    top: 96px;
+    width: 1580px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 26px;
+  }
+
+  .counter-eyebrow {
+    padding: 8px 24px;
+    border-radius: 999px;
+    background: rgba(16, 185, 129, 0.16);
+    border: 1.5px solid #34D399;
+    color: #6EE7B7;
+    font-size: 22px;
+    font-weight: 700;
+  }
+
+  .counter-big {
+    font-size: 168px;
+    line-height: 1.05;
+    font-weight: 700;
+    background: linear-gradient(90deg, #FFFFFF, #A7F3D0, #C4B5FD);
+    -webkit-background-clip: text;
+    color: transparent;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .counter-sub {
+    font-size: 46px;
+    font-weight: 700;
+    color: #F8FAFC;
+  }
+
+  .counter-chips {
+    display: flex;
+    gap: 28px;
+    margin-top: 12px;
+  }
+
+  .counter-chip {
+    padding: 22px 36px;
+    border-radius: 18px;
+    background: rgba(24, 30, 46, 0.92);
+    border: 2px solid rgba(255, 255, 255, 0.18);
+    color: #E2E8F0;
+    font-size: 28px;
+    font-weight: 700;
+  }
+
+  .counter-chip.good {
+    border-color: #34D399;
+    background: rgba(16, 185, 129, 0.16);
+    color: #FFFFFF;
+  }
+
+  /* ================= 兼容保留：旧版 6 套卡片样式 ================= */
+  .title-card {
+    left: 44px; top: 38px; width: 380px; background: #FFFFFF;
+    border: 3px solid #111111; box-shadow: 8px 8px 0px #DDEBD5;
+  }
+  .title-card-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 12px 18px; border-bottom: 2.5px solid #111111; background: #FAFAF7; font-size: 18px; font-weight: 700;
+  }
+  .title-card-tag { display: flex; align-items: center; gap: 8px; color: #222222; }
+  .title-card-square { width: 12px; height: 12px; background: #3E7B3A; display: inline-block; }
+  .title-card-no { color: #666B63; }
+  .title-card-body { padding: 20px 20px 24px 20px; font-size: 40px; line-height: 1.28; font-weight: 700; color: #111111; white-space: pre-line; }
+
+  .pipeline-card { left: 440px; top: 195px; width: 1080px; height: 520px; }
+  .pipe-gear-wrap { position: absolute; left: 50%; top: 6px; transform: translateX(-50%); width: 68px; height: 68px; display: flex; align-items: center; justify-content: center; }
+  .pipe-left-col { position: absolute; left: 0; top: 132px; width: 170px; display: flex; flex-direction: column; align-items: center; gap: 18px; }
+  .pipe-label-pill { background: #111111; color: #FFFFFF; font-size: 24px; font-weight: 700; padding: 10px 22px; border-radius: 8px; white-space: nowrap; }
+  .pipe-box { position: absolute; left: 190px; top: 108px; width: 870px; height: 330px; border: 2.5px dashed #C3C9BE; border-radius: 22px; background: rgba(255,255,255,0.72); padding: 26px 30px; display: flex; flex-direction: column; justify-content: space-between; }
+  .pipe-steps-row { display: flex; align-items: center; justify-content: space-between; gap: 20px; position: relative; }
+  .pipe-step-card { position: relative; flex: 1; height: 162px; background: #FFFFFF; border: 3px solid #111111; border-radius: 14px; display: flex; flex-direction: column; align-items: center; padding: 16px 12px; gap: 14px; }
+  .pipe-step-card.is-active { background: #DDEBD5; border-color: #3E7B3A; }
+  .pipe-step-card.is-done { background: #EEF5EA; border-color: #5C8D58; }
+  .pipe-step-dot { width: 24px; height: 24px; border-radius: 50%; border: 2.5px solid #111111; background: #FAFAF7; }
+  .pipe-step-card.is-active .pipe-step-dot, .pipe-step-card.is-done .pipe-step-dot { background: #3E7B3A; }
+  .pipe-pulse { position: absolute; left: 50%; top: 28px; width: 24px; height: 24px; margin-left: -12px; margin-top: -12px; border-radius: 50%; border: 3px solid #3E7B3A; }
+  .pipe-lines { width: 72%; display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
+  .pipe-line { height: 8px; border-radius: 4px; background: #D7DDD2; }
+  .pipe-line.short { width: 65%; }
+  .pipe-timeline { position: relative; height: 76px; display: flex; align-items: flex-start; justify-content: space-between; margin-top: 6px; }
+  .pipe-track { position: absolute; left: 10%; right: 10%; top: 10px; height: 5px; background: #DDE3D8; border-radius: 3px; }
+  .pipe-track-fill { position: absolute; left: 0; top: 0; height: 5px; background: #3E7B3A; border-radius: 3px; }
+  .pipe-cursor { position: absolute; top: -12px; width: 44px; height: 28px; margin-left: -22px; background: #F4E6CC; border: 2.5px solid #111111; border-radius: 7px; display: flex; align-items: center; justify-content: center; gap: 4px; z-index: 5; }
+  .pipe-cursor-bar { width: 2.5px; height: 12px; background: #B99763; border-radius: 2px; }
+  .pipe-node-wrap { position: relative; z-index: 3; flex: 1; display: flex; flex-direction: column; align-items: center; gap: 16px; padding-top: 4px; }
+  .pipe-node-dot { width: 16px; height: 16px; border-radius: 50%; background: #CFD6CA; border: 2.5px solid #FAFAF7; }
+  .pipe-node-dot.reached { background: #3E7B3A; }
+  .pipe-node-text { font-size: 25px; font-weight: 700; color: #4C5249; white-space: nowrap; }
+  .pipe-node-text.active { color: #111111; }
+
+  .bullets-card { left: 440px; top: 125px; width: 1020px; background: #FFFFFF; border: 3px solid #111111; border-radius: 20px; box-shadow: 12px 12px 0px #DDEBD5; padding: 36px 46px 42px 46px; }
+  .bullets-head { display: flex; align-items: center; gap: 16px; padding-bottom: 22px; border-bottom: 2.5px solid #E5E9E0; margin-bottom: 26px; }
+  .bullets-accent { width: 10px; height: 44px; border-radius: 5px; background: #3E7B3A; }
+  .bullets-title { font-size: 40px; font-weight: 700; color: #111111; }
+  .bullets-list { display: flex; flex-direction: column; gap: 18px; }
+  .bullet-row { display: flex; align-items: center; gap: 20px; background: #F6F8F3; border: 2px solid #DCE3D6; border-radius: 14px; padding: 18px 24px; }
+  .bullet-row.latest { background: #DDEBD5; border-color: #3E7B3A; }
+  .bullet-num { width: 44px; height: 44px; border-radius: 50%; background: #111111; color: #FFFFFF; display: flex; align-items: center; justify-content: center; font-size: 20px; font-weight: 700; flex-shrink: 0; }
+  .bullet-row.latest .bullet-num { background: #3E7B3A; }
+  .bullet-text { font-size: 30px; font-weight: 700; color: #111111; }
+
+  .quote-card { left: 450px; top: 175px; width: 1090px; min-height: 330px; background: #FFFFFF; border: 3.5px solid #111111; border-radius: 24px; box-shadow: 14px 14px 0px #111111; padding: 40px 56px; display: flex; flex-direction: column; justify-content: center; gap: 20px; }
+  .quote-mark { align-self: flex-start; background: #111111; color: #FFFFFF; padding: 8px 18px; border-radius: 8px; font-size: 20px; font-weight: 700; }
+  .quote-text { font-size: 62px; line-height: 1.38; font-weight: 700; color: #111111; white-space: pre-line; }
+  .quote-hl-wrap { position: relative; display: inline-block; padding: 0 8px; z-index: 1; }
+  .quote-hl-bar { position: absolute; left: 0; bottom: 6px; height: 36%; background: #C9F36B; z-index: -1; border-radius: 4px; }
+  .quote-sub { font-size: 26px; color: #555A52; }
+
+  .compare-card { left: 440px; top: 105px; width: 1080px; background: #FFFFFF; border: 3px solid #111111; border-radius: 22px; box-shadow: 12px 12px 0px #DDEBD5; padding: 30px 38px 34px 38px; }
+  .compare-head { display: flex; align-items: center; justify-content: space-between; padding-bottom: 18px; margin-bottom: 24px; border-bottom: 2.5px solid #E5E9E0; }
+  .compare-title { font-size: 38px; font-weight: 700; color: #111111; }
+  .compare-tag { background: #111111; color: #FFFFFF; font-size: 18px; font-weight: 700; padding: 7px 16px; border-radius: 8px; }
+  .compare-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+  .compare-col { border-radius: 16px; padding: 22px 24px; display: flex; flex-direction: column; gap: 14px; }
+  .compare-col.is-old { background: #F4F5F1; border: 2.5px dashed #B9C0B4; }
+  .compare-col.is-new { background: #EEF6EA; border: 3px solid #3E7B3A; }
+  .compare-col-title { font-size: 26px; font-weight: 700; padding-bottom: 10px; border-bottom: 2px solid rgba(17,17,17,0.08); }
+  .compare-item { display: flex; align-items: center; gap: 12px; font-size: 25px; font-weight: 700; padding: 12px 14px; border-radius: 10px; background: #FFFFFF; border: 1.5px solid #DCE2D7; }
+  .compare-badge { width: 28px; height: 28px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 16px; font-weight: 700; background: #3E7B3A; color: #FFFFFF; flex-shrink: 0; }
+  .compare-col.is-old .compare-badge { background: #D6DBD1; color: #454A42; }
+
+  .metrics-card { left: 450px; top: 155px; width: 1090px; }
+  .metrics-header { display: inline-flex; align-items: center; gap: 14px; background: #FFFFFF; border: 3px solid #111111; border-radius: 14px; padding: 12px 24px; box-shadow: 6px 6px 0px #DDEBD5; margin-bottom: 24px; }
+  .metrics-tag { background: #3E7B3A; color: #FFFFFF; font-size: 18px; font-weight: 700; padding: 5px 12px; border-radius: 6px; }
+  .metrics-title { font-size: 32px; font-weight: 700; color: #111111; }
+  .metrics-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; }
+  .metric-box { background: #FFFFFF; border: 3px solid #111111; border-radius: 20px; padding: 28px 24px 30px 24px; box-shadow: 10px 10px 0px #DDEBD5; display: flex; flex-direction: column; gap: 14px; min-height: 290px; justify-content: space-between; }
+  .metric-box.latest { background: #F2F9EF; border-color: #3E7B3A; box-shadow: 10px 10px 0px #3E7B3A; }
+  .metric-val-row { display: flex; align-items: baseline; gap: 8px; }
+  .metric-val { font-size: 62px; font-weight: 700; color: #3E7B3A; }
+  .metric-unit { font-size: 24px; font-weight: 700; color: #111111; }
+  .metric-label { font-size: 28px; font-weight: 700; color: #111111; }
+  .metric-desc { font-size: 22px; color: #555A52; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="bg-light"></div>
+  <div id="bg-dark"><div id="bg-dark-wall"></div></div>
+
+  <header id="topbar">
+    <div class="brand-area">
+      <div class="brand-dot">AI</div>
+      <div class="brand-sep"></div>
+      <div id="brand-name" class="brand-name">Auto-AiVidio · AI 混剪工作台</div>
+    </div>
+
+    <div id="chapters-wrap" class="chapters-wrap">
+      <div id="chapter-pill"></div>
+    </div>
+
+    <div class="rec-area">
+      <div id="rec-dot" class="rec-dot"></div>
+      <span id="rec-text">REC 00:00:00</span>
+    </div>
+  </header>
+
+  <main id="scenes-layer"></main>
+</div>
+
+<script>
+(function () {
+  let SB = {
+    meta: { brand: "Auto-AiVidio · AI 混剪工作台" },
+    chapters: [{ name: "开头", start: 0 }],
+    scenes: []
+  };
+
+  let chapterEls = [];
+  let chapterMetrics = [];
+
+  function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
+  function easeOutCubic(x) { x = clamp(x, 0, 1); return 1 - Math.pow(1 - x, 3); }
+  function easeInOutCubic(x) {
+    x = clamp(x, 0, 1);
+    return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+  }
+  function easeOutBack(x) {
+    x = clamp(x, 0, 1);
+    const c1 = 1.70158, c3 = c1 + 1;
+    return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
+  }
+  function easeOutExpo(x) {
+    x = clamp(x, 0, 1);
+    return x >= 1 ? 1 : 1 - Math.pow(2, -10 * x);
+  }
+
+  function buildDarkWall() {
+    const wall = document.getElementById("bg-dark-wall");
+    if (wall.children.length > 0) return;
+    for (let i = 0; i < 20; i++) {
+      const tile = document.createElement("div");
+      tile.className = "wall-tile";
+      const w1 = 60 + (i * 13) % 35;
+      const w2 = 40 + (i * 19) % 40;
+      tile.innerHTML = `<div class="wall-tile-bar"></div><div class="wall-tile-lines"><div class="wall-tile-line" style="width:${w1}%"></div><div class="wall-tile-line" style="width:${w2}%"></div></div>`;
+      wall.appendChild(tile);
+    }
+  }
+
+  function appendHighlightedText(parent, fullText, hlText, hlClass) {
+    if (!hlText || !fullText.includes(hlText)) {
+      parent.textContent = fullText;
+      return;
+    }
+    const idx = fullText.indexOf(hlText);
+    if (idx > 0) parent.appendChild(document.createTextNode(fullText.slice(0, idx)));
+    const sp = document.createElement("span");
+    sp.className = hlClass || "hl-neon-purple";
+    sp.textContent = hlText;
+    parent.appendChild(sp);
+    const tail = fullText.slice(idx + hlText.length);
+    if (tail) parent.appendChild(document.createTextNode(tail));
+  }
+
+  function formatRec(t) {
+    const sec = Math.max(0, Math.floor(t));
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const s = sec % 60;
+    const pad = (n) => (n < 10 ? "0" + n : "" + n);
+    return "REC " + pad(h) + ":" + pad(m) + ":" + pad(s);
+  }
+
+  function rebuildTopbar() {
+    document.getElementById("brand-name").textContent = (SB.meta && SB.meta.brand) || "Auto-AiVidio · AI 混剪工作台";
+    const wrap = document.getElementById("chapters-wrap");
+    const pill = document.getElementById("chapter-pill");
+    wrap.innerHTML = "";
+    wrap.appendChild(pill);
+    chapterEls = [];
+
+    const chapters = (SB.chapters && SB.chapters.length) ? SB.chapters : [{ name: "正文", start: 0 }];
+    chapters.forEach((ch, idx) => {
+      const el = document.createElement("div");
+      el.className = "chapter-item" + (idx === 0 ? " active" : "");
+      el.textContent = ch.name;
+      wrap.appendChild(el);
+      chapterEls.push(el);
+    });
+
+    chapterMetrics = chapterEls.map((el) => ({ left: el.offsetLeft, width: el.offsetWidth }));
+  }
+
+  function updateStageChrome(t, activeScenes) {
+    const isBumper = activeScenes.some((s) => s.template === "chapter_bumper");
+    let theme = "light";
+    for (let i = 0; i < activeScenes.length; i++) {
+      if (activeScenes[i].theme === "dark") theme = "dark";
+    }
+
+    const bgDark = document.getElementById("bg-dark");
+    const wall = document.getElementById("bg-dark-wall");
+    if (theme === "dark" && !isBumper) {
+      bgDark.style.opacity = "1";
+      const driftX = -((t * 18) % 508);
+      wall.style.transform = `rotate(-10deg) translate3d(${driftX.toFixed(1)}px, 0px, 0)`;
+    } else {
+      bgDark.style.opacity = "0";
+    }
+
+    const topbar = document.getElementById("topbar");
+    const layer = document.getElementById("scenes-layer");
+    if (isBumper) {
+      topbar.classList.add("is-hidden");
+      layer.classList.add("fullscreen-bumper");
+    } else {
+      topbar.classList.remove("is-hidden");
+      layer.classList.remove("fullscreen-bumper");
+      if (theme === "dark") topbar.classList.add("is-dark");
+      else topbar.classList.remove("is-dark");
+    }
+
+    const chapters = (SB.chapters && SB.chapters.length) ? SB.chapters : [{ name: "正文", start: 0 }];
+    let activeIdx = 0;
+    for (let i = 0; i < chapters.length; i++) {
+      if (t >= chapters[i].start) activeIdx = i;
+    }
+    const curStart = chapters[activeIdx].start;
+    const prevIdx = Math.max(0, activeIdx - 1);
+    const swProgress = (activeIdx > 0 && t >= curStart && t < curStart + 0.28)
+      ? easeOutCubic((t - curStart) / 0.28) : 1;
+
+    const mFrom = chapterMetrics[prevIdx] || chapterMetrics[0];
+    const mTo = chapterMetrics[activeIdx] || chapterMetrics[0];
+    if (mFrom && mTo) {
+      const pill = document.getElementById("chapter-pill");
+      pill.style.left = (mFrom.left + (mTo.left - mFrom.left) * swProgress) + "px";
+      pill.style.width = (mFrom.width + (mTo.width - mFrom.width) * swProgress) + "px";
+    }
+    chapterEls.forEach((el, idx) => {
+      if (idx === activeIdx) el.classList.add("active");
+      else el.classList.remove("active");
+    });
+
+    document.getElementById("rec-text").textContent = formatRec(t);
+    document.getElementById("rec-dot").style.opacity = (t - Math.floor(t)) < 0.55 ? "1" : "0.28";
+    return theme;
+  }
+
+  function sceneOpacity(scene, t, fast) {
+    const dur = scene.end - scene.start;
+    const fadeIn = Math.min(fast ? 0.14 : 0.24, dur * 0.2);
+    const fadeOut = Math.min(fast ? 0.14 : 0.20, dur * 0.2);
+    if (t < scene.start + fadeIn) return clamp((t - scene.start) / Math.max(0.01, fadeIn), 0, 1);
+    if (t > scene.end - fadeOut) return clamp((scene.end - t) / Math.max(0.01, fadeOut), 0, 1);
+    return 1.0;
+  }
+
+  /* 1. person_callout */
+  function renderPersonCallout(scene, t) {
+    const d = scene.data || {};
+    const dt = t - scene.start;
+    const enter = easeOutCubic(dt / 0.30);
+    const isLight = scene.theme === "light";
+
+    const root = document.createElement("div");
+    root.className = "scene-node person-callout " + (isLight ? "is-light-scene" : "is-dark-scene");
+    root.style.opacity = String(sceneOpacity(scene, t, true));
+    root.style.transform = `translateX(${(36 * (1 - enter)).toFixed(1)}px)`;
+
+    if (d.badge) {
+      const badge = document.createElement("div");
+      badge.className = "callout-badge";
+      badge.textContent = d.badge;
+      root.appendChild(badge);
+    }
+
+    const title = document.createElement("div");
+    title.className = "callout-title";
+    appendHighlightedText(title, d.title || "", d.highlight || "", d.hl_class || "hl-neon-green");
+    root.appendChild(title);
+
+    const cards = d.cards || [];
+    const beats = d.beats || cards.map((_, i) => scene.start + 0.2 + i * 1.1);
+    const list = document.createElement("div");
+    list.className = "callout-cards";
+    cards.forEach((c, i) => {
+      const bt = beats[i] ?? scene.start;
+      const bdt = t - bt;
+      const p = easeOutBack(bdt / 0.36);
+      const op = bdt < 0 ? 0 : clamp(bdt / 0.16, 0, 1);
+
+      const card = document.createElement("div");
+      card.className = "callout-card";
+      card.style.opacity = String(op.toFixed(3));
+      card.style.transform = `translateY(${(bdt < 0 ? 28 : (1 - clamp(p, 0, 1.05)) * 28).toFixed(1)}px)`;
+
+      const main = document.createElement("div");
+      main.className = "callout-card-main";
+      main.textContent = c.text || "";
+      card.appendChild(main);
+
+      if (c.tag) {
+        const tag = document.createElement("div");
+        tag.className = "callout-card-tag";
+        tag.textContent = c.tag;
+        card.appendChild(tag);
+      }
+      list.appendChild(card);
+    });
+    root.appendChild(list);
+    return root;
+  }
+
+  /* 2. kinetic_hero */
+  function renderKineticHero(scene, t) {
+    const d = scene.data || {};
+    const dt = t - scene.start;
+    const enter = easeOutBack(dt / 0.38);
+    const isLight = scene.theme === "light";
+
+    const root = document.createElement("div");
+    root.className = "scene-node kinetic-hero " + (isLight ? "is-light-scene" : "is-dark-scene");
+    root.style.opacity = String(sceneOpacity(scene, t, true));
+    root.style.transform = `scale(${(0.93 + 0.07 * enter).toFixed(4)})`;
+
+    if (d.eyebrow) {
+      const eb = document.createElement("div");
+      eb.className = "hero-eyebrow";
+      eb.textContent = d.eyebrow;
+      root.appendChild(eb);
+    }
+
+    const title = document.createElement("div");
+    title.className = "hero-title";
+    appendHighlightedText(title, d.title || "", d.highlight || "", d.hl_class || "hl-neon-green");
+    root.appendChild(title);
+
+    const pills = d.pills || [];
+    const beats = d.beats || pills.map((_, i) => scene.start + 0.25 + i * 0.9);
+    const row = document.createElement("div");
+    row.className = "hero-pills";
+    pills.forEach((txt, i) => {
+      const bt = beats[i] ?? scene.start;
+      const bdt = t - bt;
+      const p = easeOutBack(bdt / 0.36);
+      const op = bdt < 0 ? 0 : clamp(bdt / 0.15, 0, 1);
+
+      const pill = document.createElement("div");
+      pill.className = "hero-pill" + (i === pills.length - 1 && d.accent_last !== false ? " is-accent" : "");
+      pill.textContent = txt;
+      pill.style.opacity = String(op.toFixed(3));
+      pill.style.transform = `translateY(${(bdt < 0 ? 32 : (1 - clamp(p, 0, 1.05)) * 32).toFixed(1)}px)`;
+      row.appendChild(pill);
+    });
+    root.appendChild(row);
+    return root;
+  }
+
+  /* 3. chapter_bumper */
+  function renderChapterBumper(scene, t) {
+    const d = scene.data || {};
+    const dt = t - scene.start;
+    const dur = scene.end - scene.start;
+    const enter = easeOutCubic(dt / 0.32);
+    const exit = t > scene.end - 0.18 ? easeInOutCubic((scene.end - t) / 0.18) : 1.0;
+
+    const root = document.createElement("div");
+    root.className = "scene-node chapter-bumper";
+    root.style.opacity = String(exit.toFixed(3));
+
+    const left = document.createElement("div");
+    left.className = "bumper-left";
+    left.style.transform = `translateX(${(-640 * (1 - enter)).toFixed(1)}px)`;
+
+    const num = document.createElement("div");
+    num.className = "bumper-num";
+    num.textContent = d.no || "01";
+    const part = document.createElement("div");
+    part.className = "bumper-part";
+    part.textContent = d.part_label || ("PART " + (d.no || "01"));
+    left.appendChild(num);
+    left.appendChild(part);
+
+    const right = document.createElement("div");
+    right.className = "bumper-right";
+    right.style.transform = `translateX(${(1280 * (1 - enter)).toFixed(1)}px)`;
+
+    const title = document.createElement("div");
+    title.className = "bumper-title";
+    title.textContent = d.title || "";
+    const sub = document.createElement("div");
+    sub.className = "bumper-sub";
+    sub.textContent = d.subtitle || "";
+    const bar = document.createElement("div");
+    bar.className = "bumper-bar";
+    bar.style.width = `${(clamp((dt - 0.15) / Math.max(0.3, dur - 0.35), 0, 1) * 420).toFixed(1)}px`;
+
+    right.appendChild(title);
+    right.appendChild(sub);
+    right.appendChild(bar);
+
+    root.appendChild(left);
+    root.appendChild(right);
+    return root;
+  }
+
+  /* 4. myth_buster */
+  function renderMythBuster(scene, t) {
+    const d = scene.data || {};
+    const setupAt = d.setup_at || [scene.start + 0.1, scene.start + 1.0];
+    const strikeAt = d.strike_at || [scene.start + 2.5, scene.start + 2.7];
+    const punchAt = d.punch_at ?? (scene.start + 3.2);
+
+    const root = document.createElement("div");
+    root.className = "scene-node myth-buster";
+    root.style.opacity = String(sceneOpacity(scene, t, true));
+
+    if (d.question) {
+      const q = document.createElement("div");
+      q.className = "myth-q";
+      q.textContent = d.question;
+      root.appendChild(q);
+    }
+
+    const grid = document.createElement("div");
+    grid.className = "myth-grid";
+    (d.myths || []).forEach((m, i) => {
+      const stT = setupAt[i] ?? scene.start;
+      const skT = strikeAt[i] ?? 9999;
+      const sdt = t - stT;
+      const kdt = t - skT;
+      const op = sdt < 0 ? 0 : clamp(sdt / 0.20, 0, 1);
+      const isStruck = kdt >= 0;
+
+      const card = document.createElement("div");
+      card.className = "myth-card" + (isStruck ? " struck" : "");
+      card.style.opacity = String((isStruck ? 0.62 : op).toFixed(3));
+      card.style.transform = `translateY(${(sdt < 0 ? 24 : 0).toFixed(1)}px)`;
+
+      const tag = document.createElement("div");
+      tag.className = "myth-tag";
+      tag.textContent = m.tag || "";
+      const txt = document.createElement("div");
+      txt.className = "myth-text";
+      txt.textContent = m.text || "";
+      card.appendChild(tag);
+      card.appendChild(txt);
+
+      if (isStruck) {
+        const line = document.createElement("div");
+        line.className = "myth-strike-line";
+        const sp = easeOutCubic(kdt / 0.24);
+        line.style.transform = `rotate(-3deg) scaleX(${sp.toFixed(3)})`;
+        card.appendChild(line);
+
+        const xStamp = document.createElement("div");
+        xStamp.className = "myth-x-stamp";
+        xStamp.textContent = "✕";
+        xStamp.style.transform = `scale(${easeOutBack(kdt / 0.26).toFixed(3)})`;
+        card.appendChild(xStamp);
+      }
+      grid.appendChild(card);
+    });
+    root.appendChild(grid);
+
+    const pdt = t - punchAt;
+    const pEnter = easeOutBack(pdt / 0.38);
+    const punch = document.createElement("div");
+    punch.className = "myth-punch";
+    punch.style.opacity = String((pdt < 0 ? 0 : clamp(pdt / 0.18, 0, 1)).toFixed(3));
+    punch.style.transform = `scale(${(pdt < 0 ? 0.88 : 0.90 + 0.10 * pEnter).toFixed(4)})`;
+
+    const pm = document.createElement("div");
+    pm.className = "myth-punch-main";
+    appendHighlightedText(pm, d.punchline || "", d.highlight || "", "hl-neon-green");
+    punch.appendChild(pm);
+
+    if (d.sub) {
+      const ps = document.createElement("div");
+      ps.className = "myth-punch-sub";
+      ps.textContent = d.sub;
+      punch.appendChild(ps);
+    }
+    root.appendChild(punch);
+    return root;
+  }
+
+  /* 5. browser_agent */
+  function renderBrowserAgent(scene, t) {
+    const d = scene.data || {};
+    const dt = t - scene.start;
+    const enter = easeOutCubic(dt / 0.35);
+
+    const root = document.createElement("div");
+    root.className = "scene-node browser-agent";
+    root.style.opacity = String(sceneOpacity(scene, t, true));
+    root.style.transform = `translateY(${(26 * (1 - enter)).toFixed(1)}px)`;
+
+    const chrome = document.createElement("div");
+    chrome.className = "browser-chrome";
+    chrome.innerHTML = `
+      <div class="chrome-dots">
+        <span class="chrome-dot" style="background:#FF5F56"></span>
+        <span class="chrome-dot" style="background:#FFBD2E"></span>
+        <span class="chrome-dot" style="background:#27C93F"></span>
+      </div>
+      <div class="chrome-url"><span>🔒</span><span id="b-url"></span></div>
+      <div class="chrome-status"><span>●</span><span id="b-stat"></span></div>`;
+    chrome.querySelector("#b-url").textContent = d.url || "chrome://muse-agent/automation";
+    chrome.querySelector("#b-stat").textContent = d.status_text || "Muse Agent · 外置浏览器接管中";
+    root.appendChild(chrome);
+
+    const body = document.createElement("div");
+    body.className = "browser-body" + (d.mode === "dashboard" ? " is-dashboard" : "");
+
+    if (d.mode === "dashboard") {
+      const beats = d.beats || [scene.start + 0.2, scene.start + 1.8, scene.start + 3.4];
+      const kpis = document.createElement("div");
+      kpis.className = "bi-kpis";
+      (d.kpis || []).forEach((k, i) => {
+        const bdt = t - (beats[i] ?? scene.start);
+        const box = document.createElement("div");
+        box.className = "bi-kpi-card" + (bdt >= 0 ? " lit" : "");
+        box.style.opacity = String((bdt < -0.2 ? 0.35 : clamp((bdt + 0.2) / 0.3, 0.35, 1)).toFixed(2));
+        box.innerHTML = `<div class="bi-kpi-val"></div><div class="bi-kpi-lbl"></div>`;
+        box.querySelector(".bi-kpi-val").textContent = k.value || "";
+        box.querySelector(".bi-kpi-lbl").textContent = k.label || "";
+        kpis.appendChild(box);
+      });
+      body.appendChild(kpis);
+
+      const barsBox = document.createElement("div");
+      barsBox.className = "bi-bars-box";
+      (d.bars || []).forEach((b, i) => {
+        const bdt = t - ((beats[0] ?? scene.start) + i * 0.45);
+        const prog = easeOutCubic(bdt / 0.75);
+        const row = document.createElement("div");
+        row.className = "bi-bar-row";
+        row.innerHTML = `<div class="bi-bar-name"></div><div class="bi-bar-track"><div class="bi-bar-fill"></div></div><div class="bi-bar-pct"></div>`;
+        row.querySelector(".bi-bar-name").textContent = b.label || "";
+        row.querySelector(".bi-bar-fill").style.width = `${(Number(b.pct || 70) * prog).toFixed(1)}%`;
+        row.querySelector(".bi-bar-pct").textContent = `${Math.round(Number(b.pct || 70) * prog)}%`;
+        barsBox.appendChild(row);
+      });
+      body.appendChild(barsBox);
+      root.appendChild(body);
+      return root;
+    }
+
+    // workspace 自动点击模式
+    const clicks = d.clicks || [];
+    let completed = 0;
+    for (let i = 0; i < clicks.length; i++) {
+      if (t >= clicks[i]) completed = i + 1;
+    }
+
+    const logPanel = document.createElement("div");
+    logPanel.className = "agent-log-panel";
+    const pt = document.createElement("div");
+    pt.className = "agent-panel-title";
+    pt.textContent = d.tab_title || "Muse 执行队列";
+    logPanel.appendChild(pt);
+
+    (d.steps || []).forEach((stName, i) => {
+      const st = document.createElement("div");
+      const isDone = i < completed;
+      const isAct = i === completed;
+      st.className = "agent-step" + (isDone ? " done" : isAct ? " active" : "");
+      st.innerHTML = `<span></span><span>${isDone ? "✓ 已完成" : isAct ? "执行中…" : "待命"}</span>`;
+      st.firstChild.textContent = stName;
+      logPanel.appendChild(st);
+    });
+    body.appendChild(logPanel);
+
+    const canvasPanel = document.createElement("div");
+    canvasPanel.className = "agent-canvas-panel";
+    const topRow = document.createElement("div");
+    topRow.className = "canvas-top-row";
+    (d.widgets || []).forEach((w, i) => {
+      const card = document.createElement("div");
+      card.className = "mock-widget" + (completed > i ? " lit" : "");
+      card.innerHTML = `<div class="mock-w-tag"></div><div class="mock-w-title"></div>`;
+      card.querySelector(".mock-w-tag").textContent = w.tag || "";
+      card.querySelector(".mock-w-title").textContent = w.title || "";
+      topRow.appendChild(card);
+    });
+    canvasPanel.appendChild(topRow);
+
+    const actBar = document.createElement("div");
+    actBar.className = "mock-action-bar";
+    const note = document.createElement("div");
+    note.style.cssText = "font-size:24px;color:#CBD5E1;font-weight:700;";
+    note.textContent = d.action_hint || "模拟真人鼠标轨迹 · 跨端接管操作";
+    const btn = document.createElement("div");
+    btn.className = "mock-btn" + (completed >= Math.max(1, clicks.length) ? " clicked" : "");
+    btn.textContent = completed >= Math.max(1, clicks.length) ? (d.button_done || "✓ 已自动执行") : (d.button_text || "立即执行");
+    actBar.appendChild(note);
+    actBar.appendChild(btn);
+    canvasPanel.appendChild(actBar);
+    body.appendChild(canvasPanel);
+
+    // 确定性光标插值 + 点击脉冲波纹
+    const wps = d.cursor_waypoints || [
+      { t: scene.start, x: 760, y: 220 },
+      { t: scene.start + 1.5, x: 1180, y: 220 },
+      { t: scene.end - 0.5, x: 1320, y: 590 }
+    ];
+    let cx = wps[0].x, cy = wps[0].y;
+    for (let i = 0; i < wps.length - 1; i++) {
+      if (t >= wps[i].t && t <= wps[i + 1].t) {
+        const u = easeInOutCubic((t - wps[i].t) / Math.max(0.05, wps[i + 1].t - wps[i].t));
+        cx = wps[i].x + (wps[i + 1].x - wps[i].x) * u;
+        cy = wps[i].y + (wps[i + 1].y - wps[i].y) * u;
+        break;
+      } else if (t > wps[i + 1].t) {
+        cx = wps[i + 1].x;
+        cy = wps[i + 1].y;
+      }
+    }
+
+    let clickScale = 1.0;
+    let rippleProg = -1;
+    for (let i = 0; i < clicks.length; i++) {
+      const cdt = t - clicks[i];
+      if (cdt >= 0 && cdt <= 0.40) {
+        clickScale = cdt < 0.14 ? 0.80 : 1.0;
+        rippleProg = cdt / 0.40;
+      }
+    }
+
+    const cursor = document.createElement("div");
+    cursor.className = "agent-cursor";
+    cursor.style.left = `${cx.toFixed(1)}px`;
+    cursor.style.top = `${cy.toFixed(1)}px`;
+    cursor.innerHTML = `<svg width="44" height="44" viewBox="0 0 36 36" style="transform:scale(${clickScale.toFixed(2)})"><path d="M5 3 L30 16 L18 19 L14 31 Z" fill="#A78BFA" stroke="#FFFFFF" stroke-width="2.5" stroke-linejoin="round"/></svg>`;
+    if (rippleProg >= 0) {
+      const rip = document.createElement("div");
+      rip.className = "cursor-ripple";
+      rip.style.transform = `scale(${(0.5 + 1.4 * easeOutCubic(rippleProg)).toFixed(2)})`;
+      rip.style.opacity = String((1 - rippleProg).toFixed(2));
+      cursor.appendChild(rip);
+    }
+    body.appendChild(cursor);
+    root.appendChild(body);
+    return root;
+  }
+
+  /* 6. social_feed_sim */
+  function renderSocialSim(scene, t) {
+    const d = scene.data || {};
+    const dt = t - scene.start;
+    const enter = easeOutCubic(dt / 0.32);
+
+    const root = document.createElement("div");
+    root.className = "scene-node social-sim";
+    root.style.opacity = String(sceneOpacity(scene, t, true));
+    root.style.transform = `translateY(${(24 * (1 - enter)).toFixed(1)}px)`;
+
+    const post = document.createElement("div");
+    post.className = "social-post-card";
+    post.innerHTML = `
+      <div class="post-cover">
+        <div class="post-plat"></div>
+        <div class="post-cover-title"></div>
+        <div style="font-size:20px;color:#94A3B8;" class="post-sub"></div>
+      </div>
+      <div style="font-size:26px;font-weight:700;color:#111827;" class="post-caption"></div>
+      <div class="post-meta-row">
+        <span style="font-size:20px;color:#64748B;font-weight:700;" class="post-tags"></span>
+        <span class="post-status-badge">✓ 已自动发布</span>
+      </div>`;
+    post.querySelector(".post-plat").textContent = d.platform || "小红书 / 抖音";
+    post.querySelector(".post-cover-title").textContent = d.cover_title || "AI 全自动运营实测";
+    post.querySelector(".post-sub").textContent = d.cover_sub || "自动生成图文 · 定时分发";
+    post.querySelector(".post-caption").textContent = d.post_title || "";
+    post.querySelector(".post-tags").textContent = d.tags || "#AI工具 #效率提升";
+    root.appendChild(post);
+
+    const chat = document.createElement("div");
+    chat.className = "social-chat-panel";
+    chat.innerHTML = `<div class="chat-head"><div class="chat-head-title"></div><div class="chat-live-pill">● 评论与私信自动回复中</div></div>`;
+    chat.querySelector(".chat-head-title").textContent = d.chat_title || "评论区 & 私信承接流";
+
+    const msgs = d.messages || [];
+    const beats = d.beats || msgs.map((_, i) => scene.start + 0.3 + i * 1.1);
+    msgs.forEach((m, i) => {
+      const mdt = t - (beats[i] ?? scene.start);
+      if (mdt < 0) return;
+      const p = easeOutBack(mdt / 0.35);
+      const wrap = document.createElement("div");
+      wrap.className = "chat-msg" + (m.is_ai ? " is-ai" : "");
+      wrap.style.opacity = String(clamp(mdt / 0.16, 0, 1).toFixed(2));
+      wrap.style.transform = `translateY(${((1 - clamp(p, 0, 1.05)) * 22).toFixed(1)}px)`;
+
+      const sender = document.createElement("div");
+      sender.className = "chat-sender";
+      sender.textContent = m.sender || (m.is_ai ? "Muse AI · 自动秒回" : "评论区用户");
+      const bub = document.createElement("div");
+      bub.className = "chat-bubble";
+      bub.textContent = m.text || "";
+      wrap.appendChild(sender);
+      wrap.appendChild(bub);
+      chat.appendChild(wrap);
+    });
+    root.appendChild(chat);
+    return root;
+  }
+
+  /* 7. speed_race */
+  function renderSpeedRace(scene, t) {
+    const d = scene.data || {};
+    const dt = t - scene.start;
+    const dur = Math.max(1.0, scene.end - scene.start - 0.5);
+    const prog = easeOutCubic(dt / dur);
+
+    const root = document.createElement("div");
+    root.className = "scene-node speed-race";
+    root.style.opacity = String(sceneOpacity(scene, t, true));
+
+    const head = document.createElement("div");
+    head.className = "race-head";
+    head.innerHTML = `<div class="race-title"></div><div class="race-tag"></div>`;
+    head.querySelector(".race-title").textContent = d.title || "运营效率正面对比";
+    head.querySelector(".race-tag").textContent = d.tag || "产能跃迁";
+    root.appendChild(head);
+
+    const oldLane = document.createElement("div");
+    oldLane.className = "race-lane";
+    oldLane.innerHTML = `
+      <div class="race-lane-top"><div class="race-lane-name"></div><div class="race-lane-stat"></div></div>
+      <div class="race-bar-outer"><div class="race-bar-old" style="width:${(6 + 16 * prog).toFixed(1)}%"></div></div>`;
+    oldLane.querySelector(".race-lane-name").textContent = d.old_label || "传统人工运营";
+    oldLane.querySelector(".race-lane-stat").textContent = d.old_stat || "一天仅 2～3 条 · 夜间漏接";
+    root.appendChild(oldLane);
+
+    const newLane = document.createElement("div");
+    newLane.className = "race-lane is-ai";
+    const litBlocks = Math.min(8, Math.floor(prog * 8.4) + 1);
+    let blocksHtml = "";
+    for (let i = 0; i < 8; i++) blocksHtml += `<div class="race-block${i < litBlocks ? " on" : ""}"></div>`;
+    newLane.innerHTML = `
+      <div class="race-lane-top"><div class="race-lane-name"></div><div class="race-lane-stat"></div></div>
+      <div class="race-blocks-grid">${blocksHtml}</div>`;
+    newLane.querySelector(".race-lane-name").textContent = d.new_label || "Muse AI 全自动管线";
+    newLane.querySelector(".race-lane-stat").textContent = d.new_stat || "24h 盯盘 · 所有询盘全接";
+    root.appendChild(newLane);
+
+    if (d.verdict) {
+      const beats = d.beats || [];
+      const vt = beats.length ? beats[beats.length - 1] : (scene.start + 2.2);
+      const vdt = t - vt;
+      const v = document.createElement("div");
+      v.className = "race-verdict";
+      v.textContent = d.verdict;
+      v.style.opacity = String((vdt < 0 ? 0 : clamp(vdt / 0.2, 0, 1)).toFixed(2));
+      root.appendChild(v);
+    }
+    return root;
+  }
+
+  /* 8. radar_to_sheet */
+  function renderRadarToSheet(scene, t) {
+    const d = scene.data || {};
+    const dt = t - scene.start;
+
+    const root = document.createElement("div");
+    root.className = "scene-node radar-sheet";
+    root.style.opacity = String(sceneOpacity(scene, t, true));
+
+    const radar = document.createElement("div");
+    radar.className = "radar-box";
+    const rh = document.createElement("div");
+    rh.className = "radar-head";
+    rh.textContent = d.source_title || "抖音评论区痛点雷达";
+    radar.appendChild(rh);
+
+    const laserY = 85 + ((Math.sin(t * 2.6) + 1) * 0.5) * 560;
+    (d.comments || []).forEach((c, i) => {
+      const cm = document.createElement("div");
+      const topPos = 100 + i * 110;
+      const isHit = Math.abs(laserY - topPos) < 95 || dt > 1.2 + i * 0.6;
+      cm.className = "radar-comment" + (isHit ? " hit" : "");
+      cm.textContent = c;
+      radar.appendChild(cm);
+    });
+    const laser = document.createElement("div");
+    laser.className = "radar-laser";
+    laser.style.top = `${laserY.toFixed(1)}px`;
+    radar.appendChild(laser);
+    root.appendChild(radar);
+
+    const arrow = document.createElement("div");
+    arrow.className = "radar-arrow-col";
+    arrow.innerHTML = `<div style="opacity:${(0.4 + 0.6 * Math.abs(Math.sin(t * 4))).toFixed(2)}">➜</div><div style="font-size:18px;color:#0F172A;">自动入库</div>`;
+    root.appendChild(arrow);
+
+    const sheet = document.createElement("div");
+    sheet.className = "sheet-box";
+    const bar = document.createElement("div");
+    bar.className = "sheet-toolbar";
+    bar.innerHTML = `<span></span><span style="font-size:20px;color:#BBF7D0;">实时同步写入</span>`;
+    bar.firstChild.textContent = d.sheet_title || "抖音达人调研汇总.xlsx";
+    sheet.appendChild(bar);
+
+    const wrap = document.createElement("div");
+    wrap.className = "sheet-table-wrap";
+    const headers = d.headers || ["博主", "核心痛点/产品", "报价", "状态"];
+    const hRow = document.createElement("div");
+    hRow.className = "sheet-row is-header";
+    headers.forEach((h) => { const c = document.createElement("div"); c.textContent = h; hRow.appendChild(c); });
+    wrap.appendChild(hRow);
+
+    const rows = d.rows || [];
+    const rowsAt = d.rows_at || rows.map((_, i) => scene.start + 0.8 + i * 1.1);
+    let latestIdx = -1;
+    for (let i = 0; i < rowsAt.length; i++) if (t >= rowsAt[i]) latestIdx = i;
+
+    rows.forEach((r, i) => {
+      const rdt = t - (rowsAt[i] ?? scene.start);
+      if (rdt < 0) return;
+      const p = easeOutBack(rdt / 0.32);
+      const row = document.createElement("div");
+      row.className = "sheet-row" + (i === latestIdx ? " is-latest" : "");
+      row.style.opacity = String(clamp(rdt / 0.16, 0, 1).toFixed(2));
+      row.style.transform = `translateX(${((1 - clamp(p, 0, 1.05)) * 40).toFixed(1)}px)`;
+      r.forEach((cell, ci) => {
+        const div = document.createElement("div");
+        if (ci === r.length - 1) div.className = "sheet-ok";
+        div.textContent = cell;
+        row.appendChild(div);
+      });
+      wrap.appendChild(row);
+    });
+    sheet.appendChild(wrap);
+    root.appendChild(sheet);
+    return root;
+  }
+
+  /* 9. split_showcase */
+  function renderSplitShowcase(scene, t) {
+    const d = scene.data || {};
+    const tabs = d.tabs || [];
+    const beats = d.beats || tabs.map((_, i) => scene.start + i * 2.5);
+    let activeIdx = 0;
+    for (let i = 0; i < beats.length; i++) if (t >= beats[i]) activeIdx = i;
+    activeIdx = Math.min(activeIdx, Math.max(0, tabs.length - 1));
+
+    const root = document.createElement("div");
+    root.className = "scene-node split-showcase" + (scene.theme === "dark" ? " is-dark-scene" : "");
+    root.style.opacity = String(sceneOpacity(scene, t, true));
+
+    if (d.heading) {
+      const hd = document.createElement("div");
+      hd.className = "split-heading";
+      hd.textContent = d.heading;
+      root.appendChild(hd);
+    }
+
+    const cols = document.createElement("div");
+    cols.className = "split-cols";
+
+    const tabCol = document.createElement("div");
+    tabCol.className = "split-tabs";
+    tabs.forEach((tb, i) => {
+      const item = document.createElement("div");
+      item.className = "split-tab" + (i === activeIdx ? " active" : "");
+      item.innerHTML = `<div class="split-tab-no">${String(i + 1).padStart(2, "0")}</div><div></div>`;
+      item.lastChild.textContent = tb.label || "";
+      tabCol.appendChild(item);
+    });
+    cols.appendChild(tabCol);
+
+    const active = tabs[activeIdx] || {};
+    const swDt = t - (beats[activeIdx] ?? scene.start);
+    const swEnter = easeOutBack(swDt / 0.34);
+    const detail = document.createElement("div");
+    detail.className = "split-detail";
+    detail.style.transform = `translateY(${((1 - clamp(swEnter, 0, 1.05)) * 18).toFixed(1)}px)`;
+    detail.innerHTML = `<div class="split-detail-badge"></div><div class="split-detail-title"></div><div class="split-detail-desc"></div>`;
+    detail.querySelector(".split-detail-badge").textContent = active.badge || "风控红线";
+    detail.querySelector(".split-detail-title").textContent = active.title || "";
+    detail.querySelector(".split-detail-desc").textContent = active.desc || "";
+    cols.appendChild(detail);
+
+    root.appendChild(cols);
+    return root;
+  }
+
+  /* 10. counter_equation */
+  function renderCounterEq(scene, t) {
+    const d = scene.data || {};
+    const rs = d.roll_start ?? (scene.start + 0.15);
+    const rd = Math.max(0.3, d.roll_dur ?? 1.2);
+    const prog = easeOutExpo((t - rs) / rd);
+    const curVal = Math.round(Number(d.target_num ?? 80) * prog);
+
+    const root = document.createElement("div");
+    root.className = "scene-node counter-eq";
+    root.style.opacity = String(sceneOpacity(scene, t, true));
+
+    if (d.eyebrow) {
+      const eb = document.createElement("div");
+      eb.className = "counter-eyebrow";
+      eb.textContent = d.eyebrow;
+      root.appendChild(eb);
+    }
+
+    const big = document.createElement("div");
+    big.className = "counter-big";
+    big.textContent = `${d.prefix || ""}${curVal}${d.suffix || ""}`;
+    root.appendChild(big);
+
+    const sub = document.createElement("div");
+    sub.className = "counter-sub";
+    sub.textContent = d.title || "";
+    root.appendChild(sub);
+
+    const chips = d.chips || [];
+    const beats = d.beats || chips.map((_, i) => rs + rd + 0.25 + i * 0.7);
+    const row = document.createElement("div");
+    row.className = "counter-chips";
+    chips.forEach((ch, i) => {
+      const cdt = t - (beats[i] ?? rs + rd);
+      const cp = easeOutBack(cdt / 0.34);
+      const div = document.createElement("div");
+      div.className = "counter-chip" + (ch.good ? " good" : "");
+      div.textContent = ch.text || "";
+      div.style.opacity = String((cdt < 0 ? 0 : clamp(cdt / 0.16, 0, 1)).toFixed(2));
+      div.style.transform = `translateY(${(cdt < 0 ? 22 : (1 - clamp(cp, 0, 1.05)) * 22).toFixed(1)}px)`;
+      row.appendChild(div);
+    });
+    root.appendChild(row);
+    return root;
+  }
+
+  /* ================= 兼容旧 6 套模板渲染 ================= */
+  function renderTitleCard(scene, t) {
+    const d = scene.data || {};
+    const enter = easeOutCubic((t - scene.start) / 0.4);
+    const card = document.createElement("div");
+    card.className = "scene-node title-card";
+    card.style.opacity = String(sceneOpacity(scene, t, false));
+    card.style.transform = `translateX(${(-42 * (1 - enter)).toFixed(2)}px)`;
+    card.innerHTML = `<div class="title-card-head"><div class="title-card-tag"><span class="title-card-square"></span><span></span></div><div class="title-card-no"></div></div><div class="title-card-body"></div>`;
+    card.querySelector(".title-card-tag span:last-child").textContent = d.tag || "流水线";
+    card.querySelector(".title-card-no").textContent = d.no || "No.01";
+    card.querySelector(".title-card-body").textContent = d.title || "";
+    return card;
+  }
+
+  function renderPipeline(scene, t) {
+    const d = scene.data || {};
+    const steps = d.steps || ["步骤一", "步骤二", "步骤三"];
+    const activeAt = d.active_at || steps.map((_, i) => scene.start + 0.4 + i * 0.9);
+    const enter = easeOutBack((t - scene.start) / 0.45);
+    const root = document.createElement("div");
+    root.className = "scene-node pipeline-card";
+    root.style.opacity = String(sceneOpacity(scene, t, false));
+    root.style.transform = `translateY(${(24 * (1 - clamp(enter, 0, 1.05))).toFixed(2)}px)`;
+
+    const gear = document.createElement("div");
+    gear.className = "pipe-gear-wrap";
+    gear.innerHTML = `<svg width="58" height="58" viewBox="0 0 64 64" style="transform:rotate(${((t*48)%360).toFixed(1)}deg)"><circle cx="32" cy="32" r="18" fill="none" stroke="#5A6057" stroke-width="5"/><circle cx="32" cy="32" r="7" fill="#FAFAF7" stroke="#5A6057" stroke-width="4"/></svg>`;
+    root.appendChild(gear);
+
+    const leftCol = document.createElement("div");
+    leftCol.className = "pipe-left-col";
+    const pill = document.createElement("div");
+    pill.className = "pipe-label-pill";
+    pill.textContent = d.label || "原始素材";
+    leftCol.appendChild(pill);
+    root.appendChild(leftCol);
+
+    let activeIdx = 0;
+    for (let i = 0; i < activeAt.length; i++) if (t >= activeAt[i]) activeIdx = i;
+    const cursorFrac = activeIdx / Math.max(1, steps.length - 1);
+
+    const box = document.createElement("div");
+    box.className = "pipe-box";
+    const row = document.createElement("div");
+    row.className = "pipe-steps-row";
+    steps.forEach((_, i) => {
+      const card = document.createElement("div");
+      const reached = t >= (activeAt[i] ?? 0);
+      card.className = "pipe-step-card" + (i === activeIdx && reached ? " is-active" : reached && i < activeIdx ? " is-done" : "");
+      card.innerHTML = `<div class="pipe-step-dot"></div><div class="pipe-lines"><div class="pipe-line"></div><div class="pipe-line short"></div></div>`;
+      row.appendChild(card);
+    });
+    box.appendChild(row);
+
+    const tl = document.createElement("div");
+    tl.className = "pipe-timeline";
+    const edgePct = 50 / Math.max(1, steps.length);
+    tl.innerHTML = `<div class="pipe-track" style="left:${edgePct.toFixed(2)}%;right:${edgePct.toFixed(2)}%"><div class="pipe-track-fill" style="width:${(cursorFrac*100).toFixed(2)}%"></div><div class="pipe-cursor" style="left:${(cursorFrac*100).toFixed(2)}%"><span class="pipe-cursor-bar"></span><span class="pipe-cursor-bar"></span></div></div>`;
+    steps.forEach((sName, i) => {
+      const nw = document.createElement("div");
+      nw.className = "pipe-node-wrap";
+      nw.innerHTML = `<div class="pipe-node-dot${t >= (activeAt[i] ?? 0) ? " reached" : ""}"></div><div class="pipe-node-text${i === activeIdx ? " active" : ""}"></div>`;
+      nw.lastChild.textContent = sName;
+      tl.appendChild(nw);
+    });
+    box.appendChild(tl);
+    root.appendChild(box);
+    return root;
+  }
+
+  function renderBullets(scene, t) {
+    const d = scene.data || {};
+    const items = d.items || [];
+    const revealAt = d.reveal_at || items.map((_, i) => scene.start + 0.25 + i * 0.8);
+    const card = document.createElement("div");
+    card.className = "scene-node bullets-card";
+    card.style.opacity = String(sceneOpacity(scene, t, false));
+    card.innerHTML = `<div class="bullets-head"><div class="bullets-accent"></div><div class="bullets-title"></div></div><div class="bullets-list"></div>`;
+    card.querySelector(".bullets-title").textContent = d.title || "";
+    let latest = -1;
+    for (let i = 0; i < revealAt.length; i++) if (t >= revealAt[i]) latest = i;
+    const list = card.querySelector(".bullets-list");
+    items.forEach((txt, i) => {
+      const dt = t - (revealAt[i] ?? scene.start);
+      const row = document.createElement("div");
+      row.className = "bullet-row" + (i === latest ? " latest" : "");
+      row.style.opacity = String((dt < 0 ? 0 : clamp(dt / 0.22, 0, 1)).toFixed(2));
+      row.innerHTML = `<div class="bullet-num">${String(i + 1).padStart(2, "0")}</div><div class="bullet-text"></div>`;
+      row.lastChild.textContent = txt;
+      list.appendChild(row);
+    });
+    return card;
+  }
+
+  function renderQuote(scene, t) {
+    const d = scene.data || {};
+    const card = document.createElement("div");
+    card.className = "scene-node quote-card";
+    card.style.opacity = String(sceneOpacity(scene, t, false));
+    card.innerHTML = `<div class="quote-mark"></div><div class="quote-text"></div>`;
+    card.querySelector(".quote-mark").textContent = d.tag || "核心结论";
+    appendHighlightedText(card.querySelector(".quote-text"), d.text || "", d.highlight || "", "hl-neon-green");
+    if (d.sub) {
+      const s = document.createElement("div"); s.className = "quote-sub"; s.textContent = d.sub; card.appendChild(s);
+    }
+    return card;
+  }
+
+  function renderCompare(scene, t) {
+    const d = scene.data || {};
+    const card = document.createElement("div");
+    card.className = "scene-node compare-card";
+    card.style.opacity = String(sceneOpacity(scene, t, false));
+    card.innerHTML = `<div class="compare-head"><div class="compare-title"></div><div class="compare-tag"></div></div><div class="compare-grid"></div>`;
+    card.querySelector(".compare-title").textContent = d.title || "对比";
+    card.querySelector(".compare-tag").textContent = d.tag || "对比";
+    const grid = card.querySelector(".compare-grid");
+    const makeCol = (isNew, title, items) => {
+      const col = document.createElement("div");
+      col.className = "compare-col " + (isNew ? "is-new" : "is-old");
+      col.innerHTML = `<div class="compare-col-title"></div>`;
+      col.firstChild.textContent = title;
+      (items || []).forEach((it) => {
+        const r = document.createElement("div");
+        r.className = "compare-item";
+        r.innerHTML = `<div class="compare-badge">${isNew ? "✓" : "✕"}</div><div></div>`;
+        r.lastChild.textContent = it;
+        col.appendChild(r);
+      });
+      return col;
+    };
+    grid.appendChild(makeCol(false, d.left_title || "旧模式", d.left_items));
+    grid.appendChild(makeCol(true, d.right_title || "新模式", d.right_items));
+    return card;
+  }
+
+  function renderMetrics(scene, t) {
+    const d = scene.data || {};
+    const root = document.createElement("div");
+    root.className = "scene-node metrics-card";
+    root.style.opacity = String(sceneOpacity(scene, t, false));
+    root.innerHTML = `<div class="metrics-header"><div class="metrics-tag"></div><div class="metrics-title"></div></div><div class="metrics-grid"></div>`;
+    root.querySelector(".metrics-tag").textContent = d.tag || "数据";
+    root.querySelector(".metrics-title").textContent = d.title || "";
+    const grid = root.querySelector(".metrics-grid");
+    (d.cards || []).forEach((c) => {
+      const box = document.createElement("div");
+      box.className = "metric-box";
+      box.innerHTML = `<div class="metric-val-row"><div class="metric-val"></div><div class="metric-unit"></div></div><div class="metric-label"></div><div class="metric-desc"></div>`;
+      box.querySelector(".metric-val").textContent = c.value || "";
+      box.querySelector(".metric-unit").textContent = c.unit || "";
+      box.querySelector(".metric-label").textContent = c.label || "";
+      box.querySelector(".metric-desc").textContent = c.desc || "";
+      grid.appendChild(box);
+    });
+    return root;
+  }
+
+  const RENDERERS = {
+    person_callout: renderPersonCallout,
+    kinetic_hero: renderKineticHero,
+    chapter_bumper: renderChapterBumper,
+    myth_buster: renderMythBuster,
+    browser_agent: renderBrowserAgent,
+    social_feed_sim: renderSocialSim,
+    speed_race: renderSpeedRace,
+    radar_to_sheet: renderRadarToSheet,
+    split_showcase: renderSplitShowcase,
+    counter_equation: renderCounterEq,
+    title_card: renderTitleCard,
+    pipeline: renderPipeline,
+    bullets: renderBullets,
+    quote: renderQuote,
+    compare: renderCompare,
+    metrics: renderMetrics
+  };
+
+  window.loadStoryboard = function (obj) {
+    SB = obj || SB;
+    buildDarkWall();
+    rebuildTopbar();
+    window.renderAt(0);
+  };
+
+  window.renderAt = function (t) {
+    const scenes = (SB.scenes || []).filter((s) => t >= s.start && t <= s.end);
+    updateStageChrome(t, scenes);
+
+    const layer = document.getElementById("scenes-layer");
+    layer.innerHTML = "";
+    for (let i = 0; i < scenes.length; i++) {
+      const s = scenes[i];
+      const fn = RENDERERS[s.template];
+      if (fn) {
+        const el = fn(s, t);
+        if (el) layer.appendChild(el);
+      }
+    }
+  };
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,119 @@
+"""项目路径、FFmpeg 定位与全局默认参数配置。"""
+
+from __future__ import annotations
+
+import os
+import shutil
+from pathlib import Path
+
+ROOT_DIR = Path(__file__).resolve().parents[2]
+TEMPLATES_DIR = ROOT_DIR / "templates"
+STAGE_HTML_PATH = TEMPLATES_DIR / "stage.html"
+TOOLS_FFMPEG_DIR = ROOT_DIR / "tools" / "ffmpeg"
+ASSETS_DIR = ROOT_DIR / "assets"
+ASSETS_AUDIO_DIR = ASSETS_DIR / "audio"
+ASSETS_AUDIO_V2_DIR = ASSETS_AUDIO_DIR / "v2"
+ASSETS_AUDIO_V3_DIR = ASSETS_AUDIO_DIR / "v3"
+ASSETS_AUDIO_CUSTOM_DIR = ASSETS_AUDIO_DIR / "custom"
+ASSETS_BROLL_LIBRARY_DIR = ASSETS_DIR / "broll_library"
+
+DEFAULT_WIDTH = 1920
+DEFAULT_HEIGHT = 1080
+DEFAULT_FPS = 30
+TOP_BAR_HEIGHT = 72
+
+
+def _resolve_default_font_path() -> str:
+    """跨平台定位系统默认中文字体，优先粗体无衬线。"""
+    candidates = [
+        "C:/Windows/Fonts/msyhbd.ttc",
+        "C:/Windows/Fonts/msyh.ttc",
+        "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/STHeiti Medium.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+    ]
+    for p in candidates:
+        if Path(p).is_file():
+            return p
+    return candidates[0]
+
+
+DEFAULT_FONT_PATH = _resolve_default_font_path()
+
+
+def resolve_jianying_draft_dir() -> Path:
+    """定位本机剪映专业版草稿根目录。"""
+    env_val = os.environ.get("KOUBO_JIANYING_DRAFTS", "").strip()
+    if env_val:
+        return Path(env_val)
+    local_app = os.environ.get("LOCALAPPDATA", "")
+    if local_app:
+        return Path(local_app) / "JianyingPro" / "User Data" / "Projects" / "com.lveditor.draft"
+    return Path.home() / "AppData" / "Local" / "JianyingPro" / "User Data" / "Projects" / "com.lveditor.draft"
+
+# 1920x1080 画布下的人像预设机位中心坐标 (cx, cy)
+SLOTS: dict[str, tuple[int, int]] = {
+    "bottom-left": (250, 800),
+    "bottom-center": (960, 830),
+    "bottom-right": (1670, 800),
+    "top-right": (1680, 300),
+    "top-center": (960, 330),
+    "right": (1640, 560),
+    "left": (280, 560),
+}
+
+
+def _find_exe_in_dir(base: Path, exe_name: str) -> Path | None:
+    if not base.exists():
+        return None
+    direct = base / exe_name
+    if direct.is_file():
+        return direct
+    for match in base.rglob(exe_name):
+        if match.is_file():
+            return match
+    return None
+
+
+def resolve_ffmpeg_binaries() -> tuple[str, str]:
+    """按优先级定位 ffmpeg 与 ffprobe 可执行文件。"""
+    env_val = os.environ.get("KOUBO_FFMPEG", "").strip()
+    if env_val:
+        p = Path(env_val)
+        if p.is_file():
+            probe = p.with_name("ffprobe.exe" if os.name == "nt" else "ffprobe")
+            return str(p), str(probe if probe.is_file() else (shutil.which("ffprobe") or "ffprobe"))
+        if p.is_dir():
+            ff = _find_exe_in_dir(p, "ffmpeg.exe")
+            fp = _find_exe_in_dir(p, "ffprobe.exe")
+            if ff and fp:
+                return str(ff), str(fp)
+
+    # 本地 tools/ffmpeg 目录
+    ff = _find_exe_in_dir(TOOLS_FFMPEG_DIR, "ffmpeg.exe")
+    fp = _find_exe_in_dir(TOOLS_FFMPEG_DIR, "ffprobe.exe")
+    if ff and fp:
+        return str(ff), str(fp)
+
+    # WinGet 安装目录
+    local_app = os.environ.get("LOCALAPPDATA", "")
+    if local_app:
+        winget_pkgs = Path(local_app) / "Microsoft" / "WinGet" / "Packages"
+        if winget_pkgs.exists():
+            for pkg in winget_pkgs.glob("Gyan.FFmpeg*"):
+                ff = _find_exe_in_dir(pkg, "ffmpeg.exe")
+                fp = _find_exe_in_dir(pkg, "ffprobe.exe")
+                if ff and fp:
+                    return str(ff), str(fp)
+
+    # 系统 PATH
+    ff_path = shutil.which("ffmpeg")
+    fp_path = shutil.which("ffprobe")
+    if ff_path and fp_path:
+        return ff_path, fp_path
+
+    raise FileNotFoundError(
+        "未找到 ffmpeg/ffprobe，请安装 Gyan.FFmpeg 或设置环境变量 KOUBO_FFMPEG。"
+    )

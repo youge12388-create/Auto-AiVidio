@@ -1,0 +1,1051 @@
+"""自动化多维质检门禁（QA）与可视化审片接触表（Contact Sheet）模块。
+
+融合借鉴四大开源口播/剪辑 Agent Skills 精华：
+- ArtCog/chatmonteur (MIT): 阻断式物理/音频/黑帧 QC 门禁、避人脸侧翼悬浮与 HTML 接触表
+- iart-ai/b-roll-skills: 节奏单调检测、防遮挡/视觉提前入画与全局网格审片图（contact_sheet.jpg）
+- louisedesadeleer/b-roll-finder: 4 类语义路由、网页证据 60% 上限与静图亚像素推镜限速
+- nateherkai/herk-edit-kit: 防复用台账、严格区分真视频与摄影配图，拦截纯代码占比过高
+"""
+
+from __future__ import annotations
+
+import base64
+import html
+import json
+import re
+import subprocess
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+
+from .audio import _measure_mono_voice_stats, _read_audio_stereo_f32, build_sfx_events, resolve_bgm_plan
+from .compose import _apply_subtitle_overrides, _load_project_inputs, _resolve_stage_html, export_stills
+from .config import DEFAULT_HEIGHT, DEFAULT_WIDTH, STAGE_HTML_PATH, TOP_BAR_HEIGHT, resolve_ffmpeg_binaries
+from .ledger import build_footage_ledger
+from .media import MAX_KEN_BURNS_RATE, normalize_media_clips, resolve_media_path
+from .probe import probe_video
+from .stock import has_video_sources_ready
+
+_FRAME_POSITIONS = (0.10, 0.25, 0.45, 0.65, 0.80, 0.92)
+_BLACK_YAVG = 14.0
+_WHITE_YAVG = 252.0
+_CONFIRM_AFTER = 0.5
+_MEDIA_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".mp4", ".mov", ".mkv", ".webm"}
+
+# 常见中文口播 ASR 高频同音错别字默认巡检表（可在 storyboard.meta.typo_blacklist 追加行业专属词）
+_ASR_TYPO_BLACKLIST = [
+    "货客",
+    "别人交AI",
+    "被提示词",
+    "甩锈掌柜",
+    "坑吃坑吃",
+    "不是占天",
+    "隐私计划",
+    "一信店",
+]
+
+
+def _char_count(text: str) -> int:
+    score = 0.0
+    for ch in text.strip():
+        if "\u4e00" <= ch <= "\u9fff":
+            score += 1.0
+        elif not ch.isspace():
+            score += 0.5
+    return int(round(score))
+
+
+def _check_item(check_id: str, category: str, severity: str, detail: str, fix_hint: str = "") -> dict[str, Any]:
+    return {
+        "id": check_id,
+        "category": category,
+        "severity": severity,  # pass | warn | fail
+        "detail": detail,
+        "fix_hint": fix_hint,
+    }
+
+
+def _volume_stats(path: Path) -> dict[str, float | None]:
+    ffmpeg_bin, _ = resolve_ffmpeg_binaries()
+    proc = subprocess.run(
+        [ffmpeg_bin, "-hide_banner", "-i", str(path), "-af", "volumedetect", "-f", "null", "-"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    mean_v = None
+    max_v = None
+    for line in (proc.stderr or "").splitlines():
+        m1 = re.search(r"mean_volume:\s*(-?[0-9.]+)\s*dB", line)
+        if m1:
+            mean_v = float(m1.group(1))
+        m2 = re.search(r"max_volume:\s*(-?[0-9.]+)\s*dB", line)
+        if m2:
+            max_v = float(m2.group(1))
+    return {"mean_db": mean_v, "max_db": max_v}
+
+
+def _max_silence_gap(path: Path, noise_db: str = "-48dB") -> float:
+    ffmpeg_bin, _ = resolve_ffmpeg_binaries()
+    proc = subprocess.run(
+        [ffmpeg_bin, "-hide_banner", "-i", str(path), "-af", f"silencedetect=noise={noise_db}:d=1.2", "-f", "null", "-"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    max_dur = 0.0
+    for line in (proc.stderr or "").splitlines():
+        m = re.search(r"silence_duration:\s*([0-9.]+)", line)
+        if m:
+            max_dur = max(max_dur, float(m.group(1)))
+    return round(max_dur, 2)
+
+
+def _luma_at(path: Path, at: float) -> float | None:
+    ffmpeg_bin, _ = resolve_ffmpeg_binaries()
+    proc = subprocess.run(
+        [
+            ffmpeg_bin,
+            "-v",
+            "error",
+            "-ss",
+            f"{max(0.0, at):.3f}",
+            "-i",
+            str(path),
+            "-frames:v",
+            "1",
+            "-vf",
+            "signalstats,metadata=print:file=-",
+            "-f",
+            "null",
+            "-",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    for line in (proc.stdout or "").splitlines():
+        if "signalstats.YAVG" in line:
+            try:
+                return float(line.split("=")[1])
+            except (IndexError, ValueError):
+                return None
+    return None
+
+
+def _sample_frame_luma(path: Path, duration: float) -> dict[str, float]:
+    out: dict[str, float] = {}
+    for frac in _FRAME_POSITIONS:
+        at = duration * frac
+        luma = _luma_at(path, at)
+        if luma is None:
+            continue
+        if luma < _BLACK_YAVG:
+            for confirm_at in (min(at + _CONFIRM_AFTER, duration - 0.1), max(0.0, at - _CONFIRM_AFTER)):
+                c = _luma_at(path, confirm_at)
+                if c is not None:
+                    luma = max(luma, c)
+                if luma >= _BLACK_YAVG:
+                    break
+        out[f"{int(round(frac * 100))}%"] = round(luma, 1)
+    return out
+
+
+def _collect_referenced_broll_paths(proj: Path, storyboard: dict[str, Any]) -> list[Path]:
+    found: list[Path] = []
+
+    def walk(obj: Any) -> None:
+        if isinstance(obj, dict):
+            for v in obj.values():
+                walk(v)
+        elif isinstance(obj, list):
+            for v in obj:
+                walk(v)
+        elif isinstance(obj, str):
+            low = obj.lower().strip()
+            if any(low.endswith(ext) for ext in _MEDIA_EXTS) and not low.startswith(("http://", "https://")):
+                found.append(resolve_media_path(proj, obj))
+
+    walk(storyboard.get("scenes") or [])
+    walk(storyboard.get("media_clips") or [])
+    walk((storyboard.get("meta") or {}).get("broll") or {})
+    return found
+
+
+def _scene_has_embedded_media(proj: Path, sc: dict[str, Any]) -> bool:
+    hit = False
+
+    def walk(obj: Any) -> None:
+        nonlocal hit
+        if hit:
+            return
+        if isinstance(obj, dict):
+            for v in obj.values():
+                walk(v)
+        elif isinstance(obj, list):
+            for v in obj:
+                walk(v)
+        elif isinstance(obj, str):
+            low = obj.lower().strip()
+            if any(low.endswith(ext) for ext in _MEDIA_EXTS) and not low.startswith(("http://", "https://")):
+                if resolve_media_path(proj, obj).is_file():
+                    hit = True
+
+    walk(sc.get("data") or {})
+    return hit
+
+
+def _person_kf_at(person_kfs: list[dict[str, Any]], t: float) -> dict[str, Any]:
+    cur = person_kfs[0]
+    for kf in person_kfs:
+        if t >= float(kf.get("t", 0.0)):
+            cur = kf
+        else:
+            break
+    return cur
+
+
+def compute_visual_mix_metrics(
+    proj: Path,
+    storyboard: dict[str, Any],
+    duration: float,
+    norm_clips: list[dict[str, Any]],
+) -> dict[str, float]:
+    """按 0.1s 采样统计四类主视觉画面时长占比（加总=100%）与独立辅助占比。"""
+    step = 0.1
+    n_samples = max(1, int(round(duration / step)))
+    person_kfs = sorted(storyboard.get("person") or [{"t": 0.0, "mode": "full"}], key=lambda x: float(x.get("t", 0.0)))
+    scenes = storyboard.get("scenes") or []
+    scene_media_flags = [
+        (float(sc.get("start", 0.0)), float(sc.get("end", 0.0)), _scene_has_embedded_media(proj, sc))
+        for sc in scenes
+    ]
+
+    cnt_person = 0
+    cnt_real_video = 0
+    cnt_photo_receipt = 0
+    cnt_pure_code = 0
+    cnt_receipt = 0
+    cnt_person_presence = 0
+
+    for i in range(n_samples):
+        t = min(duration - 0.01, (i + 0.5) * step)
+        active = [c for c in norm_clips if c["start"] <= t <= c["end"]]
+        pkf = _person_kf_at(person_kfs, t)
+        person_visible = str(pkf.get("mode", "full")) != "hidden"
+        if person_visible:
+            cnt_person_presence += 1
+
+        has_receipt = any(
+            c["media_type"] == "receipt" or "receipts" in str(c["src_raw"]).lower()
+            for c in active
+        )
+        if has_receipt:
+            cnt_receipt += 1
+
+        has_full_video = any(c["layout"] == "full" and c["actual_kind"] == "video" for c in active)
+        has_full_photo = any(c["layout"] == "full" and c["actual_kind"] == "photo" for c in active)
+        has_any_video = any(c["actual_kind"] == "video" for c in active)
+        has_any_photo = any(c["actual_kind"] == "photo" for c in active)
+        has_scene_photo = any(st <= t <= ed and has_m for st, ed, has_m in scene_media_flags)
+
+        if has_full_video or has_any_video:
+            cnt_real_video += 1
+        elif has_full_photo or has_any_photo or has_scene_photo:
+            cnt_photo_receipt += 1
+        elif person_visible:
+            cnt_person += 1
+        else:
+            cnt_pure_code += 1
+
+    inv = 1.0 / n_samples
+    pure_code_r = round(cnt_pure_code * inv, 3)
+    return {
+        "person_talking_ratio": round(cnt_person * inv, 3),
+        "real_video_ratio": round(cnt_real_video * inv, 3),
+        "photo_or_receipt_ratio": round(cnt_photo_receipt * inv, 3),
+        "pure_code_ratio": pure_code_r,
+        "real_visual_ratio": round(max(0.0, 1.0 - pure_code_r), 3),
+        "receipt_ratio": round(cnt_receipt * inv, 3),
+        "person_presence_ratio": round(cnt_person_presence * inv, 3),
+    }
+
+
+def run_qa_audit(
+    project_dir: str | Path,
+    mode: str = "full",
+    strict: bool = False,
+) -> dict[str, Any]:
+    """执行 8 维自动化质量验收（mode='plan' 渲染前预检，mode='full' 成片全量门禁）。"""
+    proj = Path(project_dir).resolve()
+    storyboard, subtitles, cut_path = _load_project_inputs(proj)
+    cut_info = probe_video(cut_path)
+    duration = float(cut_info["duration"])
+    stage_html = _resolve_stage_html(proj, storyboard)
+
+    meta = storyboard.get("meta") or {}
+    cw = int(meta.get("width", DEFAULT_WIDTH))
+    ch = int(meta.get("height", DEFAULT_HEIGHT))
+    topbar_h = int(meta.get("topbar_height", TOP_BAR_HEIGHT))
+    face = meta.get("face") or {"cx": 0.5, "cy": 0.4, "size": 0.55}
+
+    norm_clips = normalize_media_clips(
+        proj,
+        storyboard,
+        duration=duration,
+        canvas_w=cw,
+        canvas_h=ch,
+        topbar_h=topbar_h,
+        face=face,
+    )
+    ledger = build_footage_ledger(proj, write=True)
+    visual_mix = compute_visual_mix_metrics(proj, storyboard, duration, norm_clips)
+    video_env = has_video_sources_ready()
+
+    checks: list[dict[str, Any]] = []
+    metrics: dict[str, Any] = {
+        "project": proj.name,
+        "mode": mode,
+        "cut_duration": round(duration, 3),
+        "stage_html": str(stage_html),
+        "uses_custom_stage": stage_html.resolve() != STAGE_HTML_PATH.resolve(),
+        "media_clips_count": len(norm_clips),
+        "visual_mix": visual_mix,
+        "ledger_summary": ledger["summary"],
+        "ledger_path": ledger["ledger_path"],
+        "video_sources_ready": video_env,
+    }
+
+    # --- 1. 反同质化与视觉多样性门禁 ---
+    scenes = sorted(storyboard.get("scenes") or [], key=lambda s: float(s.get("start", 0.0)))
+    tpls = [str(s.get("template", "")) for s in scenes if s.get("template")]
+    unique_tpls = set(tpls)
+    tpl_counts = Counter(tpls)
+    themes = {str(s.get("theme", "default")) for s in scenes}
+    metrics["scene_count"] = len(scenes)
+    metrics["unique_templates"] = len(unique_tpls)
+    metrics["template_distribution"] = dict(tpl_counts)
+    metrics["themes"] = sorted(themes)
+
+    if metrics["uses_custom_stage"]:
+        checks.append(_check_item("custom_stage", "anti_template", "pass", f"已启用项目专属定制舞台: {stage_html.name}"))
+    else:
+        checks.append(_check_item(
+            "custom_stage",
+            "anti_template",
+            "warn",
+            "当前仍使用全局默认模板 templates/stage.html，建议按本片内容创建专属 projects/<name>/stage.html",
+            "在项目目录编写定制配色与场景化图解的 stage.html",
+        ))
+
+    min_unique = 6 if duration >= 60.0 else 3
+    if len(unique_tpls) < min_unique:
+        checks.append(_check_item(
+            "template_diversity",
+            "anti_template",
+            "fail",
+            f"全片仅使用了 {len(unique_tpls)} 种视觉模板（门槛 >= {min_unique} 种），同质化严重",
+            "按每段口播语义定制专属场景化图解、拟真界面或 B-roll 组件",
+        ))
+    else:
+        checks.append(_check_item("template_diversity", "anti_template", "pass", f"视觉组件类型丰富：{len(unique_tpls)} 种非同质化场景"))
+
+    if tpls:
+        top_tpl, top_cnt = tpl_counts.most_common(1)[0]
+        top_ratio = top_cnt / len(tpls)
+        metrics["top_template_ratio"] = round(top_ratio, 3)
+        if len(tpls) >= 6 and top_ratio > 0.34 and top_tpl not in ("chapter_bumper", "person_callout", "wing_cards"):
+            checks.append(_check_item(
+                "template_dominance",
+                "anti_template",
+                "fail",
+                f"模板 '{top_tpl}' 占比高达 {top_ratio:.0%}（{top_cnt}/{len(tpls)} 幕），超过 34% 上限",
+                "拆换重复模板为贴合语义的定制视觉图解",
+            ))
+        else:
+            checks.append(_check_item("template_dominance", "anti_template", "pass", f"无单一模板刷屏（最高占比 {top_tpl}: {top_ratio:.0%}）"))
+
+        consec_same = []
+        for i in range(1, len(scenes)):
+            t_prev = scenes[i - 1].get("template")
+            t_cur = scenes[i].get("template")
+            if t_prev == t_cur and t_cur not in ("chapter_bumper",):
+                consec_same.append(f"scene {i-1}&{i} ({t_cur})")
+        if len(consec_same) >= 2:
+            checks.append(_check_item("consecutive_repeat", "anti_template", "fail", f"存在 {len(consec_same)} 处连续相邻幕重复同一模板: {', '.join(consec_same)}"))
+        elif consec_same:
+            checks.append(_check_item("consecutive_repeat", "anti_template", "warn", f"存在相邻幕重复模板: {consec_same[0]}"))
+        else:
+            checks.append(_check_item("consecutive_repeat", "anti_template", "pass", "相邻场景无模板重复"))
+
+    # --- 2. B-roll 素材真实性、防复用台账与推镜/时长校验 ---
+    broll_refs = _collect_referenced_broll_paths(proj, storyboard)
+    broll_disk = [
+        p
+        for folder in (proj / "assets" / "broll", proj / "assets" / "stock", proj / "assets" / "receipts", proj / "assets" / "raw")
+        if folder.exists()
+        for p in folder.rglob("*")
+        if p.is_file() and p.suffix.lower() in _MEDIA_EXTS
+    ]
+    missing_broll = [str(p) for p in broll_refs if not p.is_file()]
+    used_unique = int(ledger["summary"]["used_unique_assets"])
+    metrics["broll_disk_count"] = len(broll_disk)
+    metrics["broll_ref_count"] = len(broll_refs)
+    metrics["broll_unique_used"] = used_unique
+
+    if missing_broll:
+        checks.append(_check_item("broll_missing", "broll", "fail", f"分镜引用的 B-roll/媒体轨文件缺失: {missing_broll[:3]}"))
+    elif duration >= 60.0 and used_unique < 2:
+        checks.append(_check_item(
+            "broll_presence",
+            "broll",
+            "fail",
+            f"分镜实际仅引用 {used_unique} 份去重后的独立 B-roll 图像/视频素材（门槛 >= 2 份）",
+            "通过 stock / capture / 本地素材池引入贴合台词的独立真实素材并接入 media_clips",
+        ))
+    else:
+        checks.append(_check_item(
+            "broll_presence",
+            "broll",
+            "pass",
+            f"已真实融入 {used_unique} 份独立 B-roll 资产（media_clips {len(norm_clips)} 段，磁盘候选 {len(broll_disk)} 份）",
+        ))
+
+    # 严禁静态图冒充真视频 B-roll
+    fake_videos = [
+        f"{c['id']}({c['src_raw']})"
+        for c in norm_clips
+        if c["declared_media_type"] == "video" and c["actual_kind"] != "video"
+    ]
+    if fake_videos:
+        checks.append(_check_item(
+            "fake_video_broll",
+            "broll",
+            "fail",
+            f"检测到静态图冒充 video 类型 B-roll: {', '.join(fake_videos)}",
+            "将静态图 media_type 改为 photo / receipt / ai_image，真视频仅限 .mp4/.mov/.webm 实拍文件",
+        ))
+    else:
+        checks.append(_check_item("fake_video_broll", "broll", "pass", "无静态图冒充真视频 B-roll 情况"))
+
+    # SHA-256 防复用台账硬阻断
+    reuse_viols = ledger.get("reuse_violations") or []
+    if reuse_viols:
+        brief = "; ".join(f"{v['file']}({v['detail']})" for v in reuse_viols[:3])
+        checks.append(_check_item(
+            "footage_reuse",
+            "broll",
+            "fail",
+            f"footage-ledger 检测到 {len(reuse_viols)} 处同素材重复复用: {brief}",
+            "为每个镜头替换独立素材；若从同一长视频源多段裁切，请设置互不重叠的 trim_start",
+        ))
+    else:
+        checks.append(_check_item("footage_reuse", "broll", "pass", "SHA-256 防复用台账校验通过（全片零素材重复）"))
+
+    # 亚像素静图推镜速度硬上限 (<= 2.0%/s)
+    fast_kb = [
+        f"{c['id']}({c['ken_burns_rate_raw'] * 100:.2f}%/s)"
+        for c in norm_clips
+        if c["actual_kind"] == "photo" and float(c["ken_burns_rate_raw"]) > MAX_KEN_BURNS_RATE + 0.0005
+    ]
+    if fast_kb:
+        checks.append(_check_item(
+            "ken_burns_speed",
+            "broll",
+            "fail",
+            f"静图推镜速度超过 2.0%/s 上限: {', '.join(fast_kb)}",
+            "将 ken_burns.rate_per_sec 控制在 0.010 ~ 0.020（推荐 0.015）",
+        ))
+    else:
+        checks.append(_check_item("ken_burns_speed", "broll", "pass", "静态配图亚像素推镜速度均在 2.0%/s 安全上限内"))
+
+    # 网页证据截图占比硬上限 (<= 60%)
+    if visual_mix["receipt_ratio"] > 0.60:
+        checks.append(_check_item(
+            "receipt_ratio_cap",
+            "broll",
+            "fail",
+            f"真实网页截图（receipt）占全片 {visual_mix['receipt_ratio']:.0%}，超过 60% 上限",
+            "平衡真实视频空镜、真人出镜与网页证据比例",
+        ))
+    else:
+        checks.append(_check_item("receipt_ratio_cap", "broll", "pass", f"网页证据占比合规（{visual_mix['receipt_ratio']:.0%} <= 60%）"))
+
+    # 空镜时长与防静止尾帧检查
+    freeze_tail = []
+    long_cutaways = []
+    for c in norm_clips:
+        if c["actual_kind"] == "video" and not c["loop"] and c["src_duration"] > 0.1:
+            if c["trim_start"] + c["duration"] > c["src_duration"] + 0.12:
+                freeze_tail.append(f"{c['id']}(需 {c['trim_start'] + c['duration']:.1f}s > 源长 {c['src_duration']:.1f}s)")
+        if c["layout"] == "full" and c["duration"] > 8.5:
+            long_cutaways.append(f"{c['id']}({c['duration']:.1f}s)")
+    if freeze_tail:
+        checks.append(_check_item(
+            "broll_freeze_tail",
+            "broll",
+            "fail",
+            f"非循环 B-roll 视频超过源片时长将导致静止尾帧: {', '.join(freeze_tail)}",
+            "缩短片段时长、调小 trim_start 或开启 loop: true",
+        ))
+    elif long_cutaways:
+        checks.append(_check_item(
+            "broll_clip_duration",
+            "rhythm",
+            "warn",
+            f"存在超过 8.5s 的单段全屏空镜: {', '.join(long_cutaways)}（建议切 2-4s 高光片段）",
+        ))
+    else:
+        checks.append(_check_item("broll_clip_duration", "broll", "pass", "B-roll 片段时长与高光裁切安全，无静止尾帧风险"))
+
+    # --- 3. 四类画面混合制占比门禁（反“纯代码化”） ---
+    pure_r = visual_mix["pure_code_ratio"]
+    real_vid_r = visual_mix["real_video_ratio"]
+    photo_r = visual_mix["photo_or_receipt_ratio"]
+    person_r = visual_mix["person_talking_ratio"]
+    mix_desc = f"真人 {person_r:.0%} / 真视频B-roll {real_vid_r:.0%} / 摄影与证据 {photo_r:.0%} / 纯代码 {pure_r:.0%}"
+
+    if duration >= 60.0 and pure_r > 0.55:
+        checks.append(_check_item(
+            "pure_code_ratio",
+            "visual_mix",
+            "fail",
+            f"纯代码画面占比高达 {pure_r:.0%}（上限 55%，真实影像仅 {visual_mix['real_visual_ratio']:.0%}）；构成: {mix_desc}",
+            "按 4 类语义路由将实体与证据段落替换为真实视频 B-roll、摄影图或网页证据截图",
+        ))
+    elif duration < 60.0 and pure_r > 0.65:
+        checks.append(_check_item(
+            "pure_code_ratio",
+            "visual_mix",
+            "warn",
+            f"短片纯代码占比偏高 ({pure_r:.0%})；构成: {mix_desc}",
+            "建议补充 1-2 段真实视频空镜或侧翼悬浮证据图",
+        ))
+    else:
+        checks.append(_check_item("pure_code_ratio", "visual_mix", "pass", f"画面混合比例健康（{mix_desc}）"))
+
+    proj_has_video = any(p.suffix.lower() in {".mp4", ".mov", ".mkv", ".webm"} for p in broll_disk)
+    strict_video_gate = bool(video_env["ready_for_strict_video"] or proj_has_video)
+    if duration >= 60.0 and real_vid_r < 0.15:
+        sev = "fail" if strict_video_gate else "warn"
+        checks.append(_check_item(
+            "real_video_broll_ratio",
+            "visual_mix",
+            sev,
+            f"真实动态视频 B-roll 占比 {real_vid_r:.0%}（目标 >= 15%，当前环境视频源就绪={strict_video_gate}）",
+            "通过 stock --kind video（Wikimedia 免 Key / Pexels / Pixabay）或本地 assets/broll_library/ 接入真实 .mp4 片段到 media_clips",
+        ))
+    else:
+        checks.append(_check_item("real_video_broll_ratio", "visual_mix", "pass", f"真实动态视频 B-roll 占比达标（{real_vid_r:.0%}）"))
+
+    # --- 4. 色温呼吸、节奏与机位校验 ---
+    if duration >= 60.0 and len(themes) < 2:
+        checks.append(_check_item("theme_contrast", "rhythm", "warn", f"全片仅单一色温主题 {sorted(themes)}，建议深浅双色温呼吸"))
+    else:
+        checks.append(_check_item("theme_contrast", "rhythm", "pass", f"具备多色温/氛围切换: {sorted(themes)}"))
+
+    static_long: list[str] = []
+    for idx, sc in enumerate(scenes):
+        st = float(sc.get("start", 0.0))
+        ed = float(sc.get("end", 0.0))
+        dur_sc = ed - st
+        data = sc.get("data") or {}
+        covered_by_media = any(c["start"] < ed - 0.2 and c["end"] > st + 0.2 for c in norm_clips)
+        has_beats = bool(sc.get("animated")) or covered_by_media or any(
+            isinstance(data.get(k), list) and len(data.get(k)) >= 2
+            for k in ("beats", "reveal_at", "active_at", "anim_at", "clicks", "rows_at", "setup_at")
+        )
+        if dur_sc > 9.0 and not has_beats:
+            static_long.append(f"scene {idx} ({sc.get('template')} {st:.1f}-{ed:.1f}s, {dur_sc:.1f}s)")
+    if static_long:
+        checks.append(_check_item("static_stretch", "rhythm", "fail", f"存在超过 9 秒且无内部动效生长的静止幕: {'; '.join(static_long)}", "拆分场景、补入 media_clips 或补充 beats/reveal_at"))
+    else:
+        checks.append(_check_item("static_stretch", "rhythm", "pass", "所有场景节奏紧凑，无超长死帧"))
+
+    person_kfs = sorted(storyboard.get("person") or [{"t": 0.0, "mode": "full"}], key=lambda x: float(x.get("t", 0.0)))
+    person_modes = {str(k.get("mode", "pip")) for k in person_kfs}
+    punch_zooms = [k for k in person_kfs if float(k.get("zoom", 1.0)) > 1.02]
+    longest_pip = 0.0
+    flickers: list[str] = []
+    for i, kf in enumerate(person_kfs):
+        t0 = float(kf.get("t", 0.0))
+        t1 = float(person_kfs[i + 1]["t"]) if i + 1 < len(person_kfs) else duration
+        seg_d = t1 - t0
+        if kf.get("mode") == "pip":
+            longest_pip = max(longest_pip, seg_d)
+        if 0 < seg_d < 0.7:
+            flickers.append(f"{t0:.2f}-{t1:.2f}s ({kf.get('mode')})")
+    metrics["person_keyframes"] = len(person_kfs)
+    metrics["person_modes"] = sorted(person_modes)
+    metrics["punch_zoom_count"] = len(punch_zooms)
+    metrics["longest_pip_sec"] = round(longest_pip, 2)
+
+    if duration >= 60.0 and longest_pip > 48.0 and len(person_kfs) <= 3:
+        checks.append(_check_item(
+            "camera_rigidity",
+            "camera",
+            "fail",
+            f"单机位小窗连续僵滞 {longest_pip:.1f}s 且全片仅 {len(person_kfs)} 次机位调度，缺乏镜头呼吸",
+            "按内容情绪交替调度全屏/左侧竖屏主讲舱/全幅隐藏/微推镜",
+        ))
+    else:
+        checks.append(_check_item("camera_rigidity", "camera", "pass", f"机位调度自然呼吸（{len(person_kfs)} 节点，微推镜 {len(punch_zooms)} 次，模式 {sorted(person_modes)}）"))
+
+    if flickers:
+        checks.append(_check_item("camera_flicker", "camera", "fail", f"存在极短人像闪现片段 (<0.7s): {', '.join(flickers)}"))
+    else:
+        checks.append(_check_item("camera_flicker", "camera", "pass", "机位切换无异常闪现"))
+
+    # --- 5. 字幕质量与错别字巡检 ---
+    overlong_subs = [f"#{i}:{s['text']}" for i, s in enumerate(subtitles) if _char_count(str(s.get("text", ""))) > 16]
+    extra_blacklist = [str(w).strip() for w in (meta.get("typo_blacklist") or []) if str(w).strip()]
+    active_blacklist = list(dict.fromkeys([*_ASR_TYPO_BLACKLIST, *extra_blacklist]))
+    typo_hits = []
+    overlap_subs = 0
+    prev_e = 0.0
+    for i, s in enumerate(subtitles):
+        txt = str(s.get("text", "")).strip()
+        for bad in active_blacklist:
+            if bad in txt:
+                typo_hits.append(f"#{i} '{bad}' in '{txt}'")
+        st_s, ed_s = float(s["start"]), float(s["end"])
+        if st_s < prev_e - 0.03:
+            overlap_subs += 1
+        prev_e = max(prev_e, ed_s)
+    metrics["subtitle_count"] = len(subtitles)
+    metrics["typo_hits"] = typo_hits
+
+    if typo_hits:
+        checks.append(_check_item("subtitle_typos", "subtitle", "fail", f"字幕中检测到疑似未纠错同音错别字: {'; '.join(typo_hits[:5])}", "在 storyboard.json 的 subtitle_overrides 中逐条修正"))
+    else:
+        checks.append(_check_item("subtitle_typos", "subtitle", "pass", f"全部 {len(subtitles)} 条字幕通过高频错别字巡检"))
+
+    if overlong_subs:
+        checks.append(_check_item("subtitle_length", "subtitle", "warn", f"有 {len(overlong_subs)} 条字幕超过 16 汉字: {overlong_subs[:3]}"))
+    else:
+        checks.append(_check_item("subtitle_length", "subtitle", "pass", "所有字幕长度控制在 16 字安全区内"))
+
+    if overlap_subs > 0:
+        checks.append(_check_item("subtitle_overlap", "subtitle", "warn", f"检测到 {overlap_subs} 处字幕时间戳轻微重叠"))
+    else:
+        checks.append(_check_item("subtitle_overlap", "subtitle", "pass", "字幕时间轴严格非重叠"))
+
+    # --- 6. 音乐与音效规划检查 ---
+    bgm_plan = resolve_bgm_plan(storyboard, duration)
+    sfx_events = build_sfx_events(storyboard, duration)
+    sfx_per_min = len(sfx_events) / max(duration / 60.0, 0.1)
+    sfx_counts = Counter(e["name"] for e in sfx_events)
+    sfx_unique = len(sfx_counts)
+    sfx_top_name, sfx_top_cnt = sfx_counts.most_common(1)[0] if sfx_counts else ("", 0)
+    sfx_top_ratio = (sfx_top_cnt / len(sfx_events)) if sfx_events else 0.0
+    sfx_max_gain = max((float(e["gain"]) for e in sfx_events), default=0.0)
+
+    metrics["bgm_segments_plan"] = len(bgm_plan)
+    metrics["bgm_styles"] = [b["style"] for b in bgm_plan]
+    metrics["sfx_count"] = len(sfx_events)
+    metrics["sfx_per_min"] = round(sfx_per_min, 1)
+    metrics["sfx_unique_types"] = sfx_unique
+    metrics["sfx_top_ratio"] = round(sfx_top_ratio, 3)
+    metrics["sfx_max_gain"] = round(sfx_max_gain, 4)
+
+    if not bgm_plan:
+        checks.append(_check_item("bgm_enabled", "audio", "warn", "未配置背景音乐 BGM"))
+    else:
+        checks.append(_check_item("bgm_enabled", "audio", "pass", f"已适配 {len(bgm_plan)} 段背景音乐: {[b['style'] for b in bgm_plan]}"))
+
+    max_allowed_density = 30.0 if duration < 25.0 else 24.0
+    if sfx_per_min < 3.0 and duration >= 20.0:
+        checks.append(_check_item("sfx_density", "audio", "warn", f"动效音效偏稀疏 ({sfx_per_min:.1f} 次/分钟)，可在关键语义转折点适度点睛"))
+    elif sfx_per_min > max_allowed_density:
+        checks.append(_check_item(
+            "sfx_density",
+            "audio",
+            "warn",
+            f"动效音效密度偏高 ({sfx_per_min:.1f} 次/分钟，建议 <= {max_allowed_density:.0f})，易造成“为了配音而配音”的吵闹感",
+            "减少泛用 beats/pop_card 自动发声，仅在语义关键动作与板块转折处点睛",
+        ))
+    else:
+        checks.append(_check_item("sfx_density", "audio", "pass", f"动效音效密度克制舒适（共 {len(sfx_events)} 处，{sfx_per_min:.1f} 次/分钟）"))
+
+    if len(sfx_events) >= 6 and (sfx_unique < 3 or sfx_top_ratio > 0.50):
+        checks.append(_check_item(
+            "sfx_diversity",
+            "audio",
+            "warn",
+            f"动效音效偏单一（仅 {sfx_unique} 类，'{sfx_top_name}' 占比 {sfx_top_ratio:.0%}）",
+            "按画面材质与情绪区分使用 wood_tap / soft_thud / paper_rustle / camera_shutter / strike_slash / warm_swell 等不同质感音效",
+        ))
+    else:
+        checks.append(_check_item("sfx_diversity", "audio", "pass", f"动效音色多样化达标（{sfx_unique} 类质感，最高单类占比 {sfx_top_ratio:.0%}）"))
+
+    if sfx_max_gain > 0.36:
+        checks.append(_check_item(
+            "sfx_balance",
+            "audio",
+            "warn",
+            f"动效最大混音增益偏高 ({sfx_max_gain:.2f} > 0.36)，存在喧宾夺主盖过人声的风险",
+            "降低 audio.sfx_volume 至 0.18~0.24 或保持默认 balanced 人声优先模式",
+        ))
+    else:
+        checks.append(_check_item("sfx_balance", "audio", "pass", f"动效音量克制位于人声之后（最大增益 {sfx_max_gain:.2f}）"))
+
+    # --- 7 & 8. 成片物理、帧亮度、音频响度与剪映多轨完整性门禁（mode == "full"） ---
+    if mode == "full":
+        final_mp4 = proj / "output" / "final.mp4"
+        stage_mp4 = proj / "output" / "assets" / "stage_clean.mp4"
+        if not final_mp4.is_file():
+            checks.append(_check_item("final_exists", "render", "fail", f"缺少成片文件: {final_mp4}"))
+        else:
+            finfo = probe_video(final_mp4)
+            metrics["final_probe"] = finfo
+            f_dur = float(finfo["duration"])
+            drift = abs(f_dur - duration)
+            if finfo["width"] != 1920 or finfo["height"] != 1080:
+                checks.append(_check_item("final_resolution", "render", "fail", f"成片分辨率异常: {finfo['width']}x{finfo['height']}，要求 1920x1080"))
+            else:
+                checks.append(_check_item("final_resolution", "render", "pass", f"成片规格正确: 1920x1080 @ {finfo['fps']}fps"))
+
+            if drift > 0.5:
+                checks.append(_check_item("duration_drift", "render", "fail", f"成片时长漂移 {drift:.2f}s (成片 {f_dur:.2f}s vs cut.mp4 {duration:.2f}s)"))
+            else:
+                checks.append(_check_item("duration_drift", "render", "pass", f"成片时长精准对齐（误差 {drift:.2f}s）"))
+
+            if not finfo["has_audio"]:
+                checks.append(_check_item("final_audio", "audio", "fail", "成片缺少音轨"))
+            else:
+                vol = _volume_stats(final_mp4)
+                max_gap = _max_silence_gap(final_mp4)
+                metrics["audio_volume"] = vol
+                metrics["max_silence_gap"] = max_gap
+                mean_db, max_db = vol["mean_db"], vol["max_db"]
+                if mean_db is None or mean_db < -35.0:
+                    checks.append(_check_item("audio_loudness", "audio", "fail", f"成片音轨平均响度过低或无声: {mean_db} dB"))
+                elif mean_db > -7.0:
+                    checks.append(_check_item("audio_loudness", "audio", "warn", f"成片平均响度偏高: {mean_db} dB"))
+                else:
+                    checks.append(_check_item("audio_loudness", "audio", "pass", f"音轨响度达标（mean={mean_db} dB, peak={max_db} dB）"))
+
+                if max_db is not None and max_db > -0.05:
+                    checks.append(_check_item("audio_clipping", "audio", "warn", f"音频峰值接近削波上限 ({max_db} dB)"))
+                else:
+                    checks.append(_check_item("audio_clipping", "audio", "pass", f"音频峰值安全无破音 ({max_db} dB)"))
+
+                if max_gap > 2.2:
+                    checks.append(_check_item("audio_silence_gap", "audio", "warn", f"检测到最长 {max_gap}s 的异常静音空档"))
+                else:
+                    checks.append(_check_item("audio_silence_gap", "audio", "pass", f"无异常死寂停顿（最长静默 {max_gap}s）"))
+
+                voice_wav = proj / "output" / "assets" / "voice_mastered.wav"
+                if voice_wav.is_file():
+                    v_arr = _read_audio_stereo_f32(voice_wav)
+                    v_stats = _measure_mono_voice_stats(v_arr[:, 0])
+                    metrics["voice_mastered_stats"] = v_stats
+                    # 排除无停顿单频测试信号，拦截真实人声底噪被母带放大或严重沙沙噪声
+                    if v_stats["noise_p05_db"] > -28.0 and v_stats["snr_db"] < 18.0:
+                        checks.append(_check_item(
+                            "voice_noise_floor",
+                            "audio",
+                            "fail",
+                            f"增强后人声底噪偏高且信噪比不足（底噪 p05={v_stats['noise_p05_db']}dB, SNR={v_stats['snr_db']}dB）",
+                            "检查原片录音底噪与 audio.voice_denoise 配置，严禁过度压缩抬高底噪",
+                        ))
+                    else:
+                        checks.append(_check_item(
+                            "voice_noise_floor",
+                            "audio",
+                            "pass",
+                            f"人声底噪干净健康（有效说话={v_stats['speech_rms_db']}dB, 底噪p05={v_stats['noise_p05_db']}dB, SNR={v_stats['snr_db']}dB）",
+                        ))
+
+            luma_map = _sample_frame_luma(final_mp4, f_dur)
+            metrics["frame_luma"] = luma_map
+            bad_frames = [f"{k}:{v}" for k, v in luma_map.items() if v < _BLACK_YAVG or v > _WHITE_YAVG]
+            if len(luma_map) < len(_FRAME_POSITIONS):
+                checks.append(_check_item("frame_decode", "render", "fail", f"仅成功解码 {len(luma_map)}/{len(_FRAME_POSITIONS)} 个抽检帧，文件可能损坏"))
+            elif bad_frames:
+                checks.append(_check_item("frame_luma", "render", "fail", f"抽检到异常死黑或全白崩坏帧: {', '.join(bad_frames)}"))
+            else:
+                checks.append(_check_item("frame_luma", "render", "pass", f"全片 6 节点帧解码与亮度正常: {luma_map}"))
+
+        if not stage_mp4.is_file():
+            checks.append(_check_item("stage_clean_exists", "render", "fail", f"缺少纯净舞台底轨: {stage_mp4}"))
+        else:
+            checks.append(_check_item("stage_clean_exists", "render", "pass", f"纯净舞台底轨完整存在 ({stage_mp4.stat().st_size // 1024} KB)"))
+
+        jy_root = proj / "output" / "jianying_draft"
+        draft_jsons = list(jy_root.glob("*/draft_content.json")) if jy_root.exists() else []
+        if not draft_jsons:
+            checks.append(_check_item("jianying_draft", "deliverable", "warn", "尚未检测到本地剪映专业版草稿备份，请使用 --with-draft 导出"))
+        else:
+            try:
+                draft_data = json.loads(draft_jsons[0].read_text(encoding="utf-8"))
+                mats = draft_data.get("materials") or {}
+                missing_mats = []
+                for m_group in ("videos", "audios"):
+                    for item in mats.get(m_group) or []:
+                        mp = item.get("path")
+                        if mp and not Path(mp).is_file():
+                            missing_mats.append(mp)
+                v_tracks = [tr for tr in (draft_data.get("tracks") or []) if tr.get("type") == "video"]
+                metrics["jianying_video_tracks"] = len(v_tracks)
+                if missing_mats:
+                    checks.append(_check_item("jianying_draft", "deliverable", "fail", f"剪映草稿引用的素材文件缺失: {missing_mats[:2]}"))
+                elif norm_clips and len(v_tracks) < 3:
+                    checks.append(_check_item("jianying_draft", "deliverable", "fail", f"分镜含 {len(norm_clips)} 段 media_clips，但剪映草稿仅 {len(v_tracks)} 条视频轨，缺少独立 B-roll 轨"))
+                else:
+                    checks.append(_check_item(
+                        "jianying_draft",
+                        "deliverable",
+                        "pass",
+                        f"剪映草稿结构与全部引用素材校验通过（{draft_jsons[0].parent.name}，{len(v_tracks)} 条视频轨）",
+                    ))
+            except Exception as exc:
+                checks.append(_check_item("jianying_draft", "deliverable", "fail", f"剪映草稿 JSON 解析失败: {exc}"))
+
+    fails = [c for c in checks if c["severity"] == "fail"]
+    warns = [c for c in checks if c["severity"] == "warn"]
+    score = max(0, 100 - len(fails) * 15 - len(warns) * 3)
+    status = "pass" if (len(fails) == 0 and score >= 85) else "fail"
+
+    report = {
+        "status": status,
+        "score": score,
+        "fail_count": len(fails),
+        "warn_count": len(warns),
+        "pass_count": sum(1 for c in checks if c["severity"] == "pass"),
+        "metrics": metrics,
+        "checks": checks,
+    }
+    out_dir = proj / "output"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    report_path = out_dir / ("qa_preflight.json" if mode == "plan" else "qa_report.json")
+    report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    report["report_path"] = str(report_path)
+
+    if strict and status != "pass":
+        summary = "\n".join(f"  ✗ [{c['id']}] {c['detail']}" for c in fails)
+        raise RuntimeError(f"QA 自动验收未通过（得分 {score}/100，{len(fails)} 项阻断）：\n{summary}\n详情见: {report_path}")
+    return report
+
+
+def _said_around(subtitles: list[dict[str, Any]], t: float) -> str:
+    hits = [s["text"] for s in subtitles if float(s["start"]) - 0.5 <= t <= float(s["end"]) + 0.5]
+    return " / ".join(hits[:2]) if hits else ""
+
+
+def _person_label_at(storyboard: dict[str, Any], t: float) -> str:
+    kfs = sorted(storyboard.get("person") or [{"t": 0.0, "mode": "full"}], key=lambda x: float(x.get("t", 0.0)))
+    cur = _person_kf_at(kfs, t)
+    mode = str(cur.get("mode", "full"))
+    z = float(cur.get("zoom", 1.0))
+    return f"{mode}@{z:.2f}x" if z > 1.02 else mode
+
+
+def _active_media_tags_at(norm_clips: list[dict[str, Any]], t: float) -> list[str]:
+    tags: list[str] = []
+    for c in norm_clips:
+        if c["start"] <= t <= c["end"]:
+            fname = Path(c["src_raw"]).name
+            tags.append(f"{c['media_type']}/{c['layout']}:{fname}")
+    return tags
+
+
+def generate_contact_sheet(
+    project_dir: str | Path,
+    from_final: bool = False,
+) -> dict[str, Any]:
+    """为全片每一幕与关键 B-roll 片段生成审片网格大图 contact_sheet.jpg 与含占比仪表盘的 contact_sheet.html。"""
+    proj = Path(project_dir).resolve()
+    storyboard, subtitles, cut_path = _load_project_inputs(proj)
+    duration = float(probe_video(cut_path)["duration"])
+    meta = storyboard.get("meta") or {}
+    cw = int(meta.get("width", DEFAULT_WIDTH))
+    ch = int(meta.get("height", DEFAULT_HEIGHT))
+    topbar_h = int(meta.get("topbar_height", TOP_BAR_HEIGHT))
+    face = meta.get("face") or {"cx": 0.5, "cy": 0.4, "size": 0.55}
+
+    norm_clips = normalize_media_clips(
+        proj,
+        storyboard,
+        duration=duration,
+        canvas_w=cw,
+        canvas_h=ch,
+        topbar_h=topbar_h,
+        face=face,
+    )
+    visual_mix = compute_visual_mix_metrics(proj, storyboard, duration, norm_clips)
+    scenes = sorted(storyboard.get("scenes") or [], key=lambda s: float(s.get("start", 0.0)))
+
+    slots: list[dict[str, Any]] = []
+    for sc in scenes:
+        st, ed = float(sc["start"]), float(sc["end"])
+        tpl = str(sc.get("template", "scene"))
+        frac = 0.50 if tpl == "chapter_bumper" else 0.72
+        t_rep = round(min(duration - 0.1, max(0.05, st + (ed - st) * frac)), 2)
+        slots.append({
+            "start": st,
+            "end": ed,
+            "t": t_rep,
+            "template": tpl,
+            "theme": str(sc.get("theme", "default")),
+            "person": _person_label_at(storyboard, t_rep),
+            "media_tags": _active_media_tags_at(norm_clips, t_rep),
+            "said": _said_around(subtitles, t_rep),
+        })
+
+    # 补充未落在现有抽帧附近的 media_clips 高光中点，确保每段 B-roll 都被审片覆盖
+    for c in norm_clips:
+        mid_t = round(min(duration - 0.1, max(0.05, (c["start"] + c["end"]) * 0.5)), 2)
+        if not any(abs(s["t"] - mid_t) < 0.8 for s in slots):
+            slots.append({
+                "start": c["start"],
+                "end": c["end"],
+                "t": mid_t,
+                "template": f"broll:{c['layout']}",
+                "theme": c["media_type"],
+                "person": _person_label_at(storyboard, mid_t),
+                "media_tags": _active_media_tags_at(norm_clips, mid_t),
+                "said": _said_around(subtitles, mid_t),
+            })
+
+    if not slots:
+        slots = [{
+            "start": 0.0,
+            "end": duration,
+            "t": round(duration * 0.5, 2),
+            "template": "full",
+            "theme": "default",
+            "person": _person_label_at(storyboard, duration * 0.5),
+            "media_tags": [],
+            "said": "",
+        }]
+
+    slots.sort(key=lambda s: s["t"])
+    for idx, s in enumerate(slots, start=1):
+        s["idx"] = idx
+
+    out_dir = proj / "output"
+    sheet_frames_dir = out_dir / "sheet_frames"
+    sheet_frames_dir.mkdir(parents=True, exist_ok=True)
+    times = [s["t"] for s in slots]
+
+    frame_paths: list[Path] = []
+    final_mp4 = out_dir / "final.mp4"
+    if from_final and final_mp4.is_file():
+        ffmpeg_bin, _ = resolve_ffmpeg_binaries()
+        for i, t in enumerate(times):
+            p = sheet_frames_dir / f"slot_{i:02d}_{t:.2f}s.png"
+            subprocess.run(
+                [ffmpeg_bin, "-y", "-v", "error", "-ss", f"{t:.3f}", "-i", str(final_mp4), "-frames:v", "1", str(p)],
+                check=True,
+            )
+            frame_paths.append(p)
+    else:
+        frame_paths = export_stills(proj, times, use_cache=False)
+
+    tile_w, tile_h = 480, 270
+    cols = 4
+    rows = (len(frame_paths) + cols - 1) // cols
+    pad = 12
+    header_h = 34
+    grid_w = cols * tile_w + (cols + 1) * pad
+    grid_h = rows * (tile_h + header_h) + (rows + 1) * pad
+    sheet_img = np.full((grid_h, grid_w, 3), 22, dtype=np.uint8)
+
+    html_rows: list[str] = []
+    for i, (slot, fp) in enumerate(zip(slots, frame_paths)):
+        img = cv2.imread(str(fp))
+        if img is None:
+            continue
+        thumb = cv2.resize(img, (tile_w, tile_h), interpolation=cv2.INTER_AREA)
+        r = i // cols
+        c = i % cols
+        x0 = pad + c * (tile_w + pad)
+        y0 = pad + r * (tile_h + header_h + pad)
+        m_short = f" | {slot['media_tags'][0].split(':')[0]}" if slot["media_tags"] else ""
+        label = f"#{slot['idx']:02d} {slot['t']:.1f}s | {slot['template']} | {slot['person']}{m_short}"
+        cv2.putText(sheet_img, label[:52], (x0 + 4, y0 + 24), cv2.FONT_HERSHEY_SIMPLEX, 0.50, (240, 240, 240), 1, cv2.LINE_AA)
+        sheet_img[y0 + header_h : y0 + header_h + tile_h, x0 : x0 + tile_w] = thumb
+
+        ok_enc, buf = cv2.imencode(".jpg", thumb, [int(cv2.IMWRITE_JPEG_QUALITY), 86])
+        b64 = base64.b64encode(buf.tobytes()).decode("ascii") if ok_enc else ""
+        m_badges = "".join(f"<span class='tag media'>{html.escape(mt)}</span>" for mt in slot["media_tags"])
+        html_rows.append(
+            f"<li><img src='data:image/jpeg;base64,{b64}' alt=''>"
+            f"<div><div class='meta'><span class='tc'>#{slot['idx']:02d} · {slot['start']:.1f}s–{slot['end']:.1f}s (@{slot['t']:.1f}s)</span>"
+            f"<span class='tag'>{html.escape(slot['template'])}</span>"
+            f"<span class='tag'>{html.escape(slot['theme'])}</span>"
+            f"<span class='tag'>人像:{html.escape(slot['person'])}</span>{m_badges}</div>"
+            f"<p class='said'>「{html.escape(slot['said'] or '（无字幕/过渡）')}」</p></div></li>"
+        )
+
+    sheet_jpg = out_dir / "contact_sheet.jpg"
+    cv2.imwrite(str(sheet_jpg), sheet_img, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+
+    qa_banner = ""
+    for qname in ("qa_report.json", "qa_preflight.json"):
+        qp = out_dir / qname
+        if qp.is_file():
+            qdata = json.loads(qp.read_text(encoding="utf-8"))
+            st_cls = "pass" if qdata.get("status") == "pass" else "fail"
+            qa_banner = f"<span class='badge {st_cls}'>QA {str(qdata.get('status')).upper()} · {qdata.get('score')}/100（阻断 {qdata.get('fail_count')} / 提醒 {qdata.get('warn_count')}）</span>"
+            break
+
+    p_pct = round(visual_mix["person_talking_ratio"] * 100, 1)
+    v_pct = round(visual_mix["real_video_ratio"] * 100, 1)
+    ph_pct = round(visual_mix["photo_or_receipt_ratio"] * 100, 1)
+    c_pct = round(visual_mix["pure_code_ratio"] * 100, 1)
+    mix_bar = (
+        f"<section class='mix-panel'>"
+        f"<div class='mix-legend'>"
+        f"<span><i style='background:#38BDF8'></i>真人出镜 {p_pct}%</span>"
+        f"<span><i style='background:#22C55E'></i>实拍视频 B-roll {v_pct}%</span>"
+        f"<span><i style='background:#F59E0B'></i>摄影/网页证据 {ph_pct}%</span>"
+        f"<span><i style='background:#A855F7'></i>纯代码动效 {c_pct}%</span>"
+        f"</div>"
+        f"<div class='mix-bar'>"
+        f"<div style='width:{p_pct}%;background:#38BDF8'></div>"
+        f"<div style='width:{v_pct}%;background:#22C55E'></div>"
+        f"<div style='width:{ph_pct}%;background:#F59E0B'></div>"
+        f"<div style='width:{c_pct}%;background:#A855F7'></div>"
+        f"</div></section>"
+    )
+
+    sheet_html = out_dir / "contact_sheet.html"
+    page_html = f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<title>审片接触表 · {html.escape(proj.name)}</title>
+<style>
+body{{margin:0;background:#101216;color:#F3F4F6;font:15px/1.55 "Microsoft YaHei",system-ui,sans-serif}}
+header{{padding:22px 32px;border-bottom:1px solid #262A33;display:flex;align-items:center;justify-content:space-between;gap:16px}}
+h1{{margin:0;font-size:20px}} .badge{{padding:6px 14px;border-radius:999px;font-weight:700;font-size:13px}}
+.badge.pass{{background:#14532D;color:#86EFAC}} .badge.fail{{background:#7F1D1D;color:#FCA5A5}}
+.mix-panel{{padding:14px 32px;background:#151821;border-bottom:1px solid #262A33}}
+.mix-legend{{display:flex;flex-wrap:wrap;gap:18px;font-size:13px;color:#CBD5E1;margin-bottom:8px}}
+.mix-legend i{{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:middle}}
+.mix-bar{{height:10px;border-radius:999px;overflow:hidden;display:flex;background:#232836}}
+ol{{list-style:none;margin:0;padding:0}}
+li{{display:grid;grid-template-columns:480px 1fr;gap:24px;padding:18px 32px;border-bottom:1px solid #1E222B;align-items:center}}
+img{{width:480px;border-radius:10px;border:1px solid #2A2F3A;display:block}}
+.meta{{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}}
+.tc{{font:700 14px Consolas,monospace;color:#F5C451;margin-right:6px}}
+.tag{{background:#1E2430;color:#CBD5E1;padding:3px 10px;border-radius:6px;font-size:12px;font-weight:700}}
+.tag.media{{background:#132A23;color:#6EE7B7;border:1px solid #1F4E3E}}
+.said{{font-size:17px;color:#E5E7EB;margin:0}}
+</style></head><body>
+<header><h1>审片接触表 · {html.escape(proj.name)}（共 {len(slots)} 镜 · 时长 {duration:.1f}s）</h1>{qa_banner}</header>
+{mix_bar}
+<ol>{"".join(html_rows)}</ol></body></html>"""
+    sheet_html.write_text(page_html, encoding="utf-8")
+
+    return {
+        "contact_sheet_jpg": str(sheet_jpg),
+        "contact_sheet_html": str(sheet_html),
+        "slots_count": len(slots),
+        "visual_mix": visual_mix,
+    }
