@@ -1,5 +1,19 @@
 [
   {
+    "slot": "bass_drop",
+    "file": "bass_drop.wav",
+    "title": "Sound Design Sub Drop 1",
+    "source_pack": "Freesound (fs:880788)",
+    "author": "CAT-FOX_ALEX",
+    "license": "CC0",
+    "attribution_required": false,
+    "source_url": "https://freesound.org/s/880788/",
+    "duration_sec": 1.01,
+    "rms_db": -16.85,
+    "peak_db": -10.6,
+    "size_bytes": 193964
+  },
+  {
     "slot": "bubble_pop",
     "file": "bubble_pop.wav",
     "title": "pluck_001.ogg",
@@ -10,6 +24,34 @@
     "rms_db": -26.7,
     "peak_db": -6.4,
     "size_bytes": 19156
+  },
+  {
+    "slot": "bumper_hit",
+    "file": "bumper_hit.wav",
+    "title": "Sound Design Elements Impact SFX PS 020",
+    "source_pack": "Freesound (fs:755057)",
+    "author": "AudioPapkin",
+    "license": "CC0",
+    "attribution_required": false,
+    "source_url": "https://freesound.org/s/755057/",
+    "duration_sec": 1.305,
+    "rms_db": -22.49,
+    "peak_db": -8.2,
+    "size_bytes": 250604
+  },
+  {
+    "slot": "camera_shutter",
+    "file": "camera_shutter.wav",
+    "title": "Camera shutter (Pentax K20D)",
+    "source_pack": "Freesound (fs:538142)",
+    "author": "tnk",
+    "license": "CC0",
+    "attribution_required": false,
+    "source_url": "https://freesound.org/s/538142/",
+    "duration_sec": 0.345,
+    "rms_db": -28.42,
+    "peak_db": -8.69,
+    "size_bytes": 66284
   },
   {
     "slot": "cash_chime",
@@ -48,6 +90,20 @@
     "size_bytes": 134232
   },
   {
+    "slot": "digital_telemetry",
+    "file": "digital_telemetry.wav",
+    "title": "Positive interface beep",
+    "source_pack": "Mixkit (mk:221)",
+    "author": "Mixkit",
+    "license": "Mixkit Free",
+    "attribution_required": false,
+    "source_url": "https://mixkit.co/free-sound-effects/discover/positive-interface-beep/",
+    "duration_sec": 0.445,
+    "rms_db": -20.57,
+    "peak_db": -7.15,
+    "size_bytes": 85484
+  },
+  {
     "slot": "error_buzz",
     "file": "error_buzz.wav",
     "title": "error_005.ogg",
@@ -72,6 +128,34 @@
     "size_bytes": 44256
   },
   {
+    "slot": "glitch_spark",
+    "file": "glitch_spark.wav",
+    "title": "Digital Glitch_v1.wav",
+    "source_pack": "Freesound (fs:458065)",
+    "author": "tadaizm",
+    "license": "CC0",
+    "attribution_required": false,
+    "source_url": "https://freesound.org/s/458065/",
+    "duration_sec": 0.48,
+    "rms_db": -28.05,
+    "peak_db": -7.11,
+    "size_bytes": 92204
+  },
+  {
+    "slot": "heartbeat_pulse",
+    "file": "heartbeat_pulse.wav",
+    "title": "Single Heartbeat HQ_BeatSmith.wav",
+    "source_pack": "Freesound (fs:22417)",
+    "author": "Lunardrive",
+    "license": "CC0",
+    "attribution_required": false,
+    "source_url": "https://freesound.org/s/22417/",
+    "duration_sec": 0.805,
+    "rms_db": -19.2,
+    "peak_db": -7.96,
+    "size_bytes": 154604
+  },
+  {
     "slot": "highlight_chime",
     "file": "highlight_chime.wav",
     "title": "confirmation_001.ogg",
@@ -91,6 +175,34 @@
     "license": "CC0",
     "source_url": "https://commons.wikimedia.org/wiki/File:IBM_M2_sound.ogg",
     "size_bytes": 124844
+  },
+  {
+    "slot": "laser_zap",
+    "file": "laser_zap.wav",
+    "title": "Small SciFi Laser",
+    "source_pack": "Freesound (fs:830086)",
+    "author": "droog71",
+    "license": "CC0",
+    "attribution_required": false,
+    "source_url": "https://freesound.org/s/830086/",
+    "duration_sec": 0.224,
+    "rms_db": -19.14,
+    "peak_db": -6.7,
+    "size_bytes": 43100
+  },
+  {
+    "slot": "magic_shimmer",
+    "file": "magic_shimmer.wav",
+    "title": "Fairy magic sparkle",
+    "source_pack": "Mixkit (mk:871)",
+    "author": "Mixkit",
+    "license": "Mixkit Free",
+    "attribution_required": false,
+    "source_url": "https://mixkit.co/free-sound-effects/discover/fairy-magic-sparkle/",
+    "duration_sec": 0.69,
+    "rms_db": -22.72,
+    "peak_db": -8.72,
+    "size_bytes": 132524
   },
   {
     "slot": "marker_swipe",
@@ -163,6 +275,48 @@
     "rms_db": -20.5,
     "peak_db": -7.1,
     "size_bytes": 26240
+  },
+  {
+    "slot": "riser_hit",
+    "file": "riser_hit.wav",
+    "title": "Riser Hit sfx 031.wav",
+    "source_pack": "Freesound (fs:511874)",
+    "author": "AudioPapkin",
+    "license": "CC0",
+    "attribution_required": false,
+    "source_url": "https://freesound.org/s/511874/",
+    "duration_sec": 1.6,
+    "rms_db": -24.69,
+    "peak_db": -7.92,
+    "size_bytes": 307244
+  },
+  {
+    "slot": "scan_ping",
+    "file": "scan_ping.wav",
+    "title": "Sonar sweep beep",
+    "source_pack": "Freesound (fs:371178)",
+    "author": "SamsterBirdies",
+    "license": "CC0",
+    "attribution_required": false,
+    "source_url": "https://freesound.org/s/371178/",
+    "duration_sec": 1.0,
+    "rms_db": -22.33,
+    "peak_db": -9.06,
+    "size_bytes": 192044
+  },
+  {
+    "slot": "shutter_burst",
+    "file": "shutter_burst.wav",
+    "title": "Leica_M11_Shutter_burst_dry_sound_96kHz_32bit-float",
+    "source_pack": "Freesound (fs:720702)",
+    "author": "TSP-Talk",
+    "license": "CC0",
+    "attribution_required": false,
+    "source_url": "https://freesound.org/s/720702/",
+    "duration_sec": 1.296,
+    "rms_db": -33.26,
+    "peak_db": -7.32,
+    "size_bytes": 248924
   },
   {
     "slot": "soft_thud",
@@ -247,6 +401,34 @@
     "rms_db": -27.6,
     "peak_db": -6.4,
     "size_bytes": 13620
+  },
+  {
+    "slot": "warm_swell",
+    "file": "warm_swell.wav",
+    "title": "Choir harp bless",
+    "source_pack": "Mixkit (mk:657)",
+    "author": "Mixkit",
+    "license": "Mixkit Free",
+    "attribution_required": false,
+    "source_url": "https://mixkit.co/free-sound-effects/discover/choir-harp-bless/",
+    "duration_sec": 1.6,
+    "rms_db": -22.41,
+    "peak_db": -6.23,
+    "size_bytes": 307244
+  },
+  {
+    "slot": "whip_pan",
+    "file": "whip_pan.wav",
+    "title": "Swing Woosh",
+    "source_pack": "Freesound (fs:389590)",
+    "author": "Jofae",
+    "license": "CC0",
+    "attribution_required": false,
+    "source_url": "https://freesound.org/s/389590/",
+    "duration_sec": 0.165,
+    "rms_db": -24.38,
+    "peak_db": -8.34,
+    "size_bytes": 31724
   },
   {
     "slot": "whoosh_cut",

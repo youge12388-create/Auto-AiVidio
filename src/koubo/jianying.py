@@ -540,7 +540,7 @@ def export_jianying_draft(
     total_sec = total_us / US_PER_SEC
 
     bgm_plan = resolve_bgm_plan(storyboard, total_sec, audio_dir=ASSETS_AUDIO_V3_DIR)
-    sfx_events = build_sfx_events(storyboard, total_sec, audio_dir=ASSETS_AUDIO_V3_DIR)
+    sfx_events = build_sfx_events(storyboard, total_sec, audio_dir=ASSETS_AUDIO_V3_DIR, project_dir=proj)
 
     folder = DraftFolder(str(local_draft_root))
     script = folder.create_draft(

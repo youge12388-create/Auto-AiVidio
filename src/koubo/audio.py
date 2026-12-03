@@ -1798,13 +1798,48 @@ def _normalize_sfx_master_volume(audio_cfg: dict[str, Any]) -> float:
     return round(min(0.28, 0.22 + (raw_vol - 0.24) * 0.20), 4)
 
 
+def _scan_project_sfx_assets(project_dir: Path | None) -> dict[str, Path]:
+    """扫描项目专属音效目录 projects/<name>/assets/sfx/（允许覆盖内置槽位或按文件名/stem 直接调用）。"""
+    found: dict[str, Path] = {}
+    if project_dir is None:
+        return found
+    sfx_dir = Path(project_dir) / "assets" / "sfx"
+    if not sfx_dir.is_dir():
+        return found
+    for p in sorted(sfx_dir.rglob("*")):
+        if not p.is_file() or p.suffix.lower() not in (".wav", ".mp3", ".ogg", ".flac", ".m4a"):
+            continue
+        found[p.stem] = p
+        rel = p.relative_to(project_dir).as_posix()
+        found[rel] = p
+    return found
+
+
+def _resolve_custom_sfx_file(raw_ref: str, project_dir: Path | None) -> Path | None:
+    if not raw_ref:
+        return None
+    p = Path(raw_ref)
+    if p.is_file():
+        return p
+    if project_dir is not None:
+        cand = (Path(project_dir) / raw_ref).resolve()
+        if cand.is_file():
+            return cand
+        cand2 = (Path(project_dir) / "assets" / "sfx" / raw_ref).resolve()
+        if cand2.is_file():
+            return cand2
+    return None
+
+
 def build_sfx_events(
     storyboard: dict[str, Any],
     duration: float,
     audio_dir: Path = ASSETS_AUDIO_V3_DIR,
+    project_dir: Path | None = None,
 ) -> list[dict[str, Any]]:
-    """根据叙事内容、BGM 情绪氛围与真实素材轨生成克制、多样化、贴合语义的微音效清单。"""
-    assets = ensure_default_audio_assets(audio_dir)
+    """根据叙事内容、BGM 情绪氛围与真实素材轨生成克制、多样化、贴合语义的微音效清单（支持项目专属 assets/sfx/）。"""
+    assets = dict(ensure_default_audio_assets(audio_dir))
+    assets.update(_scan_project_sfx_assets(project_dir))
     audio_cfg = storyboard.get("audio") or {}
     if not bool(audio_cfg.get("sfx_enabled", True)):
         return []
@@ -1835,32 +1870,50 @@ def build_sfx_events(
         explicit: bool = False,
         priority_bonus: int = 0,
         cooldown_sec: float | None = None,
+        explicit_path: Path | None = None,
     ) -> None:
         if t < 0.04 or t > max(0.08, duration - 0.12):
             return
-        if name not in assets:
+        resolved_path = explicit_path or assets.get(name)
+        if resolved_path is None:
             return
-        role_scale = _SFX_ROLE_SCALE.get(name, 0.78)
+        role_scale = _SFX_ROLE_SCALE.get(name, 0.80)
         eff_gain = min(0.32, max(0.03, rel_gain * role_scale * master_sfx))
         candidates.append(
             {
                 "time": round(float(t), 3),
                 "name": name,
-                "path": str(assets[name]),
+                "path": str(resolved_path),
                 "gain": round(eff_gain, 4),
-                "priority": _SFX_PRIORITY.get(name, 2) + (6 if explicit else 0) + priority_bonus,
+                "priority": _SFX_PRIORITY.get(name, 4 if explicit_path else 2) + (6 if explicit else 0) + priority_bonus,
                 "explicit": explicit,
                 "cooldown_sec": cooldown_sec,
                 "reason": reason,
             }
         )
 
-    # 1. 显式内容点睛 SFX（由导演按台词内容精准指定，优先级最高）
+    # 1. 显式内容点睛 SFX（由导演按台词内容精准指定，优先级最高；支持 name/sfx 键、项目 assets/sfx/ stem 或显式 path）
     explicit_times: list[float] = []
     for c_idx, cue in enumerate(audio_cfg.get("sfx_cues") or []):
-        cname = str(cue.get("name", ""))
+        cname = str(cue.get("name") or cue.get("sfx") or "").strip()
+        cpath_raw = str(cue.get("path") or cue.get("file") or "").strip()
         ct = float(cue.get("t", 0.0))
-        if cname in assets:
+        resolved_custom = _resolve_custom_sfx_file(cpath_raw, project_dir) if cpath_raw else None
+        if resolved_custom is None and cname and cname not in assets:
+            resolved_custom = _resolve_custom_sfx_file(cname, project_dir)
+
+        if resolved_custom is not None:
+            label = cname if (cname and "/" not in cname and "\\" not in cname) else resolved_custom.stem
+            explicit_times.append(ct)
+            push(
+                ct,
+                label,
+                min(1.10, float(cue.get("gain", 0.95))),
+                f"cue_{c_idx}_{label}",
+                explicit=True,
+                explicit_path=resolved_custom,
+            )
+        elif cname in assets:
             explicit_times.append(ct)
             # 即使显式指定了 pop_card，也升级为温润 wood_tap 避免廉价电子感
             mapped = "wood_tap" if (policy != "legacy" and cname == "pop_card") else cname
@@ -1981,8 +2034,16 @@ def build_sfx_events(
         custom_sfx = sc.get("sfx")
         if custom_sfx != "none" and not _near_explicit(st, 0.55 if is_rich else 0.7):
             chosen_enter: str | None = None
-            if isinstance(custom_sfx, str) and custom_sfx in assets:
-                if policy == "legacy" or is_rich:
+            chosen_enter_path: Path | None = None
+            if isinstance(custom_sfx, str) and custom_sfx not in assets:
+                resolved_sc_sfx = _resolve_custom_sfx_file(custom_sfx, project_dir)
+                if resolved_sc_sfx is not None:
+                    chosen_enter = resolved_sc_sfx.stem
+                    chosen_enter_path = resolved_sc_sfx
+            if chosen_enter_path is not None:
+                pass
+            elif isinstance(custom_sfx, str) and custom_sfx in assets:
+                if policy == "legacy" or is_rich or custom_sfx not in _SFX_PRIORITY:
                     chosen_enter = _adapt_sfx_to_mood(custom_sfx, mood, tpl)
                 elif custom_sfx in ("scan_ping", "camera_shutter", "paper_rustle", "highlight_chime", "cash_chime", "riser_hit", "strike_slash"):
                     chosen_enter = _adapt_sfx_to_mood(custom_sfx, mood, tpl)
@@ -2001,7 +2062,7 @@ def build_sfx_events(
                 chosen_enter = _adapt_sfx_to_mood(cand, mood, tpl)
 
             if chosen_enter:
-                push(st, chosen_enter, 0.78, f"scene_{idx}_{tpl}_enter")
+                push(st, chosen_enter, 0.78, f"scene_{idx}_{tpl}_enter", explicit_path=chosen_enter_path)
                 last_scene_enter_t = st
 
         # 4b. 场景内部强语义物理动作（真实对应画面内容）
@@ -2311,9 +2372,12 @@ def render_mixed_audio(
     out_wav_path: Path,
     duration: float | None = None,
     voice_out_path: Path | None = None,
+    export_stems: bool = True,
+    project_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """将自适应降噪人声 + 挖槽闪避多情绪 BGM + 人声优先让位拟真微音效混合输出为 48kHz WAV。"""
+    """将自适应降噪人声 + 挖槽闪避多情绪 BGM + 人声优先让位拟真微音效混合输出为 48kHz WAV，并可选同步导出三路独立分轨。"""
     ensure_default_audio_assets()
+    eff_project_dir = Path(project_dir) if project_dir is not None else (cut_video_path.parent if cut_video_path.is_file() else None)
     if voice_out_path is None:
         voice_out_path = out_wav_path.parent / "assets" / "voice_mastered.wav"
 
@@ -2333,6 +2397,7 @@ def render_mixed_audio(
     bgm_plan = resolve_bgm_plan(storyboard, actual_dur)
     bgm_enabled = len(bgm_plan) > 0
     bgm_vol = float(audio_cfg.get("bgm_volume", 0.14))
+    bgm_ducked = np.zeros_like(mix, dtype=np.float32)
 
     if bgm_enabled:
         bgm_bus = np.zeros_like(mix, dtype=np.float32)
@@ -2365,12 +2430,13 @@ def render_mixed_audio(
 
         bgm_bus = _apply_vocal_pocket_eq(bgm_bus, SAMPLE_RATE)
         duck_norm = _compute_ducking_envelope(voice, SAMPLE_RATE, base_vol=1.0, idle_boost=1.32)
-        mix += bgm_bus * duck_norm
+        bgm_ducked = (bgm_bus * duck_norm).astype(np.float32)
+        mix += bgm_ducked
 
     bgm_path = Path(bgm_plan[0]["path"]) if bgm_plan else None
 
     # 2. 独立 SFX 总线：Round-Robin 物理微变体 + 实时人声活跃闪避 + 人声频段让位 EQ + 峰值护栏
-    events = build_sfx_events(storyboard, actual_dur)
+    events = build_sfx_events(storyboard, actual_dur, project_dir=eff_project_dir)
     sfx_bus = np.zeros_like(mix, dtype=np.float32)
     sfx_cache: dict[str, np.ndarray] = {}
     for ev in events:
@@ -2415,9 +2481,27 @@ def render_mixed_audio(
     events_path = out_wav_path.with_name("sfx_events.json")
     events_path.write_text(json.dumps(events, ensure_ascii=False, indent=2), encoding="utf-8")
 
+    stems_paths: dict[str, str] = {}
+    if export_stems:
+        stems_dir = out_wav_path.parent / "stems"
+        stems_dir.mkdir(parents=True, exist_ok=True)
+        voice_stem = stems_dir / "voice.wav"
+        bgm_stem = stems_dir / "bgm.wav"
+        sfx_stem = stems_dir / "sfx.wav"
+        _write_stereo_wav(voice_stem, voice.astype(np.float32), SAMPLE_RATE)
+        _write_stereo_wav(bgm_stem, bgm_ducked.astype(np.float32), SAMPLE_RATE)
+        _write_stereo_wav(sfx_stem, sfx_bus.astype(np.float32), SAMPLE_RATE)
+        stems_paths = {
+            "dir": str(stems_dir),
+            "voice": str(voice_stem),
+            "bgm": str(bgm_stem),
+            "sfx": str(sfx_stem),
+        }
+
     return {
         "mixed_wav_path": str(out_wav_path),
         "voice_mastered_path": str(voice_out_path),
+        "stems": stems_paths,
         "voice_metrics": voice_metrics,
         "bgm_path": str(bgm_path) if bgm_enabled else None,
         "bgm_enabled": bgm_enabled,

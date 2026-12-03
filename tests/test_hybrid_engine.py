@@ -824,6 +824,498 @@ class HybridEngineTest(unittest.TestCase):
         self.assertEqual(jy_data["canvas_config"]["width"], 1080)
         self.assertEqual(jy_data["canvas_config"]["height"], 1920)
 
+    def test_v7_srt_fast_track_and_storyboard_plan(self) -> None:
+        """验证剪映 SRT 零耗时直通导入（免 Whisper 与免静音重剪）以及前置可读分镜确认表生成。"""
+        from koubo import asr, planner
+
+        inp = self.proj / "input.mp4"
+        _make_test_video(inp, dur=8.0, w=640, h=360, with_audio=True)
+
+        ext_srt = Path(self._tmp.name) / "jianying_export.srt"
+        ext_srt.write_text(
+            "\ufeff1\n00:00:00,200 --> 00:00:02,600\n只要3个skill就能自动剪视频！\n\n"
+            "2\n00:00:02.800 --> 00:00:05.400\n<i>先看风格预演图</i>，\n再确认分镜表。\n\n"
+            "3\n00:00:05,600 --> 00:00:07,800\n{\\an8}最后打开工作台微调并一键导出。\n",
+            encoding="utf-8",
+        )
+
+        # 通过 CLI 运行 prep --srt，验证跳过 Whisper 与静音切除
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT_DIR / "make_video.py"),
+                "prep",
+                str(self.proj),
+                "--srt",
+                str(ext_srt),
+                "--no-face-detect",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=True,
+        )
+        self.assertIn("SRT 导入完成", proc.stdout)
+        self.assertTrue((self.proj / "input.srt").is_file())
+        self.assertTrue((self.proj / "cut.mp4").is_file())
+        subs = json.loads((self.proj / "subtitles.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(subs), 3)
+        self.assertEqual(subs[0]["text"], "只要3个skill就能自动剪视频")
+        self.assertEqual(subs[1]["text"], "先看风格预演图， 再确认分镜表")
+        self.assertEqual(subs[2]["text"], "最后打开工作台微调并一键导出")
+
+        # 测试长句自动拆分选项
+        split_items = asr.parse_srt_text(
+            "1\n00:00:00,000 --> 00:00:04,000\n这是一段非常长的剪映合并字幕，我们需要验证超长时可以按标点自动拆分。\n",
+            max_chars=12,
+        )
+        self.assertGreaterEqual(len(split_items), 2)
+
+        # 未写 storyboard.json 时生成初版分镜表
+        draft_plan = planner.build_storyboard_plan(self.proj, pacing="curated", aesthetic="saas_violet", write=True)
+        self.assertEqual(draft_plan["source_mode"], "draft_from_transcript")
+        self.assertGreaterEqual(draft_plan["shots_count"], 1)
+        md_text = Path(draft_plan["plan_md_path"]).read_text(encoding="utf-8")
+        self.assertIn("只要3个skill就能自动剪视频", md_text)
+
+        # 写完 storyboard.json 后刷新锁定分镜表
+        sb = {
+            "meta": {"aspect": "16:9", "aesthetic": "saas_violet", "brand": "KOUBO AI"},
+            "person": [{"t": 0.0, "mode": "full", "layout": "card"}, {"t": 4.0, "mode": "panel"}],
+            "audio": {"sfx_cues": [{"t": 4.0, "sfx": "whoosh_cut"}]},
+            "scenes": [
+                {"start": 0.0, "end": 4.0, "template": "person_callout", "theme": "light", "data": {"title": "开场痛点"}},
+                {"start": 4.0, "end": 8.0, "template": "saas_hero_metric", "theme": "dark", "data": {"metric": "3×", "title": "效率飙升"}},
+            ],
+            "media_clips": [],
+        }
+        (self.proj / "storyboard.json").write_text(json.dumps(sb, ensure_ascii=False), encoding="utf-8")
+        final_plan = planner.build_storyboard_plan(self.proj, write=True)
+        self.assertEqual(final_plan["source_mode"], "storyboard")
+        self.assertEqual(final_plan["shots_count"], 2)
+        final_md = Path(final_plan["plan_md_path"]).read_text(encoding="utf-8")
+        self.assertIn("saas_hero_metric", final_md)
+        self.assertIn("whoosh_cut", final_md)
+
+    def test_v7_lookdev_previews_reference_palette_and_subtitle_controls(self) -> None:
+        """验证前置风格定调预演图（含对标参考色板反推）、元素缩放与字幕位置字号控制。"""
+        from koubo import graphics, lookdev
+
+        cut = self.proj / "cut.mp4"
+        _make_test_video(cut, dur=6.0, w=640, h=360, with_audio=False)
+        (self.proj / "subtitles.json").write_text(
+            json.dumps(
+                [
+                    {"start": 0.2, "end": 2.4, "text": "只要3个步骤就能完成口播精剪"},
+                    {"start": 2.6, "end": 5.5, "text": "先看风格预演图再确定分镜不返工"},
+                ],
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+        # 构造一张暗底 + 鲜明珊瑚橙主强调色的对标参考图
+        ref_img = self.proj / "ref_style.png"
+        arr = np.full((720, 1280, 3), (18, 20, 28), dtype=np.uint8)  # RGB 深炭底
+        arr[180:540, 320:960] = (242, 92, 46)  # RGB 鲜明珊瑚橙强调区
+        Image.fromarray(arr).save(ref_img)
+
+        res = lookdev.generate_style_previews(
+            self.proj,
+            styles=["saas_violet", "wallstreet_gold"],
+            aspect="16:9",
+            ref_path=ref_img,
+            brand="TEST LAB",
+        )
+        self.assertEqual(len(res["options"]), 3)  # 2 预设 + 1 对标复刻
+        self.assertEqual(res["options"][-1]["key"], "ref_matched")
+        self.assertTrue(Path(res["style_preview_jpg"]).is_file())
+        self.assertTrue(Path(res["style_preview_html"]).is_file())
+        self.assertTrue(Path(res["manifest_path"]).is_file())
+        self.assertEqual(res["ref_analysis"]["dominant_theme"], "dark")
+        self.assertTrue(res["ref_analysis"]["extracted_accent_hex"].startswith("#"))
+
+        # 验证 meta.palette 与 scene.scale 在 stage.html 中真实生效
+        pal = res["ref_analysis"]["palette"]
+        sb_normal = {
+            "meta": {"width": 1920, "height": 1080, "aesthetic": "saas_violet", "palette": pal},
+            "scenes": [{"start": 0.0, "end": 4.0, "template": "saas_hero_metric", "theme": "light", "scale": 1.0, "data": {"metric": "3×", "title": "正常缩放"}}],
+        }
+        sb_scaled = {
+            "meta": {"width": 1920, "height": 1080, "aesthetic": "saas_violet", "palette": pal},
+            "scenes": [{"start": 0.0, "end": 4.0, "template": "saas_hero_metric", "theme": "light", "scale": 0.72, "offset_y": -60, "data": {"metric": "3×", "title": "正常缩放"}}],
+        }
+        f_norm = list(graphics.render_graphics_frames(sb_normal, [1.5], use_cache=False, base_dir=self.proj))[0]
+        f_scl = list(graphics.render_graphics_frames(sb_scaled, [1.5], use_cache=False, base_dir=self.proj))[0]
+        self.assertGreater(float(np.mean(np.abs(f_norm.astype(np.float32) - f_scl.astype(np.float32)))), 2.0)
+
+        # 验证 meta.subtitle 的 font_size / bottom_margin / y_offset 真实移动字幕像素位置
+        c_low = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        c_high = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        compose._build_subtitle_renderer(1920, 1080, {"subtitle": {"style": "pill", "font_size": 42, "bottom_margin": 42, "y_offset": 0}}, "saas_violet").render_overlay(c_low, "字幕位置测试")
+        compose._build_subtitle_renderer(1920, 1080, {"subtitle": {"style": "pill", "font_size": 52, "bottom_margin": 42, "y_offset": -220}}, "saas_violet").render_overlay(c_high, "字幕位置测试")
+        ys_low = np.where(c_low.max(axis=2) > 120)[0]
+        ys_high = np.where(c_high.max(axis=2) > 120)[0]
+        self.assertLess(float(np.mean(ys_high)), float(np.mean(ys_low)) - 180.0)
+
+    def test_v7_studio_workbench_api_and_audio_stems(self) -> None:
+        """验证本地可视化微调工作台 HTTP API（含 Range 视频流、路径穿越防护、保存回写）以及三路独立音轨导出。"""
+        import threading
+        import urllib.error
+        import urllib.request
+        from koubo import studio
+
+        cut = self.proj / "cut.mp4"
+        _make_test_video(cut, dur=4.0, w=640, h=360, with_audio=True)
+        sb = {
+            "meta": {"aspect": "16:9", "aesthetic": "saas_violet", "brand": "STUDIO TEST"},
+            "audio": {"bgm_style": "clean_minimal", "bgm_volume": 0.14, "sfx_cues": [{"t": 1.0, "sfx": "wood_tap"}]},
+            "person": [{"t": 0.0, "mode": "full", "layout": "card"}],
+            "scenes": [{"start": 0.0, "end": 4.0, "template": "saas_hero_metric", "theme": "light", "data": {"metric": "10×"}}],
+            "media_clips": [],
+        }
+        (self.proj / "storyboard.json").write_text(json.dumps(sb, ensure_ascii=False), encoding="utf-8")
+        (self.proj / "subtitles.json").write_text(
+            json.dumps([{"start": 0.2, "end": 3.5, "text": "工作台保存与三路音轨测试"}], ensure_ascii=False),
+            encoding="utf-8",
+        )
+        (self.proj / "custom_stage.css").write_text("/* studio-plugin-sentinel */", encoding="utf-8")
+
+        # 1. 验证三路独立分轨导出 (voice / bgm / sfx)
+        mixed_wav = self.proj / "output" / "mixed_audio.wav"
+        mixed_wav.parent.mkdir(parents=True, exist_ok=True)
+        aud_res = audio.render_mixed_audio(cut, sb, mixed_wav, duration=4.0, export_stems=True)
+        stems = aud_res.get("stems") or {}
+        for k in ("voice", "bgm", "sfx"):
+            self.assertTrue(Path(stems[k]).is_file(), f"缺少独立分轨: {k}")
+            self.assertGreater(Path(stems[k]).stat().st_size, 1024)
+
+        # 2. 启动本机工作台 HTTP 服务（port=0 随机空闲端口）并测试全套端点
+        server, url = studio.create_studio_server(self.proj, port=0)
+        th = threading.Thread(target=server.serve_forever, daemon=True)
+        th.start()
+        try:
+            # 首页 HTML
+            with urllib.request.urlopen(url) as resp:
+                body = resp.read().decode("utf-8")
+                self.assertEqual(resp.status, 200)
+                self.assertIn("KOUBO STUDIO", body)
+
+            # /stage 自动注入项目 custom_stage.css
+            with urllib.request.urlopen(url + "stage") as resp:
+                stage_html = resp.read().decode("utf-8")
+                self.assertIn("studio-plugin-sentinel", stage_html)
+
+            # /api/state 返回完整项目状态与目录
+            with urllib.request.urlopen(url + "api/state") as resp:
+                st = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(st["project"], self.proj.name)
+                self.assertEqual(st["canvas"]["width"], 1920)
+                self.assertGreaterEqual(len(st["catalog"]["effects"]), 50)
+
+            # /media/cut.mp4 支持 HTTP Range 分片拖动
+            req_range = urllib.request.Request(url + "media/cut.mp4", headers={"Range": "bytes=0-1023"})
+            with urllib.request.urlopen(req_range) as resp:
+                self.assertEqual(resp.status, 206)
+                self.assertEqual(len(resp.read()), 1024)
+
+            # 路径穿越防护应返回 404
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(url + "media/../../make_video.py")
+            self.assertEqual(ctx.exception.code, 404)
+
+            # POST /api/save 回写 storyboard.json、留备份并刷新 storyboard_plan.md
+            sb["meta"]["subtitle"] = {"style": "cinema", "font_size": 48, "bottom_margin": 60, "y_offset": -40}
+            sb["meta"]["base_uri"] = "/media/"
+            sb["scenes"][0]["scale"] = 0.88
+            save_req = urllib.request.Request(
+                url + "api/save",
+                data=json.dumps({"storyboard": sb}, ensure_ascii=False).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(save_req) as resp:
+                sv = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(sv["ok"])
+
+            saved_sb = json.loads((self.proj / "storyboard.json").read_text(encoding="utf-8"))
+            self.assertNotIn("base_uri", saved_sb["meta"])
+            self.assertEqual(saved_sb["meta"]["subtitle"]["font_size"], 48)
+            self.assertAlmostEqual(saved_sb["scenes"][0]["scale"], 0.88)
+            self.assertTrue((self.proj / "storyboard.orig.bak.json").is_file())
+            self.assertTrue((self.proj / "storyboard_plan.md").is_file())
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_v8_sound_skill_fusion_priority_heuristics_inspect_and_project_sfx(self) -> None:
+        """验证融合 vibe-motion/sound 后的多源检索优先级、口碑与描述启发式、声学包络质检、去静音标准化、槽位升级与项目专属 assets/sfx/ 混音。"""
+        from koubo import sfx
+
+        # 1. 验证 sfx_sources.json 搜索优先级配置与状态统计
+        st = sfx.get_sfx_sources_status()
+        self.assertEqual(st["search_priority"], ["kenney", "freesound", "mixkit", "pixabay"])
+        self.assertEqual(st["external_search_priority"], ["freesound", "mixkit", "pixabay"])
+        self.assertGreaterEqual(st["real_foley_slots_count"], 20)
+        self.assertEqual(sfx.resolve_source_priority("mixkit,freesound"), ["mixkit", "freesound"])
+
+        # 2. 验证本地 Kenney 实录毫秒检索 + 中文动效语义路由
+        kn_hits = sfx.search_kenney_local("click button", limit=4)
+        self.assertGreaterEqual(len(kn_hits), 1)
+        self.assertEqual(kn_hits[0]["provider"], "kenney")
+        self.assertEqual(kn_hits[0]["license"], "CC0")
+        routed = sfx.resolve_motion_cue_query("卡片飞入 0.3秒")
+        self.assertIn("whoosh", routed["query"].lower())
+        self.assertLessEqual(routed["max_dur"], 0.8)
+
+        # 3. 验证 Freesound HTML 解析与 vibe-motion/sound 选材启发式（低保真口技降权、非商用标记、下载数/评分人数评分）
+        sample_fs_html = """
+        <div class="bw-search__result" data-sound-id="101" data-title="Crisp Whoosh Pro" data-duration="0.42"
+             data-username="foley_master" data-num-downloads="8420" data-mp3="https://cdn.freesound.org/previews/0/101-lq.mp3">
+          <a title="License: Creative Commons 0">CC0</a>
+          <span aria-label="Average rating of 4.6"></span><span class="bw-rating__count">(210)</span>
+          <div class="max-h-60px">Recorded with Zoom H6 studio foley swish</div>
+        </div>
+        <div class="bw-search__result" data-sound-id="102" data-title="Mouth Whoosh" data-duration="0.50"
+             data-username="amateur" data-num-downloads="9999" data-mp3="https://cdn.freesound.org/previews/0/102-lq.mp3">
+          <a title="License: Attribution NonCommercial">BY-NC</a>
+          <span aria-label="Average rating of 4.9"></span><span class="bw-rating__count">(4)</span>
+          <div class="max-h-60px">Made with my mouth on built-in mic</div>
+        </div>
+        """
+        cfg = sfx.load_sfx_source_config()
+        fs_rows = sfx._parse_freesound_search_html(sample_fs_html)
+        self.assertEqual(len(fs_rows), 2)
+        self.assertTrue(fs_rows[0]["preview"].endswith("-hq.mp3"))
+        for r in fs_rows:
+            sfx._score_and_annotate_candidate(r, config=cfg, target_max_dur=1.0)
+        self.assertGreater(fs_rows[0]["quality_score"], fs_rows[1]["quality_score"])
+        self.assertTrue(fs_rows[0]["commercial_safe"])
+        self.assertFalse(fs_rows[1]["commercial_safe"])
+        self.assertTrue(any(w.startswith("lofi_desc:") for w in fs_rows[1]["warnings"]))
+        self.assertTrue(any(w.startswith("non_commercial:") for w in fs_rows[1]["warnings"]))
+
+        # 4. 验证 Mixkit HTML 解析
+        sample_mk_html = """
+        <div class="item-grid__item">
+          <h2 class="item-grid-card__title">Fast Air Whoosh</h2>
+          <span class="duration">0:01</span>
+          <div data-url="https://assets.mixkit.co/active_storage/sfx/1492/1492-preview.mp3"></div>
+        </div>
+        """
+        mk_rows = sfx._parse_mixkit_search_html(sample_mk_html)
+        self.assertEqual(len(mk_rows), 1)
+        self.assertEqual(mk_rows[0]["key"], "mk:1492")
+        self.assertEqual(mk_rows[0]["license"], "Mixkit Free")
+        self.assertAlmostEqual(mk_rows[0]["duration_sec"], 1.0, delta=0.05)
+
+        # 5. 验证声学包络质检（前导静音识别）+ 去静音标准化 + 版权清单登记 + 槽位升级
+        sr = sfx.SAMPLE_RATE
+        # 构造带 0.25s 前导死静音 + 0.18s 短脉冲 + 0.25s 尾端死静音的测试 WAV
+        raw_sig = np.zeros((int(0.68 * sr), 2), dtype=np.float32)
+        t_pulse = np.arange(int(0.18 * sr), dtype=np.float64) / sr
+        pulse = (0.35 * np.exp(-16.0 * t_pulse) * np.sin(2.0 * np.pi * 620.0 * t_pulse)).astype(np.float32)
+        i_start = int(0.25 * sr)
+        raw_sig[i_start : i_start + len(pulse), 0] = pulse
+        raw_sig[i_start : i_start + len(pulse), 1] = pulse
+        raw_wav = Path(self._tmp.name) / "leading_silence_raw.wav"
+        sfx._write_pcm16_wav(raw_wav, raw_sig, sr)
+
+        raw_ins = sfx.inspect_sfx_audio(raw_wav)
+        self.assertGreaterEqual(raw_ins["leading_silence_sec"], 0.20)
+        self.assertEqual(len(raw_ins["energy_sparkline"]), 12)
+
+        idx_file = Path(self._tmp.name) / "test_sfx_index.json"
+        sfx.save_sfx_index(
+            [
+                {
+                    "key": "fs:999001",
+                    "provider": "freesound",
+                    "title": "Test Studio Whoosh",
+                    "author": "sound_designer",
+                    "license": "BY",
+                    "attribution_required": True,
+                    "url": str(raw_wav),
+                    "source_url": "https://freesound.org/s/999001/",
+                }
+            ],
+            index_path=idx_file,
+        )
+        proj_sfx_dir = self.proj / "assets" / "sfx"
+        mock_custom_dir = Path(self._tmp.name) / "mock_custom_audio"
+        dl = sfx.fetch_sfx_keys(
+            ["fs:999001"],
+            proj_sfx_dir,
+            normalize=True,
+            trim_silence=True,
+            promote_slot="custom_test_slot",
+            index_path=idx_file,
+            custom_dir=mock_custom_dir,
+        )
+        self.assertEqual(dl["succeeded"], 1)
+        norm_file = Path(dl["items"][0]["file"])
+        self.assertTrue(norm_file.is_file())
+        # 去静音后前导静音应缩至 <= 0.03s，时长显著变短
+        self.assertLessEqual(dl["items"][0]["inspect"]["leading_silence_sec"], 0.03)
+        self.assertLess(dl["items"][0]["inspect"]["duration_sec"], 0.35)
+        self.assertTrue(Path(dl["credits_path"]).is_file())
+        self.assertTrue((mock_custom_dir / "custom_test_slot.wav").is_file())
+        self.assertTrue((mock_custom_dir / "sfx_manifest.json").is_file())
+
+        # 6. 验证项目专属 assets/sfx/ 音效在 build_sfx_events / render_mixed_audio / jianying / qa 全链路生效
+        cut = self.proj / "cut.mp4"
+        _make_test_video(cut, dur=6.0, w=640, h=360, with_audio=True)
+        rel_sfx = norm_file.relative_to(self.proj).as_posix()
+        sb = {
+            "meta": {"aspect": "16:9", "aesthetic": "saas_violet", "brand": "SOUND FUSION"},
+            "audio": {
+                "bgm_enabled": True,
+                "bgm_volume": 0.14,
+                "sfx_volume": 0.22,
+                "sfx_cues": [
+                    {"t": 1.2, "name": "card_whoosh", "path": rel_sfx, "gain": 0.95},
+                    {"t": 3.5, "sfx": norm_file.stem, "gain": 0.85},
+                ],
+            },
+            "person": [{"t": 0.0, "mode": "full", "layout": "card"}],
+            "scenes": [
+                {"start": 0.0, "end": 3.0, "template": "saas_hero_metric", "theme": "light", "data": {}},
+                {"start": 3.0, "end": 6.0, "template": "saas_compare_flow", "theme": "dark", "sfx": rel_sfx, "data": {}},
+            ],
+            "media_clips": [],
+        }
+        (self.proj / "storyboard.json").write_text(json.dumps(sb, ensure_ascii=False), encoding="utf-8")
+        (self.proj / "subtitles.json").write_text("[]", encoding="utf-8")
+
+        evs = audio.build_sfx_events(sb, 6.0, project_dir=self.proj)
+        self.assertTrue(any(e["name"] == "card_whoosh" and Path(e["path"]).resolve() == norm_file.resolve() for e in evs))
+        self.assertTrue(any(e["name"] == norm_file.stem and Path(e["path"]).resolve() == norm_file.resolve() for e in evs))
+
+        mixed_wav = self.proj / "output" / "mixed_audio.wav"
+        mixed_wav.parent.mkdir(parents=True, exist_ok=True)
+        aud_rep = audio.render_mixed_audio(cut, sb, mixed_wav, duration=6.0, project_dir=self.proj)
+        self.assertGreaterEqual(aud_rep["sfx_count"], 2)
+
+        qa_rep = qa.run_qa_audit(self.proj, mode="plan", strict=False)
+        by_id = {c["id"]: c for c in qa_rep["checks"]}
+        self.assertIn("sfx_license", by_id)
+        self.assertEqual(by_id["sfx_license"]["severity"], "pass")
+
+        # 7. 验证 stock.available_providers(kind="sfx") 免 Key 即就绪且全局 36/36 全实录覆盖
+        sfx_provs = stock.available_providers(kind="sfx")
+        self.assertIn("kenney", sfx_provs)
+        self.assertIn("freesound", sfx_provs)
+        self.assertIn("mixkit", sfx_provs)
+        self.assertEqual(st["real_foley_slots_count"], 36)
+        self.assertEqual(st["synth_fallback_slots_count"], 0)
+        loaded_assets = audio.ensure_default_audio_assets()
+        for slot_key in (sfx.load_sfx_source_config().get("slot_queries") or {}).keys():
+            self.assertEqual(loaded_assets[slot_key].parent.name, "custom", f"槽位 {slot_key} 未命中 custom 实录")
+
+    def test_v8_sfx_autofill_resolves_queries_bespoke_and_binds_storyboard(self) -> None:
+        """验证 sfx autofill 自动解析 storyboard 中的 sfx_query/search:、拉取质检并回写绑定，随后混音可调用。"""
+        from koubo import sfx
+
+        cut = self.proj / "cut.mp4"
+        _make_test_video(cut, dur=6.0, w=640, h=360, with_audio=True)
+        # 构造两份本地模拟外部实录 WAV 作为 mocked search_sfx 返回目标
+        sr = sfx.SAMPLE_RATE
+        t = np.arange(int(0.24 * sr), dtype=np.float64) / sr
+        wav_a = Path(self._tmp.name) / "mock_fs_whoosh.wav"
+        wav_b = Path(self._tmp.name) / "mock_mk_shutter.wav"
+        sig_a = (0.4 * np.exp(-12.0 * t) * np.sin(2.0 * np.pi * 420.0 * t)).astype(np.float32)
+        sig_b = (0.45 * np.exp(-20.0 * t) * np.sin(2.0 * np.pi * 960.0 * t)).astype(np.float32)
+        sfx._write_pcm16_wav(wav_a, np.column_stack([sig_a, sig_a]), sr)
+        sfx._write_pcm16_wav(wav_b, np.column_stack([sig_b, sig_b]), sr)
+
+        sb = {
+            "meta": {"aspect": "16:9", "aesthetic": "saas_violet", "brand": "AUTOFILL"},
+            "audio": {
+                "bgm_enabled": False,
+                "sfx_volume": 0.22,
+                "sfx_cues": [
+                    {"t": 1.2, "sfx_query": "卡片飞入 0.3秒", "gain": 0.9},
+                ],
+            },
+            "person": [{"t": 0.0, "mode": "full", "layout": "card"}],
+            "scenes": [
+                {"start": 0.0, "end": 3.0, "template": "saas_hero_metric", "theme": "light", "data": {}},
+                {"start": 3.0, "end": 6.0, "template": "saas_compare_flow", "theme": "dark", "sfx": "search:camera shutter", "data": {}},
+            ],
+            "media_clips": [],
+        }
+        sb_file = self.proj / "storyboard.json"
+        sb_file.write_text(json.dumps(sb, ensure_ascii=False), encoding="utf-8")
+        (self.proj / "subtitles.json").write_text("[]", encoding="utf-8")
+
+        def _fake_search(query: str, **kwargs):
+            if "shutter" in query.lower() or "camera" in query.lower():
+                cands = [
+                    {
+                        "key": "mk:7002",
+                        "provider": "mixkit",
+                        "title": "Mock DSLR Shutter",
+                        "duration_sec": 0.24,
+                        "author": "Mixkit",
+                        "license": "Mixkit Free",
+                        "attribution_required": False,
+                        "commercial_safe": True,
+                        "warnings": [],
+                        "url": str(wav_b),
+                        "source_url": "https://mixkit.co/mock/7002",
+                        "stats": "Mixkit Free",
+                    }
+                ]
+            else:
+                cands = [
+                    {
+                        "key": "fs:7001",
+                        "provider": "freesound",
+                        "title": "Mock Soft Whoosh",
+                        "duration_sec": 0.24,
+                        "author": "foley_pro",
+                        "license": "CC0",
+                        "attribution_required": False,
+                        "commercial_safe": True,
+                        "warnings": [],
+                        "url": str(wav_a),
+                        "source_url": "https://freesound.org/s/7001/",
+                        "stats": "↓980 ★4.7(42)",
+                    }
+                ]
+            return {"query": query, "priority": ["freesound", "mixkit"], "candidates": cands, "errors": []}
+
+        idx_file = Path(self._tmp.name) / "autofill_idx.json"
+        with mock.patch.object(sfx, "search_sfx", side_effect=_fake_search):
+            rep = sfx.autofill_project_sfx(
+                self.proj,
+                license_filter="cc0",
+                bespoke=False,
+                bind=True,
+                index_path=idx_file,
+            )
+
+        self.assertEqual(rep["tasks_planned"], 2)
+        self.assertEqual(rep["resolved_count"], 2)
+        self.assertTrue(rep["storyboard_updated"])
+        self.assertTrue(Path(rep["storyboard_backup"]).is_file())
+        self.assertTrue(Path(rep["report_path"]).is_file())
+
+        updated_sb = json.loads(sb_file.read_text(encoding="utf-8"))
+        cue_path = updated_sb["audio"]["sfx_cues"][0]["path"]
+        scene_sfx_path = updated_sb["scenes"][1]["sfx"]
+        self.assertTrue(cue_path.startswith("assets/sfx/"))
+        self.assertTrue(scene_sfx_path.startswith("assets/sfx/"))
+        self.assertTrue((self.proj / cue_path).is_file())
+        self.assertTrue((self.proj / scene_sfx_path).is_file())
+
+        # 验证回写后的 storyboard 可直接被 audio 混音引擎消费并触发对应文件
+        evs = audio.build_sfx_events(updated_sb, 6.0, project_dir=self.proj)
+        resolved_paths = {Path(e["path"]).resolve() for e in evs}
+        self.assertIn((self.proj / cue_path).resolve(), resolved_paths)
+        self.assertIn((self.proj / scene_sfx_path).resolve(), resolved_paths)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

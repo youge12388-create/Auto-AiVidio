@@ -1,0 +1,1577 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Auto-AiVidio · 可视化微调工作台 (Studio)</title>
+<style>
+  :root {
+    --bg: #0A0C12;
+    --panel: #11141E;
+    --panel-2: #171B28;
+    --border: rgba(255, 255, 255, 0.09);
+    --text: #F1F5F9;
+    --muted: #94A3B8;
+    --accent: #7C4DFF;
+    --accent-hi: #A78BFA;
+    --ok: #22C55E;
+    --warn: #F59E0B;
+    --err: #EF4444;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 13px/1.5 "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  header {
+    height: 54px;
+    padding: 0 18px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-shrink: 0;
+  }
+  .h-left { display: flex; align-items: center; gap: 10px; }
+  .brand-pill {
+    padding: 4px 10px;
+    border-radius: 7px;
+    background: linear-gradient(135deg, #7C4DFF, #5B21B6);
+    color: #FFF;
+    font-weight: 800;
+    font-size: 11px;
+    letter-spacing: 0.8px;
+  }
+  .proj-name { font-size: 15px; font-weight: 700; }
+  .meta-chip {
+    font-size: 11px;
+    color: var(--muted);
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    padding: 2px 8px;
+    border-radius: 999px;
+  }
+  .dirty-dot {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: var(--warn); display: none;
+  }
+  .dirty-dot.show { display: inline-block; }
+  .h-actions { display: flex; align-items: center; gap: 8px; }
+  button {
+    font-family: inherit;
+    cursor: pointer;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--panel-2);
+    color: var(--text);
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    transition: all 0.14s ease;
+  }
+  button:hover { border-color: rgba(167, 139, 250, 0.55); background: #1E2436; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #FFF; }
+  button.primary:hover { background: #6D28D9; }
+  button.success { background: #16A34A; border-color: #16A34A; color: #FFF; }
+  button.success:hover { background: #15803D; }
+  button.danger { background: rgba(239, 68, 68, 0.14); border-color: rgba(239, 68, 68, 0.4); color: #FCA5A5; }
+  button.sm { padding: 4px 8px; font-size: 11px; }
+
+  .main {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 1fr 390px;
+    min-height: 0;
+  }
+  .stage-col {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    min-width: 0;
+    background: radial-gradient(circle at 50% 30%, #141825 0%, #090B10 80%);
+  }
+  .preview-wrap {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px 20px 10px 20px;
+    position: relative;
+    overflow: hidden;
+  }
+  .stage-box {
+    position: relative;
+    overflow: hidden;
+    border-radius: 12px;
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
+    background: #111218;
+  }
+  #canvas-root {
+    position: absolute;
+    left: 0;
+    top: 0;
+    transform-origin: top left;
+    overflow: hidden;
+  }
+  #stage-frame {
+    position: absolute;
+    left: 0;
+    top: 0;
+    border: 0;
+    pointer-events: none;
+    z-index: 10;
+  }
+  #media-layer {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 20;
+  }
+  .media-preview-item {
+    position: absolute;
+    overflow: hidden;
+    border: 1.5px solid rgba(167, 139, 250, 0.55);
+    background: rgba(15, 23, 42, 0.6);
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.35);
+  }
+  .media-preview-item img, .media-preview-item video {
+    width: 100%; height: 100%; object-fit: cover; display: block;
+  }
+  .media-preview-badge {
+    position: absolute; top: 8px; left: 8px;
+    background: rgba(10, 12, 18, 0.78); color: #E2E8F0;
+    padding: 3px 8px; border-radius: 6px; font-size: 14px; font-weight: 700;
+  }
+  #person-box {
+    position: absolute;
+    overflow: hidden;
+    z-index: 30;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.36);
+    border: 1.5px solid rgba(255, 255, 255, 0.28);
+    pointer-events: none;
+    display: none;
+  }
+  #person-video {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    transform-origin: center center;
+  }
+  #subtitle-overlay {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 60;
+    max-width: 88%;
+    text-align: center;
+    cursor: ns-resize;
+    user-select: none;
+    transition: box-shadow 0.12s ease;
+  }
+  #subtitle-overlay:hover {
+    outline: 2px dashed rgba(167, 139, 250, 0.85);
+    outline-offset: 6px;
+  }
+  #subtitle-overlay.style-pill {
+    background: rgba(10, 11, 14, 0.94);
+    color: #FAFAFC;
+    padding: 15px 30px;
+    border-radius: 18px;
+    font-weight: 700;
+    line-height: 1.28;
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.42);
+    white-space: pre-wrap;
+  }
+  #subtitle-overlay.style-cinema {
+    background: radial-gradient(ellipse at center, rgba(6, 7, 10, 0.56) 0%, rgba(6, 7, 10, 0) 74%);
+    color: #FAFAFA;
+    padding: 20px 44px;
+    font-weight: 700;
+    line-height: 1.3;
+    text-shadow: 0 2px 10px rgba(0, 0, 0, 0.92), 0 0 3px rgba(0, 0, 0, 0.95);
+    white-space: pre-wrap;
+  }
+
+  /* Transport + Timeline */
+  .timeline-dock {
+    background: var(--panel);
+    border-top: 1px solid var(--border);
+    padding: 10px 18px 12px 18px;
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .transport {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .tc-display {
+    font: 700 13px Consolas, monospace;
+    color: #E2E8F0;
+    min-width: 118px;
+  }
+  #scrub {
+    flex: 1;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+  .tracks {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .track-row {
+    display: grid;
+    grid-template-columns: 74px 1fr;
+    align-items: center;
+    gap: 8px;
+  }
+  .track-lbl {
+    font-size: 11px;
+    color: var(--muted);
+    font-weight: 600;
+    text-align: right;
+  }
+  .track-lane {
+    position: relative;
+    height: 24px;
+    background: #0D1018;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  .track-block {
+    position: absolute;
+    top: 2px;
+    bottom: 2px;
+    border-radius: 4px;
+    padding: 0 6px;
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 18px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: pointer;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+  }
+  .track-block.scene { background: rgba(124, 77, 255, 0.34); color: #EDE9FE; }
+  .track-block.scene.active { background: #7C4DFF; border-color: #FFF; color: #FFF; }
+  .track-block.media { background: rgba(34, 197, 94, 0.28); color: #DCFCE7; }
+  .track-block.person { background: rgba(56, 189, 248, 0.26); color: #E0F2FE; }
+  .track-block.person.active { background: #0284C7; border-color: #FFF; color: #FFF; }
+  .playhead-line {
+    position: absolute;
+    top: 0; bottom: 0;
+    width: 2px;
+    background: #F59E0B;
+    pointer-events: none;
+    z-index: 5;
+  }
+
+  /* Right Inspector */
+  .inspector {
+    border-left: 1px solid var(--border);
+    background: var(--panel);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .tabs {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    border-bottom: 1px solid var(--border);
+    background: #0E111A;
+    flex-shrink: 0;
+  }
+  .tab-btn {
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--muted);
+    padding: 11px 6px;
+    font-size: 12px;
+    font-weight: 700;
+    border-bottom: 2px solid transparent;
+  }
+  .tab-btn.active {
+    color: #FFF;
+    border-bottom-color: var(--accent);
+    background: rgba(124, 77, 255, 0.10);
+  }
+  .tab-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 14px 16px;
+    display: none;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .tab-body.active { display: flex; }
+
+  .group {
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+  .group-title {
+    font-size: 12px;
+    font-weight: 700;
+    color: #E2E8F0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .field { display: flex; flex-direction: column; gap: 4px; }
+  .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .field-row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+  label { font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; }
+  label b { color: #E2E8F0; font-family: Consolas, monospace; }
+  input[type="text"], input[type="number"], select, textarea {
+    width: 100%;
+    background: #0C0F17;
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 6px 8px;
+    font-size: 12px;
+    font-family: inherit;
+  }
+  textarea { font-family: Consolas, monospace; font-size: 11px; resize: vertical; }
+  input[type="range"] { width: 100%; accent-color: var(--accent); }
+  input[type="color"] { width: 42px; height: 28px; border: 1px solid var(--border); border-radius: 6px; background: transparent; cursor: pointer; }
+
+  .item-list { display: flex; flex-direction: column; gap: 5px; max-height: 210px; overflow-y: auto; }
+  .list-card {
+    padding: 7px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: #0D1018;
+    cursor: pointer;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+  }
+  .list-card.active { border-color: var(--accent); background: rgba(124, 77, 255, 0.14); }
+  .list-card .tc { font: 700 11px Consolas, monospace; color: #F5C451; }
+  .list-card .nm { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .sub-list { display: flex; flex-direction: column; gap: 6px; max-height: 360px; overflow-y: auto; }
+  .sub-row {
+    background: #0D1018;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 7px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .sub-row.active { border-color: var(--accent); }
+  .sub-row-head { display: flex; justify-content: space-between; font: 700 11px Consolas, monospace; color: #94A3B8; cursor: pointer; }
+
+  .toast {
+    position: fixed;
+    bottom: 22px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: #181C2A;
+    color: #F8FAFC;
+    border: 1px solid rgba(167, 139, 250, 0.45);
+    padding: 8px 16px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 700;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+    z-index: 999;
+    display: none;
+  }
+  .toast.show { display: block; }
+
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(0, 0, 0, 0.78);
+    display: none; align-items: center; justify-content: center; z-index: 900; padding: 24px;
+  }
+  .modal-backdrop.show { display: flex; }
+  .modal-card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
+    padding: 16px; max-width: 92vw; max-height: 92vh; display: flex; flex-direction: column; gap: 10px;
+  }
+  .modal-card img { max-width: 82vw; max-height: 76vh; border-radius: 8px; display: block; }
+  .render-box {
+    background: #0D1018; border: 1px solid var(--border); border-radius: 8px;
+    padding: 10px; font-size: 12px; line-height: 1.6; word-break: break-all;
+  }
+  .render-box code { color: #A5B4FC; font-family: Consolas, monospace; }
+  .hint { font-size: 11px; color: var(--muted); line-height: 1.5; }
+</style>
+</head>
+<body>
+<header>
+  <div class="h-left">
+    <span class="brand-pill">KOUBO STUDIO</span>
+    <span class="proj-name" id="proj-name">加载中...</span>
+    <span class="meta-chip" id="canvas-chip">--</span>
+    <span class="dirty-dot" id="dirty-dot" title="有未保存改动"></span>
+  </div>
+  <div class="h-actions">
+    <button id="btn-still" title="使用后端真实合成管线渲染当前帧做像素核对">高精度核对帧</button>
+    <button id="btn-save" class="primary">保存分镜 (Ctrl+S)</button>
+    <button id="btn-export-top" class="success">导出成片 &amp; 音轨</button>
+  </div>
+</header>
+
+<div class="main">
+  <section class="stage-col">
+    <div class="preview-wrap" id="preview-wrap">
+      <div class="stage-box" id="stage-box">
+        <div id="canvas-root">
+          <iframe id="stage-frame" src="/stage"></iframe>
+          <div id="media-layer"></div>
+          <div id="person-box"><video id="person-video" playsinline preload="auto"></video></div>
+          <div id="subtitle-overlay" class="style-pill" title="上下拖动可直接微调字幕位置"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="timeline-dock">
+      <div class="transport">
+        <button id="btn-play" class="primary" style="min-width:68px">播放</button>
+        <button id="btn-prev" class="sm">-0.1s</button>
+        <button id="btn-next" class="sm">+0.1s</button>
+        <span class="tc-display" id="tc-display">00:00.0 / 00:00.0</span>
+        <input id="scrub" type="range" min="0" max="10" step="0.033" value="0" />
+      </div>
+      <div class="tracks">
+        <div class="track-row"><div class="track-lbl">动效分镜</div><div class="track-lane" id="lane-scenes"></div></div>
+        <div class="track-row"><div class="track-lbl">实拍/B-roll</div><div class="track-lane" id="lane-media"></div></div>
+        <div class="track-row"><div class="track-lbl">人像机位</div><div class="track-lane" id="lane-person"></div></div>
+      </div>
+    </div>
+  </section>
+
+  <aside class="inspector">
+    <div class="tabs">
+      <button class="tab-btn active" data-tab="scenes">分镜动效</button>
+      <button class="tab-btn" data-tab="subtitles">字幕微调</button>
+      <button class="tab-btn" data-tab="style">风格人像</button>
+      <button class="tab-btn" data-tab="export">音频导出</button>
+    </div>
+
+    <!-- Tab 1: Scenes -->
+    <div class="tab-body active" id="tab-scenes">
+      <div class="group">
+        <div class="group-title">
+          <span>分镜列表 (<span id="scenes-count">0</span>)</span>
+          <button id="btn-add-scene" class="sm">+ 新增分镜</button>
+        </div>
+        <div class="item-list" id="scene-list"></div>
+      </div>
+      <div class="group" id="scene-editor">
+        <div class="group-title">
+          <span id="scene-edit-title">编辑分镜</span>
+          <button id="btn-del-scene" class="sm danger">删除</button>
+        </div>
+        <div class="field-row-3">
+          <div class="field"><label>开始 (s)</label><input id="sc-start" type="number" step="0.1" /></div>
+          <div class="field"><label>结束 (s)</label><input id="sc-end" type="number" step="0.1" /></div>
+          <div class="field"><label>动效时长</label><input id="sc-dur" type="number" step="0.1" min="0.4" /></div>
+        </div>
+        <div class="field-row">
+          <div class="field"><label>动效组件</label><select id="sc-template"></select></div>
+          <div class="field"><label>明暗场</label>
+            <select id="sc-theme"><option value="light">浅色白场 (light)</option><option value="dark">深炭暗场 (dark)</option></select>
+          </div>
+        </div>
+        <div class="field">
+          <label><span>元素整体缩放</span><b id="sc-scale-val">1.00×</b></label>
+          <input id="sc-scale" type="range" min="0.60" max="1.40" step="0.02" value="1.00" />
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label><span>水平偏移 X</span><b id="sc-ox-val">0px</b></label>
+            <input id="sc-ox" type="range" min="-240" max="240" step="4" value="0" />
+          </div>
+          <div class="field">
+            <label><span>垂直偏移 Y</span><b id="sc-oy-val">0px</b></label>
+            <input id="sc-oy" type="range" min="-180" max="180" step="4" value="0" />
+          </div>
+        </div>
+        <div id="sc-quick-fields" style="display:flex;flex-direction:column;gap:7px"></div>
+        <div class="field">
+          <label><span>完整 scene.data (JSON)</span><button id="btn-apply-json" class="sm">应用 JSON</button></label>
+          <textarea id="sc-data-json" rows="6"></textarea>
+        </div>
+      </div>
+    </div>
+
+    <!-- Tab 2: Subtitles -->
+    <div class="tab-body" id="tab-subtitles">
+      <div class="group">
+        <div class="group-title">
+          <span>字幕外观与位置（画布内可上下拖拽）</span>
+          <button id="btn-sub-reset" class="sm">恢复默认</button>
+        </div>
+        <div class="field-row">
+          <div class="field"><label>字幕样式</label>
+            <select id="sub-style"><option value="pill">深邃无边黑胶囊 (pill)</option><option value="cinema">无框电影暗影 (cinema)</option></select>
+          </div>
+          <div class="field"><label>显示状态</label>
+            <select id="sub-hidden"><option value="false">显示字幕</option><option value="true">隐藏字幕</option></select>
+          </div>
+        </div>
+        <div class="field">
+          <label><span>字幕字号</span><b id="sub-fs-val">41px</b></label>
+          <input id="sub-fs" type="range" min="24" max="68" step="1" value="41" />
+        </div>
+        <div class="field">
+          <label><span>距底边距 (bottom_margin)</span><b id="sub-bm-val">42px</b></label>
+          <input id="sub-bm" type="range" min="16" max="520" step="2" value="42" />
+        </div>
+        <div class="field">
+          <label><span>垂直微调 (y_offset)</span><b id="sub-yo-val">0px</b></label>
+          <input id="sub-yo" type="range" min="-360" max="240" step="2" value="0" />
+        </div>
+      </div>
+
+      <div class="group">
+        <div class="group-title"><span>逐条校对字幕（直接改错别字，自动写 overrides）</span></div>
+        <div class="sub-list" id="sub-list"></div>
+      </div>
+    </div>
+
+    <!-- Tab 3: Style & Person -->
+    <div class="tab-body" id="tab-style">
+      <div class="group">
+        <div class="group-title"><span>视觉母版与品牌配色</span><button id="btn-pal-reset" class="sm">重置配色</button></div>
+        <div class="field"><label>美学母版</label><select id="meta-aesthetic"></select></div>
+        <div class="field-row">
+          <div class="field"><label>品牌印记 (brand)</label><input id="meta-brand" type="text" /></div>
+          <div class="field"><label>状态徽章 (status_pill)</label><input id="meta-pill" type="text" /></div>
+        </div>
+        <div class="field-row">
+          <div class="field"><label>顶栏模式</label>
+            <select id="meta-chrome"><option value="default">悬浮极简顶栏</option><option value="none">完全无顶栏</option></select>
+          </div>
+          <div class="field"><label><span>自定义主强调色</span><b id="pal-hex-val">默认</b></label>
+            <div style="display:flex;align-items:center;gap:8px">
+              <input id="pal-accent" type="color" value="#7C4DFF" />
+              <span class="hint">实时覆写唯一强调色</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="group">
+        <div class="group-title">
+          <span>人像机位关键帧 (<span id="pkf-count">0</span>)</span>
+          <button id="btn-add-pkf" class="sm">+ 当前时刻加点</button>
+        </div>
+        <div class="item-list" id="pkf-list" style="max-height:130px"></div>
+        <div class="field-row">
+          <div class="field"><label>起始时刻 (s)</label><input id="pkf-t" type="number" step="0.1" /></div>
+          <div class="field"><label>过渡时长 dur (s)</label><input id="pkf-dur" type="number" step="0.05" min="0" /></div>
+        </div>
+        <div class="field-row">
+          <div class="field"><label>人像模式</label>
+            <select id="pkf-mode">
+              <option value="full">立卡 / 全屏 (full)</option>
+              <option value="panel">侧边主讲舱 (panel)</option>
+              <option value="pip">画中画小窗 (pip)</option>
+              <option value="hidden">隐藏人像 (hidden)</option>
+            </select>
+          </div>
+          <div class="field"><label>对齐 / 版式</label>
+            <select id="pkf-align">
+              <option value="left">左立卡 (left)</option>
+              <option value="center">居中立卡 (center)</option>
+              <option value="right">右立卡 (right)</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label><span>微推镜倍率 (Punch Zoom)</span><b id="pkf-zoom-val">1.00×</b></label>
+          <input id="pkf-zoom" type="range" min="1.00" max="1.35" step="0.01" value="1.00" />
+        </div>
+        <div class="field-row">
+          <div class="field"><label>高度 / 宽度 (px)</label><input id="pkf-size" type="number" step="10" placeholder="默认自动" /></div>
+          <div class="field"><label>圆角 radius</label><input id="pkf-radius" type="number" step="2" value="28" /></div>
+        </div>
+        <button id="btn-del-pkf" class="sm danger" style="align-self:flex-end">删除此人像关键帧</button>
+      </div>
+    </div>
+
+    <!-- Tab 4: Audio & Export -->
+    <div class="tab-body" id="tab-export">
+      <div class="group">
+        <div class="group-title"><span>音频混音与降噪</span></div>
+        <div class="field-row">
+          <div class="field"><label>BGM 情绪曲库</label><select id="aud-bgm-style"></select></div>
+          <div class="field"><label>人声降噪模式</label>
+            <select id="aud-denoise">
+              <option value="auto">自适应 STFT (auto)</option>
+              <option value="light">轻度降噪 (light)</option>
+              <option value="off">关闭降噪 (off)</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label><span>BGM 音量</span><b id="aud-bgm-val">0.14</b></label>
+          <input id="aud-bgm-vol" type="range" min="0" max="0.28" step="0.01" value="0.14" />
+        </div>
+        <div class="field">
+          <label><span>微音效 SFX 音量</span><b id="aud-sfx-val">0.22</b></label>
+          <input id="aud-sfx-vol" type="range" min="0" max="0.40" step="0.01" value="0.22" />
+        </div>
+        <div class="field"><label>音效密度策略</label>
+          <select id="aud-policy">
+            <option value="curated">克制高定 (curated)</option>
+            <option value="rich">丰沛快节奏 (rich)</option>
+            <option value="ultra">极致拉满 (ultra)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="group">
+        <div class="group-title"><span>最终导出成片、三路独立音轨与剪映草稿</span></div>
+        <label style="justify-content:flex-start;gap:8px;cursor:pointer;color:#E2E8F0">
+          <input id="exp-draft" type="checkbox" checked /> 同步导出剪映专业版独立多轨草稿
+        </label>
+        <div class="field"><label>剪映草稿名（留空默认 koubo_项目名）</label><input id="exp-draft-name" type="text" placeholder="例如 koubo_my_video" /></div>
+        <label style="justify-content:flex-start;gap:8px;cursor:pointer;color:#E2E8F0">
+          <input id="exp-verify" type="checkbox" checked /> 导出后自动运行 8 维 QA 验收与接触表
+        </label>
+        <p class="hint">点击下方按钮会自动先保存当前微调参数，随后导出完整成片 <code>output/final.mp4</code>、纯净舞台轨与三路独立同步音轨 <code>output/stems/{voice,bgm,sfx}.wav</code>。</p>
+        <button id="btn-export" class="success" style="padding:10px;font-size:13px">保存并一键导出成片 &amp; 音轨</button>
+        <div class="render-box" id="render-status-box">当前状态：待机</div>
+      </div>
+    </div>
+  </aside>
+</div>
+
+<div class="toast" id="toast"></div>
+<div class="modal-backdrop" id="still-modal">
+  <div class="modal-card">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <b id="still-modal-title">真实合成帧核对</b>
+      <button id="btn-close-modal" class="sm">关闭</button>
+    </div>
+    <img id="still-modal-img" alt="still" />
+  </div>
+</div>
+
+<script>
+(function () {
+  const S = {
+    state: null,
+    sb: null,
+    t: 0,
+    playing: false,
+    rafId: null,
+    lastRaf: 0,
+    stageReady: false,
+    selSceneIdx: 0,
+    selPkfIdx: 0,
+    dirty: false,
+    renderPollTimer: null,
+  };
+
+  const $ = (id) => document.getElementById(id);
+  const stageFrame = $("stage-frame");
+  const personVideo = $("person-video");
+  const personBox = $("person-box");
+  const subOverlay = $("subtitle-overlay");
+  const mediaLayer = $("media-layer");
+
+  function toast(msg, ms = 2200) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.classList.add("show");
+    clearTimeout(el._t);
+    el._t = setTimeout(() => el.classList.remove("show"), ms);
+  }
+
+  function markDirty(flag = true) {
+    S.dirty = flag;
+    $("dirty-dot").classList.toggle("show", flag);
+  }
+
+  function fmtTime(sec) {
+    const s = Math.max(0, Number(sec) || 0);
+    const m = Math.floor(s / 60);
+    const r = (s - m * 60).toFixed(1).padStart(4, "0");
+    return `${String(m).padStart(2, "0")}:${r}`;
+  }
+
+  function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+  function hexToRgb(hex) {
+    const s = String(hex || "").replace("#", "");
+    if (s.length !== 6) return [124, 77, 255];
+    return [parseInt(s.slice(0, 2), 16), parseInt(s.slice(2, 4), 16), parseInt(s.slice(4, 6), 16)];
+  }
+
+  function buildPaletteFromAccent(hex) {
+    const [r, g, b] = hexToRgb(hex);
+    const darken = (c) => Math.max(0, Math.round(c * 0.78));
+    const lighten = (c) => Math.min(255, Math.round(c + (255 - c) * 0.55));
+    const tint = (c) => Math.min(255, Math.round(c + (255 - c) * 0.90));
+    const toHex = (a, c, d) => "#" + [a, c, d].map((x) => x.toString(16).padStart(2, "0")).join("").toUpperCase();
+    return {
+      accent: toHex(r, g, b),
+      accent_2: toHex(darken(r), darken(g), darken(b)),
+      accent_tint: toHex(tint(r), tint(g), tint(b)),
+      accent_soft: `rgba(${r}, ${g}, ${b}, 0.16)`,
+      accent_text: toHex(lighten(r), lighten(g), lighten(b)),
+      glow_rgb: `${r}, ${g}, ${b}`,
+    };
+  }
+
+  function ensureMetaSub() {
+    S.sb.meta = S.sb.meta || {};
+    if (!S.sb.meta.subtitle || typeof S.sb.meta.subtitle !== "object") {
+      const isP = S.state.canvas.is_portrait;
+      const style = S.sb.meta.subtitle_style || (S.sb.meta.aesthetic === "cinema_atelier" ? "cinema" : "pill");
+      S.sb.meta.subtitle = {
+        style,
+        font_size: isP ? (style === "pill" ? 44 : 46) : (style === "pill" ? 41 : 43),
+        bottom_margin: isP ? 310 : 42,
+        y_offset: 0,
+        hidden: false,
+      };
+    }
+    return S.sb.meta.subtitle;
+  }
+
+  function layoutStageViewport() {
+    if (!S.state) return;
+    const cw = S.state.canvas.width;
+    const ch = S.state.canvas.height;
+    const wrap = $("preview-wrap");
+    const availW = Math.max(240, wrap.clientWidth - 36);
+    const availH = Math.max(180, wrap.clientHeight - 24);
+    const scale = Math.min(availW / cw, availH / ch);
+
+    const box = $("stage-box");
+    box.style.width = `${Math.round(cw * scale)}px`;
+    box.style.height = `${Math.round(ch * scale)}px`;
+
+    const root = $("canvas-root");
+    root.style.width = `${cw}px`;
+    root.style.height = `${ch}px`;
+    root.style.transform = `scale(${scale})`;
+
+    stageFrame.style.width = `${cw}px`;
+    stageFrame.style.height = `${ch}px`;
+  }
+
+  function pushStoryboardToStage() {
+    if (!S.stageReady || !S.sb) return;
+    const clone = JSON.parse(JSON.stringify(S.sb));
+    clone.meta = clone.meta || {};
+    clone.meta.base_uri = "/media/";
+    clone.meta.width = S.state.canvas.width;
+    clone.meta.height = S.state.canvas.height;
+    stageFrame.contentWindow.postMessage({ type: "koubo:load", storyboard: clone }, "*");
+    stageFrame.contentWindow.postMessage({ type: "koubo:renderAt", t: S.t }, "*");
+  }
+
+  function getEffectiveSubtitles() {
+    const raw = S.state ? S.state.subtitles : [];
+    const ov = (S.sb && S.sb.subtitle_overrides) || {};
+    return raw.map((item, idx) => {
+      let text = item.text;
+      if (Object.prototype.hasOwnProperty.call(ov, String(idx))) text = ov[String(idx)];
+      else if (Object.prototype.hasOwnProperty.call(ov, text)) text = ov[text];
+      return { ...item, idx, text };
+    });
+  }
+
+  function computePersonRect(t) {
+    const kfs = (S.sb.person || []).slice().sort((a, b) => Number(a.t || 0) - Number(b.t || 0));
+    if (!kfs.length || (S.sb.meta && S.sb.meta.no_presenter)) return { hidden: true };
+    let cur = kfs[0];
+    for (const kf of kfs) {
+      if (t >= Number(kf.t || 0)) cur = kf;
+      else break;
+    }
+    const mode = cur.mode || "full";
+    if (mode === "hidden") return { hidden: true };
+    const cw = S.state.canvas.width;
+    const ch = S.state.canvas.height;
+    const isP = S.state.canvas.is_portrait;
+    const vw = S.state.video_probe.width || 1080;
+    const vh = S.state.video_probe.height || 1920;
+    const tb = S.state.canvas.topbar_height || 72;
+    const zoom = clamp(Number(cur.zoom || 1.0), 1.0, 1.5);
+    const radius = Number(cur.radius != null ? cur.radius : 28);
+
+    if (mode === "panel") {
+      const w = Number(cur.width || (isP ? 280 : 356));
+      const h = Math.min(isP ? 410 : (ch - tb - 180), w * (vh / Math.max(1, vw)));
+      const x = Number(cur.x != null ? cur.x : (isP ? 48 : 60));
+      const y = Number(cur.y != null ? cur.y : (isP ? Math.max(tb + 28, 110) : Math.max(tb + 24, 96)));
+      return { hidden: false, x, y, w, h, radius, zoom };
+    }
+    if (mode === "pip") {
+      const w = Number(cur.width || 240);
+      const h = Number(cur.height || w);
+      const x = Number(cur.x != null ? cur.x : (cw - w - 80));
+      const y = Number(cur.y != null ? cur.y : (ch - h - 140));
+      return { hidden: false, x, y, w, h, radius: Number(cur.radius != null ? cur.radius : w * 0.5), zoom };
+    }
+    // full / card
+    if (cur.layout === "card" || (vw / vh) < (cw / ch) * 0.9) {
+      let w, h, x, y;
+      if (isP) {
+        const defH = Math.min(ch - tb - 420, cw * 0.84 * (vh / Math.max(1, vw)));
+        h = Number(cur.height || Math.max(520, defH));
+        w = Math.min(cw - 96, h * (vw / Math.max(1, vh)));
+        h = w * (vh / Math.max(1, vw));
+        x = Number(cur.x != null ? cur.x : (cw - w) / 2);
+        y = Number(cur.y != null ? cur.y : (tb + 72));
+      } else {
+        h = Number(cur.height || 790);
+        w = h * (vw / Math.max(1, vh));
+        const align = cur.align || "left";
+        if (align === "center") x = (cw - w) / 2;
+        else if (align === "right") x = cw - w - Number(cur.margin_x || 130);
+        else x = Number(cur.x != null ? cur.x : 130);
+        y = Number(cur.y != null ? cur.y : 118);
+      }
+      return { hidden: false, x, y, w, h, radius, zoom };
+    }
+    return { hidden: false, x: 0, y: 0, w: cw, h: ch, radius: 0, zoom };
+  }
+
+  function renderMediaOverlay(t) {
+    const clips = (S.sb.media_clips || []).filter((c) => t >= Number(c.start || 0) && t <= Number(c.end || 0));
+    const cw = S.state.canvas.width;
+    const ch = S.state.canvas.height;
+    const isP = S.state.canvas.is_portrait;
+    mediaLayer.innerHTML = "";
+    clips.forEach((c) => {
+      const layout = c.layout || "overlay";
+      let x = 0, y = 0, w = cw, h = ch, r = 18;
+      if (layout === "right_panel") {
+        x = isP ? 64 : 460; y = isP ? 560 : 108; w = isP ? cw - 128 : 1380; h = isP ? 820 : 810;
+      } else if (layout === "overlay") {
+        x = isP ? 72 : 660; y = isP ? 620 : 140; w = isP ? cw - 144 : 1160; h = isP ? 740 : 680;
+      } else if (layout === "bg_dim") {
+        r = 0;
+      }
+      const box = document.createElement("div");
+      box.className = "media-preview-item";
+      box.style.left = `${x}px`; box.style.top = `${y}px`;
+      box.style.width = `${w}px`; box.style.height = `${h}px`;
+      box.style.borderRadius = `${r}px`;
+      if (layout === "bg_dim") box.style.opacity = "0.28";
+
+      const srcRel = String(c.src || "").replace(/^\.?[\\/]/, "").replace(/\\/g, "/");
+      const url = `/media/${srcRel}`;
+      const isImg = /\.(png|jpe?g|webp|bmp)$/i.test(srcRel);
+      if (isImg) {
+        const im = document.createElement("img");
+        im.src = url;
+        box.appendChild(im);
+      } else {
+        const badge = document.createElement("div");
+        badge.className = "media-preview-badge";
+        badge.textContent = `VIDEO B-ROLL · ${layout} · ${srcRel.split("/").pop()}`;
+        box.appendChild(badge);
+      }
+      mediaLayer.appendChild(box);
+    });
+  }
+
+  function renderSubtitleOverlay(t) {
+    const subCfg = ensureMetaSub();
+    if (subCfg.hidden) {
+      subOverlay.style.display = "none";
+      return;
+    }
+    const subs = getEffectiveSubtitles();
+    let hit = null;
+    for (const s of subs) {
+      if (t >= s.start && t <= s.end) { hit = s; break; }
+    }
+    if (!hit) {
+      subOverlay.style.display = "none";
+      return;
+    }
+    subOverlay.style.display = "block";
+    subOverlay.className = subCfg.style === "cinema" ? "style-cinema" : "style-pill";
+    subOverlay.style.fontSize = `${Number(subCfg.font_size || 41)}px`;
+    const bm = Number(subCfg.bottom_margin != null ? subCfg.bottom_margin : (S.state.canvas.is_portrait ? 310 : 42));
+    const yo = Number(subCfg.y_offset || 0);
+    subOverlay.style.bottom = `${Math.max(0, bm - yo)}px`;
+    subOverlay.textContent = hit.text;
+  }
+
+  function renderFrame(t, syncVideo = true) {
+    if (!S.state) return;
+    S.t = clamp(Number(t) || 0, 0, Math.max(0.1, S.state.duration));
+    $("scrub").value = S.t.toFixed(3);
+    $("tc-display").textContent = `${fmtTime(S.t)} / ${fmtTime(S.state.duration)}`;
+
+    if (S.stageReady) {
+      stageFrame.contentWindow.postMessage({ type: "koubo:renderAt", t: S.t }, "*");
+    }
+
+    const p = computePersonRect(S.t);
+    if (p.hidden || !S.state.video_rel) {
+      personBox.style.display = "none";
+    } else {
+      personBox.style.display = "block";
+      personBox.style.left = `${p.x}px`;
+      personBox.style.top = `${p.y}px`;
+      personBox.style.width = `${p.w}px`;
+      personBox.style.height = `${p.h}px`;
+      personBox.style.borderRadius = `${p.radius}px`;
+      personVideo.style.transform = `scale(${p.zoom.toFixed(3)})`;
+      if (syncVideo && Math.abs(personVideo.currentTime - S.t) > 0.08 && personVideo.readyState >= 1) {
+        personVideo.currentTime = S.t;
+      }
+    }
+
+    renderMediaOverlay(S.t);
+    renderSubtitleOverlay(S.t);
+    updatePlayheadMarkers();
+  }
+
+  function updatePlayheadMarkers() {
+    const dur = Math.max(0.1, S.state.duration);
+    const pct = (S.t / dur) * 100;
+    document.querySelectorAll(".playhead-line").forEach((el) => { el.style.left = `${pct}%`; });
+  }
+
+  function rebuildTimelineLanes() {
+    const dur = Math.max(0.1, S.state.duration);
+    const makeLane = (laneEl, items, cls, labelFn, onClick, activeIdx = -1) => {
+      laneEl.innerHTML = "";
+      items.forEach((item, idx) => {
+        const st = Number(item.start != null ? item.start : item.t || 0);
+        const ed = Number(item.end != null ? item.end : (idx + 1 < items.length ? Number(items[idx + 1].t || dur) : dur));
+        const div = document.createElement("div");
+        div.className = `track-block ${cls}` + (idx === activeIdx ? " active" : "");
+        div.style.left = `${(st / dur) * 100}%`;
+        div.style.width = `${Math.max(1.2, ((ed - st) / dur) * 100)}%`;
+        div.textContent = labelFn(item, idx);
+        div.title = `${labelFn(item, idx)} (${st.toFixed(1)}s–${ed.toFixed(1)}s)`;
+        div.onclick = () => onClick(item, idx);
+        laneEl.appendChild(div);
+      });
+      const ph = document.createElement("div");
+      ph.className = "playhead-line";
+      ph.style.left = `${(S.t / dur) * 100}%`;
+      laneEl.appendChild(ph);
+    };
+
+    makeLane($("lane-scenes"), S.sb.scenes || [], "scene", (s, i) => `#${i + 1} ${s.template}`, (s, i) => {
+      S.selSceneIdx = i;
+      renderScenesInspector();
+      renderFrame(Math.min(Number(s.end), Number(s.start) + 0.8));
+    }, S.selSceneIdx);
+
+    makeLane($("lane-media"), S.sb.media_clips || [], "media", (m) => `${m.layout}:${String(m.src || "").split(/[\\/]/).pop()}`, (m) => {
+      renderFrame((Number(m.start) + Number(m.end)) * 0.5);
+    });
+
+    makeLane($("lane-person"), S.sb.person || [], "person", (p) => `${p.mode}${p.zoom > 1.02 ? "@" + p.zoom + "x" : ""}`, (p, i) => {
+      S.selPkfIdx = i;
+      renderPersonInspector();
+      renderFrame(Number(p.t || 0) + 0.05);
+    }, S.selPkfIdx);
+  }
+
+  /* ---- Inspector: Scenes ---- */
+  function renderScenesInspector() {
+    const scenes = S.sb.scenes || [];
+    $("scenes-count").textContent = String(scenes.length);
+    const list = $("scene-list");
+    list.innerHTML = "";
+    scenes.forEach((sc, idx) => {
+      const card = document.createElement("div");
+      card.className = "list-card" + (idx === S.selSceneIdx ? " active" : "");
+      card.innerHTML = `<span class="nm">#${idx + 1} ${sc.template}</span><span class="tc">${Number(sc.start).toFixed(1)}–${Number(sc.end).toFixed(1)}s</span>`;
+      card.onclick = () => {
+        S.selSceneIdx = idx;
+        renderScenesInspector();
+        renderFrame(Math.min(Number(sc.end), Number(sc.start) + 0.7));
+      };
+      list.appendChild(card);
+    });
+
+    const sc = scenes[S.selSceneIdx];
+    $("scene-editor").style.display = sc ? "flex" : "none";
+    if (!sc) return;
+
+    $("scene-edit-title").textContent = `编辑分镜 #${S.selSceneIdx + 1}`;
+    $("sc-start").value = Number(sc.start || 0).toFixed(2);
+    $("sc-end").value = Number(sc.end || 0).toFixed(2);
+    $("sc-dur").value = Math.max(0.2, Number(sc.end || 0) - Number(sc.start || 0)).toFixed(2);
+
+    const tplSel = $("sc-template");
+    if (!Array.from(tplSel.options).some((o) => o.value === sc.template)) {
+      const opt = document.createElement("option");
+      opt.value = sc.template;
+      opt.textContent = `${sc.template} (自定义)`;
+      tplSel.appendChild(opt);
+    }
+    tplSel.value = sc.template;
+    $("sc-theme").value = sc.theme || "light";
+
+    const scale = Number(sc.scale != null ? sc.scale : 1.0);
+    $("sc-scale").value = scale.toFixed(2);
+    $("sc-scale-val").textContent = `${scale.toFixed(2)}×`;
+
+    const ox = Number(sc.offset_x || 0);
+    const oy = Number(sc.offset_y || 0);
+    $("sc-ox").value = ox; $("sc-ox-val").textContent = `${ox}px`;
+    $("sc-oy").value = oy; $("sc-oy-val").textContent = `${oy}px`;
+
+    // 自动提取常用文本字段做快捷输入
+    const qBox = $("sc-quick-fields");
+    qBox.innerHTML = "";
+    const d = sc.data && typeof sc.data === "object" ? sc.data : {};
+    const commonKeys = ["badge", "title", "brand_title", "subtitle", "model", "heading", "metric", "value_text", "unit", "highlight", "note", "quote"];
+    commonKeys.forEach((k) => {
+      if (typeof d[k] === "string" || typeof d[k] === "number") {
+        const wrap = document.createElement("div");
+        wrap.className = "field";
+        wrap.innerHTML = `<label>文案字段: <b>${k}</b></label>`;
+        const inp = document.createElement("input");
+        inp.type = "text";
+        inp.value = String(d[k]);
+        inp.oninput = () => {
+          sc.data = sc.data || {};
+          sc.data[k] = inp.value;
+          $("sc-data-json").value = JSON.stringify(sc.data, null, 2);
+          markDirty();
+          pushStoryboardToStage();
+        };
+        wrap.appendChild(inp);
+        qBox.appendChild(wrap);
+      }
+    });
+    $("sc-data-json").value = JSON.stringify(d, null, 2);
+    rebuildTimelineLanes();
+  }
+
+  /* ---- Inspector: Subtitles ---- */
+  function renderSubtitlesInspector() {
+    const cfg = ensureMetaSub();
+    $("sub-style").value = cfg.style || "pill";
+    $("sub-hidden").value = String(Boolean(cfg.hidden));
+    $("sub-fs").value = Number(cfg.font_size || 41);
+    $("sub-fs-val").textContent = `${$("sub-fs").value}px`;
+    const defBm = S.state.canvas.is_portrait ? 310 : 42;
+    $("sub-bm").value = Number(cfg.bottom_margin != null ? cfg.bottom_margin : defBm);
+    $("sub-bm-val").textContent = `${$("sub-bm").value}px`;
+    $("sub-yo").value = Number(cfg.y_offset || 0);
+    $("sub-yo-val").textContent = `${$("sub-yo").value}px`;
+
+    const list = $("sub-list");
+    list.innerHTML = "";
+    const subs = getEffectiveSubtitles();
+    subs.forEach((item) => {
+      const row = document.createElement("div");
+      row.className = "sub-row";
+      const hd = document.createElement("div");
+      hd.className = "sub-row-head";
+      hd.innerHTML = `<span>#${item.idx + 1} · ${fmtTime(item.start)}–${fmtTime(item.end)}</span><span>跳转 ▸</span>`;
+      hd.onclick = () => renderFrame(item.start + 0.08);
+      const inp = document.createElement("input");
+      inp.type = "text";
+      inp.value = item.text;
+      inp.oninput = () => {
+        S.sb.subtitle_overrides = S.sb.subtitle_overrides || {};
+        S.sb.subtitle_overrides[String(item.idx)] = inp.value;
+        markDirty();
+        renderSubtitleOverlay(S.t);
+      };
+      row.appendChild(hd);
+      row.appendChild(inp);
+      list.appendChild(row);
+    });
+  }
+
+  /* ---- Inspector: Style & Person ---- */
+  function renderStyleInspector() {
+    const meta = S.sb.meta || {};
+    $("meta-aesthetic").value = meta.aesthetic || "saas_violet";
+    $("meta-brand").value = meta.brand || "";
+    $("meta-pill").value = meta.status_pill || "";
+    $("meta-chrome").value = meta.chrome === "none" ? "none" : "default";
+    if (meta.palette && meta.palette.accent) {
+      $("pal-accent").value = meta.palette.accent;
+      $("pal-hex-val").textContent = meta.palette.accent;
+    } else {
+      $("pal-hex-val").textContent = "母版默认";
+    }
+  }
+
+  function renderPersonInspector() {
+    const kfs = S.sb.person || [];
+    $("pkf-count").textContent = String(kfs.length);
+    const list = $("pkf-list");
+    list.innerHTML = "";
+    kfs.forEach((kf, idx) => {
+      const card = document.createElement("div");
+      card.className = "list-card" + (idx === S.selPkfIdx ? " active" : "");
+      card.innerHTML = `<span class="nm">#${idx + 1} ${kf.mode}${kf.zoom > 1.02 ? " · " + kf.zoom + "×" : ""}</span><span class="tc">${Number(kf.t || 0).toFixed(1)}s</span>`;
+      card.onclick = () => {
+        S.selPkfIdx = idx;
+        renderPersonInspector();
+        renderFrame(Number(kf.t || 0) + 0.05);
+      };
+      list.appendChild(card);
+    });
+    const kf = kfs[S.selPkfIdx];
+    if (!kf) return;
+    $("pkf-t").value = Number(kf.t || 0).toFixed(2);
+    $("pkf-dur").value = Number(kf.dur != null ? kf.dur : 0.45).toFixed(2);
+    $("pkf-mode").value = kf.mode || "full";
+    $("pkf-align").value = kf.align || "left";
+    const z = Number(kf.zoom || 1.0);
+    $("pkf-zoom").value = z.toFixed(2);
+    $("pkf-zoom-val").textContent = `${z.toFixed(2)}×`;
+    $("pkf-size").value = kf.mode === "panel" ? (kf.width || "") : (kf.height || "");
+    $("pkf-radius").value = Number(kf.radius != null ? kf.radius : 28);
+    rebuildTimelineLanes();
+  }
+
+  /* ---- Inspector: Audio ---- */
+  function renderAudioInspector() {
+    const aud = S.sb.audio || {};
+    $("aud-bgm-style").value = aud.bgm_style || "clean_minimal";
+    $("aud-denoise").value = aud.voice_denoise || "auto";
+    const bv = Number(aud.bgm_volume != null ? aud.bgm_volume : 0.14);
+    $("aud-bgm-vol").value = bv.toFixed(2);
+    $("aud-bgm-val").textContent = bv.toFixed(2);
+    const sv = Number(aud.sfx_volume != null ? aud.sfx_volume : 0.22);
+    $("aud-sfx-vol").value = sv.toFixed(2);
+    $("aud-sfx-val").textContent = sv.toFixed(2);
+    $("aud-policy").value = aud.sfx_policy || "curated";
+  }
+
+  /* ---- Save & Render ---- */
+  async function saveStoryboard(silent = false) {
+    const resp = await fetch("/api/save", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ storyboard: S.sb }),
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) throw new Error(data.error || "保存失败");
+    markDirty(false);
+    if (!silent) toast("分镜已保存并同步更新 storyboard_plan.md");
+    return data;
+  }
+
+  function renderJobBox(job) {
+    const box = $("render-status-box");
+    if (!job || job.state === "idle") {
+      box.innerHTML = "当前状态：待机（调整满意后点击上方按钮导出）";
+      return;
+    }
+    if (job.state === "running") {
+      box.innerHTML = `<b style="color:#F59E0B">● 正在导出...</b><br>${job.phase || ""}`;
+      return;
+    }
+    if (job.state === "error") {
+      box.innerHTML = `<b style="color:#EF4444">✗ 导出失败</b><br>${job.error || ""}`;
+      return;
+    }
+    const r = job.result || {};
+    const stems = r.stems || {};
+    box.innerHTML =
+      `<b style="color:#22C55E">✓ 导出完成（耗时 ${r.elapsed_sec || "-"}s）</b><br>` +
+      `成片视频：<code>${r.final_mp4 || ""}</code><br>` +
+      `纯净舞台：<code>${r.stage_clean_mp4 || ""}</code><br>` +
+      (stems.dir ? `三路音轨：<code>${stems.dir}</code> (voice / bgm / sfx)<br>` : "") +
+      (r.jianying_draft_dir ? `剪映草稿：<code>${r.jianying_draft_dir}</code><br>` : "") +
+      (r.qa_status ? `QA 验收：<b>${String(r.qa_status).toUpperCase()} · ${r.qa_score}/100</b>` : "");
+  }
+
+  function startRenderPoll() {
+    clearInterval(S.renderPollTimer);
+    S.renderPollTimer = setInterval(async () => {
+      try {
+        const res = await fetch("/api/render/status").then((r) => r.json());
+        renderJobBox(res.render_job);
+        if (res.render_job && res.render_job.state !== "running") {
+          clearInterval(S.renderPollTimer);
+          toast(res.render_job.state === "done" ? "成片与独立音轨导出完成！" : "导出失败，请查看状态栏");
+        }
+      } catch (_) {}
+    }, 1500);
+  }
+
+  async function triggerExport() {
+    try {
+      await saveStoryboard(true);
+      document.querySelector('.tab-btn[data-tab="export"]').click();
+      const resp = await fetch("/api/render", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          storyboard: S.sb,
+          with_draft: $("exp-draft").checked,
+          draft_name: $("exp-draft-name").value.trim() || null,
+          with_verify: $("exp-verify").checked,
+        }),
+      });
+      const data = await resp.json();
+      renderJobBox(data.render_job);
+      if (!resp.ok || !data.ok) {
+        toast(data.error || "启动导出失败");
+        return;
+      }
+      toast("已开始后台导出成片与音轨...");
+      startRenderPoll();
+    } catch (e) {
+      toast("导出触发失败: " + e.message);
+    }
+  }
+
+  /* ---- Playback Loop ---- */
+  function togglePlay() {
+    S.playing = !S.playing;
+    $("btn-play").textContent = S.playing ? "暂停" : "播放";
+    if (S.playing) {
+      if (S.t >= S.state.duration - 0.05) S.t = 0;
+      if (S.state.video_rel && personVideo.readyState >= 1) {
+        personVideo.currentTime = S.t;
+        personVideo.play().catch(() => {});
+      }
+      S.lastRaf = performance.now();
+      const tick = (now) => {
+        if (!S.playing) return;
+        const dt = (now - S.lastRaf) / 1000;
+        S.lastRaf = now;
+        const nextT = S.state.video_rel && !personVideo.paused ? personVideo.currentTime : (S.t + dt);
+        if (nextT >= S.state.duration) {
+          S.playing = false;
+          $("btn-play").textContent = "播放";
+          personVideo.pause();
+          renderFrame(S.state.duration, false);
+          return;
+        }
+        renderFrame(nextT, false);
+        S.rafId = requestAnimationFrame(tick);
+      };
+      S.rafId = requestAnimationFrame(tick);
+    } else {
+      cancelAnimationFrame(S.rafId);
+      personVideo.pause();
+    }
+  }
+
+  /* ---- Wire Controls ---- */
+  function wireEvents() {
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.onclick = () => {
+        document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+        document.querySelectorAll(".tab-body").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        $("tab-" + btn.dataset.tab).classList.add("active");
+      };
+    });
+
+    $("btn-play").onclick = togglePlay;
+    $("btn-prev").onclick = () => { if (S.playing) togglePlay(); renderFrame(S.t - 0.1); };
+    $("btn-next").onclick = () => { if (S.playing) togglePlay(); renderFrame(S.t + 0.1); };
+    $("scrub").oninput = (e) => { if (S.playing) togglePlay(); renderFrame(Number(e.target.value)); };
+
+    $("btn-save").onclick = () => saveStoryboard().catch((e) => toast("保存失败: " + e.message));
+    $("btn-export").onclick = triggerExport;
+    $("btn-export-top").onclick = triggerExport;
+
+    $("btn-still").onclick = async () => {
+      try {
+        toast("正在渲染高精度像素核对帧...");
+        const resp = await fetch("/api/still", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ t: S.t, storyboard: S.sb }),
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) throw new Error(data.error || "核对帧失败");
+        $("still-modal-title").textContent = `真实合成帧核对 @ ${fmtTime(S.t)} (${data.still_path})`;
+        $("still-modal-img").src = data.still_url;
+        $("still-modal").classList.add("show");
+      } catch (e) {
+        toast("核对帧渲染失败: " + e.message);
+      }
+    };
+    $("btn-close-modal").onclick = () => $("still-modal").classList.remove("show");
+    $("still-modal").onclick = (e) => { if (e.target === $("still-modal")) $("still-modal").classList.remove("show"); };
+
+    // 字幕画布内拖拽微调 Y 轴
+    let dragSub = null;
+    subOverlay.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      const cfg = ensureMetaSub();
+      const boxRect = $("stage-box").getBoundingClientRect();
+      const scaleY = S.state.canvas.height / Math.max(1, boxRect.height);
+      dragSub = { startY: e.clientY, origOffset: Number(cfg.y_offset || 0), scaleY };
+    });
+    window.addEventListener("mousemove", (e) => {
+      if (!dragSub) return;
+      const dy = Math.round((e.clientY - dragSub.startY) * dragSub.scaleY);
+      const cfg = ensureMetaSub();
+      cfg.y_offset = clamp(dragSub.origOffset + dy, -360, 240);
+      $("sub-yo").value = cfg.y_offset;
+      $("sub-yo-val").textContent = `${cfg.y_offset}px`;
+      markDirty();
+      renderSubtitleOverlay(S.t);
+    });
+    window.addEventListener("mouseup", () => { dragSub = null; });
+
+    // Scene editor bindings
+    const updateScene = (fn) => {
+      const sc = (S.sb.scenes || [])[S.selSceneIdx];
+      if (!sc) return;
+      fn(sc);
+      markDirty();
+      pushStoryboardToStage();
+      rebuildTimelineLanes();
+    };
+    $("sc-start").onchange = (e) => updateScene((sc) => {
+      sc.start = Math.max(0, Number(e.target.value) || 0);
+      if (sc.end <= sc.start + 0.2) sc.end = Number((sc.start + 1.0).toFixed(2));
+      $("sc-end").value = sc.end.toFixed(2);
+      $("sc-dur").value = (sc.end - sc.start).toFixed(2);
+    });
+    $("sc-end").onchange = (e) => updateScene((sc) => {
+      sc.end = Math.max(Number(sc.start) + 0.2, Number(e.target.value) || 0.5);
+      $("sc-dur").value = (sc.end - sc.start).toFixed(2);
+    });
+    $("sc-dur").onchange = (e) => updateScene((sc) => {
+      const d = Math.max(0.3, Number(e.target.value) || 1.0);
+      sc.end = Number((Number(sc.start) + d).toFixed(2));
+      $("sc-end").value = sc.end.toFixed(2);
+    });
+    $("sc-template").onchange = (e) => updateScene((sc) => { sc.template = e.target.value; renderScenesInspector(); });
+    $("sc-theme").onchange = (e) => updateScene((sc) => { sc.theme = e.target.value; });
+    $("sc-scale").oninput = (e) => updateScene((sc) => {
+      sc.scale = Number(e.target.value);
+      $("sc-scale-val").textContent = `${sc.scale.toFixed(2)}×`;
+    });
+    $("sc-ox").oninput = (e) => updateScene((sc) => {
+      sc.offset_x = Number(e.target.value);
+      $("sc-ox-val").textContent = `${sc.offset_x}px`;
+    });
+    $("sc-oy").oninput = (e) => updateScene((sc) => {
+      sc.offset_y = Number(e.target.value);
+      $("sc-oy-val").textContent = `${sc.offset_y}px`;
+    });
+    $("btn-apply-json").onclick = () => {
+      try {
+        const parsed = JSON.parse($("sc-data-json").value);
+        updateScene((sc) => { sc.data = parsed; });
+        renderScenesInspector();
+        toast("已更新分镜 data");
+      } catch (e) { toast("JSON 格式错误: " + e.message); }
+    };
+    $("btn-add-scene").onclick = () => {
+      S.sb.scenes = S.sb.scenes || [];
+      const st = Number(S.t.toFixed(2));
+      const ed = Number(Math.min(S.state.duration, st + 3.5).toFixed(2));
+      S.sb.scenes.push({ start: st, end: Math.max(st + 0.8, ed), template: "saas_hero_metric", theme: "light", scale: 1.0, offset_x: 0, offset_y: 0, data: { title: "新增观点", metric: "100%", unit: "达成" } });
+      S.selSceneIdx = S.sb.scenes.length - 1;
+      markDirty();
+      pushStoryboardToStage();
+      renderScenesInspector();
+    };
+    $("btn-del-scene").onclick = () => {
+      if (!S.sb.scenes || !S.sb.scenes.length) return;
+      S.sb.scenes.splice(S.selSceneIdx, 1);
+      S.selSceneIdx = Math.max(0, S.selSceneIdx - 1);
+      markDirty();
+      pushStoryboardToStage();
+      renderScenesInspector();
+    };
+
+    // Subtitle editor bindings
+    const syncSub = () => { markDirty(); renderSubtitleOverlay(S.t); };
+    $("sub-style").onchange = (e) => { ensureMetaSub().style = e.target.value; S.sb.meta.subtitle_style = e.target.value; syncSub(); };
+    $("sub-hidden").onchange = (e) => { ensureMetaSub().hidden = e.target.value === "true"; syncSub(); };
+    $("sub-fs").oninput = (e) => { ensureMetaSub().font_size = Number(e.target.value); $("sub-fs-val").textContent = `${e.target.value}px`; syncSub(); };
+    $("sub-bm").oninput = (e) => { ensureMetaSub().bottom_margin = Number(e.target.value); $("sub-bm-val").textContent = `${e.target.value}px`; syncSub(); };
+    $("sub-yo").oninput = (e) => { ensureMetaSub().y_offset = Number(e.target.value); $("sub-yo-val").textContent = `${e.target.value}px`; syncSub(); };
+    $("btn-sub-reset").onclick = () => {
+      const isP = S.state.canvas.is_portrait;
+      S.sb.meta.subtitle = { style: "pill", font_size: isP ? 44 : 41, bottom_margin: isP ? 310 : 42, y_offset: 0, hidden: false };
+      renderSubtitlesInspector();
+      syncSub();
+    };
+
+    // Style & Person bindings
+    $("meta-aesthetic").onchange = (e) => { S.sb.meta = S.sb.meta || {}; S.sb.meta.aesthetic = e.target.value; markDirty(); pushStoryboardToStage(); };
+    $("meta-brand").oninput = (e) => { S.sb.meta = S.sb.meta || {}; S.sb.meta.brand = e.target.value; markDirty(); pushStoryboardToStage(); };
+    $("meta-pill").oninput = (e) => { S.sb.meta = S.sb.meta || {}; S.sb.meta.status_pill = e.target.value; markDirty(); pushStoryboardToStage(); };
+    $("meta-chrome").onchange = (e) => { S.sb.meta = S.sb.meta || {}; S.sb.meta.chrome = e.target.value; markDirty(); pushStoryboardToStage(); };
+    $("pal-accent").oninput = (e) => {
+      S.sb.meta = S.sb.meta || {};
+      S.sb.meta.palette = buildPaletteFromAccent(e.target.value);
+      $("pal-hex-val").textContent = S.sb.meta.palette.accent;
+      markDirty();
+      pushStoryboardToStage();
+    };
+    $("btn-pal-reset").onclick = () => {
+      if (S.sb.meta) delete S.sb.meta.palette;
+      $("pal-hex-val").textContent = "母版默认";
+      markDirty();
+      pushStoryboardToStage();
+    };
+
+    const updatePkf = (fn) => {
+      const kf = (S.sb.person || [])[S.selPkfIdx];
+      if (!kf) return;
+      fn(kf);
+      markDirty();
+      renderFrame(S.t, false);
+      rebuildTimelineLanes();
+    };
+    $("pkf-t").onchange = (e) => updatePkf((kf) => { kf.t = Math.max(0, Number(e.target.value) || 0); });
+    $("pkf-dur").onchange = (e) => updatePkf((kf) => { kf.dur = Math.max(0, Number(e.target.value) || 0); });
+    $("pkf-mode").onchange = (e) => updatePkf((kf) => {
+      kf.mode = e.target.value;
+      if (kf.mode === "full" && !kf.layout) kf.layout = "card";
+      renderPersonInspector();
+    });
+    $("pkf-align").onchange = (e) => updatePkf((kf) => { kf.align = e.target.value; kf.layout = "card"; });
+    $("pkf-zoom").oninput = (e) => updatePkf((kf) => {
+      kf.zoom = Number(e.target.value);
+      $("pkf-zoom-val").textContent = `${kf.zoom.toFixed(2)}×`;
+    });
+    $("pkf-size").onchange = (e) => updatePkf((kf) => {
+      const v = Number(e.target.value);
+      if (v > 80) {
+        if (kf.mode === "panel") kf.width = v;
+        else kf.height = v;
+      }
+    });
+    $("pkf-radius").onchange = (e) => updatePkf((kf) => { kf.radius = Math.max(0, Number(e.target.value) || 0); });
+    $("btn-add-pkf").onclick = () => {
+      S.sb.person = S.sb.person || [];
+      S.sb.person.push({ t: Number(S.t.toFixed(2)), mode: "full", layout: "card", align: "left", zoom: 1.12, dur: 0.0 });
+      S.sb.person.sort((a, b) => Number(a.t || 0) - Number(b.t || 0));
+      S.selPkfIdx = S.sb.person.findIndex((x) => Math.abs(Number(x.t) - Number(S.t.toFixed(2))) < 0.02);
+      markDirty();
+      renderPersonInspector();
+      renderFrame(S.t, false);
+    };
+    $("btn-del-pkf").onclick = () => {
+      if (!S.sb.person || S.sb.person.length <= 1) { toast("至少保留 1 个起始人像关键帧"); return; }
+      S.sb.person.splice(S.selPkfIdx, 1);
+      S.selPkfIdx = Math.max(0, S.selPkfIdx - 1);
+      markDirty();
+      renderPersonInspector();
+      renderFrame(S.t, false);
+    };
+
+    // Audio bindings
+    const syncAud = (fn) => { S.sb.audio = S.sb.audio || {}; fn(S.sb.audio); markDirty(); };
+    $("aud-bgm-style").onchange = (e) => syncAud((a) => { a.bgm_style = e.target.value; });
+    $("aud-denoise").onchange = (e) => syncAud((a) => { a.voice_denoise = e.target.value; });
+    $("aud-bgm-vol").oninput = (e) => syncAud((a) => { a.bgm_volume = Number(e.target.value); $("aud-bgm-val").textContent = a.bgm_volume.toFixed(2); });
+    $("aud-sfx-vol").oninput = (e) => syncAud((a) => { a.sfx_volume = Number(e.target.value); $("aud-sfx-val").textContent = a.sfx_volume.toFixed(2); });
+    $("aud-policy").onchange = (e) => syncAud((a) => { a.sfx_policy = e.target.value; });
+
+    // Shortcuts
+    window.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        saveStoryboard().catch((err) => toast("保存失败: " + err.message));
+      } else if (e.code === "Space" && !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName)) {
+        e.preventDefault();
+        togglePlay();
+      }
+    });
+    window.addEventListener("resize", layoutStageViewport);
+  }
+
+  async function init() {
+    wireEvents();
+    const data = await fetch("/api/state").then((r) => r.json());
+    S.state = data;
+    S.sb = data.storyboard;
+
+    $("proj-name").textContent = data.project;
+    $("canvas-chip").textContent = `${data.canvas.aspect} · ${data.canvas.width}×${data.canvas.height} · ${data.duration.toFixed(1)}s`;
+    $("scrub").max = String(Math.max(0.1, data.duration));
+
+    // Populate catalogs
+    const tplSel = $("sc-template");
+    (data.catalog.effects || []).forEach((ef) => {
+      const opt = document.createElement("option");
+      opt.value = ef.id;
+      opt.textContent = `${ef.id} · ${ef.title}`;
+      tplSel.appendChild(opt);
+    });
+    const aesSel = $("meta-aesthetic");
+    Object.entries(data.catalog.aesthetics || {}).forEach(([k, v]) => {
+      const opt = document.createElement("option");
+      opt.value = k;
+      opt.textContent = `${v.name} (${k})`;
+      aesSel.appendChild(opt);
+    });
+    const bgmSel = $("aud-bgm-style");
+    (data.catalog.bgm_styles || []).forEach((st) => {
+      const opt = document.createElement("option");
+      opt.value = st;
+      opt.textContent = st;
+      bgmSel.appendChild(opt);
+    });
+
+    if (data.video_rel) {
+      personVideo.src = `/media/${data.video_rel}`;
+    }
+
+    layoutStageViewport();
+    renderScenesInspector();
+    renderSubtitlesInspector();
+    renderStyleInspector();
+    renderPersonInspector();
+    renderAudioInspector();
+    renderJobBox(data.render_job);
+    if (data.render_job && data.render_job.state === "running") startRenderPoll();
+
+    stageFrame.addEventListener("load", () => {
+      S.stageReady = true;
+      pushStoryboardToStage();
+      renderFrame(0.4);
+    });
+    if (stageFrame.contentDocument && stageFrame.contentDocument.readyState === "complete") {
+      S.stageReady = true;
+      pushStoryboardToStage();
+      renderFrame(0.4);
+    }
+  }
+
+  init().catch((err) => {
+    $("proj-name").textContent = "加载失败: " + err.message;
+  });
+})();
+</script>
+</body>
+</html>

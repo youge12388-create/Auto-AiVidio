@@ -8,8 +8,11 @@
 
 ## 核心特性一览
 
-- **交互式制作前偏好确认（Agent Skill Step 0）**：
-  - 投喂原片后先轻量确认 **画幅（默认 16:9 横屏 / 按需 9:16 竖屏）**、**5 大美学母版**、**3 档节奏密度（`curated` / `rich` / `ultra`）** 与 **真人出镜策略**，先对齐方向再开剪，杜绝盲剪返工。
+- **前置三闸口防返工交互（看图定风格 · 先定分镜 · 可视化微调工作台）**：
+  - **剪映粗剪 + SRT 直通快车道**：`prep --srt "<字幕.srt>"` 自动锁定人工粗剪节奏（跳过静音切除与 Whisper），几秒零错字建基；未剪毛坯片仍保留热词 ASR 与 `roughcut` 自动粗剪；
+  - **Gate A · 真实内容风格定调预演图（`lookdev`）**：用当前视频的真实出镜帧与真实口播金句，3–5 秒合成 4 套美学母版对比拼图 `output/style_preview.jpg`；支持 `--ref <对标视频或截图>` 自动抽帧提取明暗基调与主强调色生成复刻方案，告别文字盲猜与盲渲返工；
+  - **Gate B · 逐镜可读分镜确认表（`plan`）**：先导出 `storyboard_plan.md` 明列每镜时间戳、原话台词、人像/自有实录层、动效组件与音效点，支持按镜号点菜调整；
+  - **Gate C · 本地浏览器微调工作台（`studio`）**：启动 `127.0.0.1` 轻量可视化工作台，实时拖拽字幕 Y 轴、调整字号/错别字、元素缩放、动效时长、人像推镜与主强调色，满意后一键导出成片、三路独立音轨（`output/stems/{voice,bgm,sfx}.wav`）与剪映草稿。
 - **热词 ASR + 文本级口播粗剪 + 自动人脸构图**：
   - `prep --hotwords`（及项目 `hotwords.txt`）注入品牌词与术语，前置轻量滤波降噪大幅降低中英混杂错字；
   - `roughcut` 基于词级时间戳自动识别独立口癖、NG 卡壳重录句与超长气口，审定后一键重剪并无损重算字幕时间轴（自动备份 `cut_raw.mp4` 支持 `--restore` 一键回滚）；
@@ -20,9 +23,10 @@
 - **自有素材优先 + 多源无版权获取 + SHA-256 防复用台账**：
   - `match` 默认开启自有素材优先（`--own-dir` + `crop_pct` 裁切 + `saas_window` macOS 高定窗口封装），不乱塞无关外网空镜；
   - 静图一律走 **PIL 浮点 box 亚像素慢推**（默认 `1.5%/s`，硬上限 `2.0%/s`），`footage-ledger.json` 自动汇总 `meta.visual_reviews` 审片打分并按 SHA-256 严禁同片素材重复复用。
-- **广播级人声母带 + 5 套真实情绪 BGM + 23 类真实 CC0 Foley 实录**：
+- **广播级人声母带 + 5 套真实情绪 BGM + 36/36 全槽位真实商用 Foley 实录 + 融合 `vibe-motion/sound` 多源 Sound Skill**：
   - 自适应 STFT Wiener 先降噪后轻压 + `-15.5 dBFS` 广播校准 + True Peak `-1.1 dBFS` 安全限幅杜绝 AAC 削波；
-  - 内置 **36 类**微音效（本仓库 `assets/audio/custom/` 已直接附带 **23 类真实 CC0 Foley 物理/界面实录 WAV**，总计 < 1MB 开箱即用）+ 5 套真实无版权情绪 BGM（支持一键拉取），自带人声活跃闪避与 Vocal Pocket EQ 挖槽。
+  - 内置 **36 类**微音效已实现 **36/36 全实录覆盖**（`assets/audio/custom/*.wav`：22 类 Kenney CC0 + 1 类 Wikimedia CC0 + 10 类 Freesound CC0 + 3 类 Mixkit Free，总计约 3MB 开箱即用，0 合成音兜底）+ 5 套真实无版权情绪 BGM（支持一键拉取），自带人声活跃闪避与 Vocal Pocket EQ 挖槽；
+  - 融合 [`vibe-motion/sound`](https://github.com/vibe-motion/sound)（浙大猫学长）Sound Skill：内置可配置多源音效库优先级（`assets/audio/sfx_sources.json`：`Kenney -> Freesound -> Mixkit -> Pixabay`）、免 Key Freesound 并发口碑检索（下载量 / 评分人数 / 上传者描述 / 商用许可）、FFmpeg 声学包络质检（前导静音 / 峰值 / 尾音 / 12 格 ASCII 能量条）、`sfx autofill` / `--autofill-sfx` 一键自动解析分镜 `sfx_query` 并绑定至项目 `assets/sfx/`，以及 `--promote-slot` 全局槽位升级。
 - **长/短片双梯度 8 维 QA 门禁 + 接触表 + 剪映多轨草稿**：
   - 取消 60 秒短片豁免漏洞，新增短片防特效碎片化（`visual_restraint`）与动态分辨率校验；
   - 自动生成自适应横/竖屏比例的 `contact_sheet.jpg` / `contact_sheet.html` 一屏审片，并同步导出含独立 B-roll 轨、人像轨、纯净舞台轨、可编辑字幕轨、降噪人声轨、BGM 轨、双路 SFX 轨的剪映草稿。
@@ -61,8 +65,8 @@
 
 | 音频类型 | 覆盖规模 | 实际来源与版权许可 | 获取与生效方式 |
 | --- | --- | --- | --- |
-| **真实 Foley 物理/界面微音效** | **23 类**（已随仓自带） | **Kenney.nl CC0 1.0** 官方音效包（Interface Sounds / UI Audio / Impact Sounds / RPG Audio，22 类）+ **Wikimedia Commons CC0**（IBM Model M 机械键盘，1 类） | 已统一去静音、48kHz 标准化并随仓保存在 `assets/audio/custom/*.wav`（总计 < 1MB，开箱即用）；完整来源与许可见 [sfx_manifest.json](assets/audio/custom/sfx_manifest.json) |
-| **其余微音效** | **13 类**（共 36 类） | `src/koubo/audio.py` 内置多材质拟真合成引擎 + Round-Robin 物理微变体 | 首次渲染自动生成于 `assets/audio/v3/`；也可在 `assets/audio/custom/` 放入同名 `.wav/.mp3` 自动覆盖 |
+| **真实 Foley 物理/界面/转场微音效** | **36/36 全槽位实录**（已随仓自带） | **Kenney.nl CC0 1.0**（22 类）+ **Wikimedia Commons CC0**（1 类）+ **Freesound CC0**（10 类）+ **Mixkit Free**（3 类），全量免署名商用 | 已统一去静音、48kHz 标准化并随仓保存在 `assets/audio/custom/*.wav`（总计约 3MB，开箱即用）；完整来源与声学参数见 [sfx_manifest.json](assets/audio/custom/sfx_manifest.json) |
+| **Sound Skill 多源实录音效与自动配音闭环** | 百万级按需动态匹配 + 一键自动绑定 | **Kenney → Freesound（免 Key 口碑榜）→ Mixkit（免 Key 商用）→ Pixabay（本地池）**，融合 `vibe-motion/sound` 选材启发式 | 优先级与选材规则见 [sfx_sources.json](assets/audio/sfx_sources.json) 与 [skills/sound/SKILL.md](skills/sound/SKILL.md)；支持 `make_video.py sfx autofill projects/<name> [--bespoke]`、`match --autofill-sfx` 与 `render --autofill-sfx` 自动解析分镜 `sfx_query` / `"search:..."` 并绑定 |
 | **5 套真实情绪 BGM** | **5 首**（`clean_minimal` / `tech_groove` / `business_pulse` / `warm_story` / `cinematic_epic`） | **Archive.org · Kevin MacLeod (incompetech.com)**，**CC-BY 3.0** 免费商用器乐曲库 | 完整来源直链登记在 [manifest.json](assets/audio/custom/manifest.json)；克隆仓库后执行 `python scripts/fetch_bgm.py` 一键下载转码至 `assets/audio/custom/`（不下载时引擎自动回退内置 5 套合成 BGM） |
 
 ---
@@ -229,26 +233,30 @@ cp .env.example .env
 # 0. 查看全量 51 套特效、36 类音效（含 23 类真实 CC0 Foley）、渠道与共享池库存
 .venv\Scripts\python.exe make_video.py catalog --verbose
 
-# 1. 预处理：静音切除 + 热词 ASR 转写 + YuNet 多帧自动人脸构图定位
+# 1. 预处理（方式 A：剪映粗剪 + SRT 直通，保留人情味气口与零错字；方式 B：原始毛坯热词 ASR）
+.venv\Scripts\python.exe make_video.py prep projects/my_video --srt "D:\path\to\cut.srt"
+# 或未粗剪毛坯素材：
 .venv\Scripts\python.exe make_video.py prep projects/my_video --noise-db=-32dB --hotwords "品牌词,术语"
-
-# 1.5 (按需) 文本级口播粗剪：识别口癖/NG重录/长停顿并无损重算字幕时间轴（自动备份 cut_raw.mp4 可 --restore 回滚）
 .venv\Scripts\python.exe make_video.py roughcut projects/my_video
 .venv\Scripts\python.exe make_video.py roughcut projects/my_video --apply
 
-# 2. 自有优先内容匹配（确需外网补充时按需加 --external-stock 或精准调 stock / capture）
-.venv\Scripts\python.exe make_video.py match projects/my_video --own-dir "<自有素材目录>" --pacing rich
-.venv\Scripts\python.exe make_video.py stock projects/my_video --query "modern office team" --kind video --count 3 --aggregate --promote
-.venv\Scripts\python.exe make_video.py capture projects/my_video --url "https://example.com" --name official_evidence
+# 2. Gate A：3-5 秒生成真实内容风格预演图（支持 --ref 拖入对标视频/截图反推配色）
+.venv\Scripts\python.exe make_video.py lookdev projects/my_video --ref "D:\path\to\reference.mp4"
 
-# 3. 编写 storyboard.json（及可选轻量 custom_stage.js/css）后校验 SHA-256 防复用与审片台账
+# 3. Gate B：自有优先内容匹配（可加 --autofill-sfx 同步拉取项目专属外部实录音效）+ 导出逐镜可读分镜确认表
+.venv\Scripts\python.exe make_video.py match projects/my_video --own-dir "<自有素材目录>" --pacing curated
+.venv\Scripts\python.exe make_video.py sfx autofill projects/my_video --license cc0
+.venv\Scripts\python.exe make_video.py plan projects/my_video --pacing curated --aesthetic saas_violet
+
+# 4. 编写 storyboard.json（及可选轻量 custom_stage.js/css）后校验 SHA-256 防复用与审片台账
 .venv\Scripts\python.exe make_video.py ledger projects/my_video --strict
 
-# 4. Gate 1：渲染前 QA 预检 + 一屏审片接触表
+# 5. Gate C：渲染前 QA 预检 + 一屏审片接触表 + 可选本地浏览器可视化微调工作台
 .venv\Scripts\python.exe make_video.py verify projects/my_video --mode plan --strict
 .venv\Scripts\python.exe make_video.py sheet projects/my_video
+.venv\Scripts\python.exe make_video.py studio projects/my_video
 
-# 5. Gate 2：完整渲染成片 + 剪映独立多轨草稿 + 8 维全量 QA 验收
+# 6. 最终导出：成片 MP4 + 三路独立音轨 (output/stems/) + 剪映独立多轨草稿 + 8 维全量 QA 验收
 .venv\Scripts\python.exe make_video.py render projects/my_video --with-draft --draft-name my_video_draft --verify
 ```
 
@@ -258,34 +266,42 @@ cp .env.example .env
 
 ```text
 Auto-AiVidio/
-├── skills/auto-aividio/SKILL.md   # 标准跨 Agent Skill（含 Step 0 交互式偏好确认）
-├── make_video.py                  # 统一命令行入口（12 个子命令）
-├── AGENTS.md                      # 混合制生产铁律与 8 步闭环 SOP
+├── skills/
+│   ├── auto-aividio/SKILL.md      # 标准跨 Agent Skill（前置三闸口防返工交互 SOP）
+│   └── sound/SKILL.md             # 融合 vibe-motion/sound 的多源动效音效选材与质检 Skill
+├── make_video.py                  # 统一命令行入口（16 个子命令，含 sfx 多源音效子命令组）
+├── AGENTS.md                      # 混合制生产铁律与前置三闸口闭环 SOP
 ├── scripts/
 │   └── fetch_bgm.py               # 一键拉取 5 首 CC-BY 3.0 真实情绪 BGM
 ├── docs/
 │   ├── aesthetic-bible.md         # 高定视频审美圣经（5 大母版与克制定律）
 │   └── director-playbook.md       # 导演编排法则与叙事/3D 空间镜头原语
 ├── templates/
-│   ├── stage.html                 # 共享高定动态舞台（51 套原语 + KouboStage 插件接口 + 横竖屏适配）
+│   ├── stage.html                 # 共享高定动态舞台（51 套原语 + 插件接口 + 自定义色板 + 元素缩放 + 横竖屏）
+│   ├── studio.html                # 本地浏览器可视化微调工作台 UI
 │   └── showcase_3d.html           # 高定审美母版与 3D 原语交互式预览画廊
 ├── assets/
 │   ├── models/                    # 232KB OpenCV YuNet 人脸定位 ONNX 模型
-│   ├── audio/custom/              # 23 类真实 CC0 Foley WAV + sfx_manifest.json + BGM manifest.json
+│   ├── audio/sfx_sources.json     # Sound Skill 多源音效库优先级（Kenney/Freesound/Mixkit/Pixabay）与选材规则
+│   ├── audio/custom/              # 36/36 全槽位真实商用 Foley WAV + sfx_manifest.json + BGM manifest.json
 │   └── broll_library/             # 本地共享免版权空镜素材池规范
 ├── src/koubo/
 │   ├── face.py                    # OpenCV YuNet（及 YCrCb 兜底）多帧自动人脸构图定位
-│   ├── asr.py                     # 支持 --hotwords / hotwords.txt 与前置滤波降噪的本地转写
+│   ├── asr.py                     # 剪映/人工 SRT 零耗时直通导入 + 热词降噪本地转写
 │   ├── roughcut.py                # 基于词级时间戳的文本级口播粗剪与无损字幕重算
+│   ├── lookdev.py                 # 前置真实内容风格定调预演图 + 对标视频/截图抽色复刻
+│   ├── planner.py                 # 逐镜可读分镜确认表 storyboard_plan.md/json 生成器
+│   ├── studio.py                  # 本地 127.0.0.1 可视化微调工作台服务端（Range 视频流 + 在线保存 + 一键导出）
 │   ├── matcher.py                 # 自有素材优先拆解与 51 套特效 / 36 类音效排期推荐
-│   ├── audio.py                   # 自适应 STFT Wiener 降噪母带、5 套 BGM、36 类微音效与 True Peak 限幅
+│   ├── sfx.py                     # 融合 vibe-motion/sound 的多源动效音效检索、口碑筛选、声学包络质检与标准化安装
+│   ├── audio.py                   # 自适应 STFT Wiener 降噪母带、5 套 BGM、36 类微音效、项目专属 assets/sfx/、True Peak 限幅与三路分轨导出
 │   ├── media.py                   # 原生 media_clips 4 态布局、PIL 亚像素推镜与 saas_window 封装
 │   ├── stock.py / receipts.py     # 多渠道无版权视频/图检索与 Playwright 2× DPI 网页实拍
 │   ├── ledger.py                  # SHA-256 防复用台账、assets/own 扫描与 visual_reviews 汇总
-│   ├── graphics.py / compose.py   # 插件注入透明叠层渲染、横竖屏四层合成与 Punch Zoom
+│   ├── graphics.py / compose.py   # 插件注入透明叠层渲染、字幕位置字号微调、横竖屏四层合成与 Punch Zoom
 │   ├── jianying.py                # 剪映专业版独立多轨草稿导出
 │   └── qa.py                      # 长/短片双梯度 8 维自动化 QA 门禁与审片接触表
-└── tests/test_hybrid_engine.py    # 17 项全链路自动化单元测试套件
+└── tests/test_hybrid_engine.py    # 全链路自动化单元测试套件
 ```
 
 ---
@@ -304,6 +320,7 @@ Auto-AiVidio/
 - [ArtCog/chatmonteur](https://github.com/ArtCog/chatmonteur)（MIT）
 - [iart-ai/b-roll-skills](https://github.com/iart-ai/b-roll-skills)
 - [nateherkai/herk-edit-kit](https://github.com/nateherkai/herk-edit-kit)
+- [vibe-motion/sound](https://github.com/vibe-motion/sound)（浙大猫学长 · Sound Skill 动效音效检索与人类反馈选材方法论）
 - [Kenney.nl](https://kenney.nl/)（CC0 1.0 真实物理/界面 Foley 音效包）
 - [Kevin MacLeod / incompetech.com](https://incompetech.com/)（CC-BY 3.0 情绪背景音乐）
 - [OpenCV Zoo · YuNet](https://github.com/opencv/opencv_zoo)（MIT 人脸检测模型）

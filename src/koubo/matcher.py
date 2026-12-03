@@ -13,6 +13,7 @@ from typing import Any
 from .audio import get_custom_audio_summary
 from .media import IMAGE_EXTS, VIDEO_EXTS
 from .receipts import capture_topic_receipt
+from .sfx import get_sfx_sources_status, resolve_motion_cue_query
 from .stock import (
     available_providers,
     fetch_stock_assets,
@@ -249,12 +250,14 @@ def get_engine_capabilities() -> dict[str, Any]:
     local_vids = list_local_library_assets(kind="video")
     local_imgs = list_local_library_assets(kind="image")
     custom_audio = get_custom_audio_summary()
+    sfx_sources = get_sfx_sources_status()
     return {
         "stage_effects_count": len(STAGE_EFFECT_CATALOG),
         "stage_effects": STAGE_EFFECT_CATALOG,
         "sfx_count": len(SFX_CATALOG),
         "sfx_catalog": SFX_CATALOG,
         "custom_audio": custom_audio,
+        "sfx_sources": sfx_sources,
         "bgm_styles": ["tech_groove", "business_pulse", "warm_story", "cinematic_epic", "clean_minimal"],
         "pacing_modes": {
             "rich": "丰沛快节奏（每 3.5-5s 切换素材/特效，高频语义点睛微音效 + 人声自动闪避）",
@@ -264,6 +267,7 @@ def get_engine_capabilities() -> dict[str, Any]:
         "providers_ready": {
             "video": available_providers(kind="video"),
             "image": available_providers(kind="image"),
+            "sfx": available_providers(kind="sfx"),
             "web_receipt": ["playwright_2x_dpi_url", "wikipedia_auto_topic_card"],
         },
         "local_library": {
@@ -427,6 +431,7 @@ def analyze_content_slots(
     # 2. 为每一槽匹配多维中英检索词、素材形态（full/overlay/right_panel/bg_dim）与 42 套特效
     layout_cycle = ["full", "overlay", "right_panel", "bg_dim"]
     used_templates: list[str] = []
+    custom_sfx_set = set(get_custom_audio_summary().get("custom_sfx") or [])
     enriched: list[dict[str, Any]] = []
 
     for idx, slot in enumerate(raw_slots):
@@ -474,6 +479,7 @@ def analyze_content_slots(
             prefer_kind = "image"
             prefer_layout = "overlay" if tpl in ("person_callout", "floating_wing_badges") else "right_panel"
 
+        sfx_hint = resolve_motion_cue_query(sfx)
         enriched.append({
             "slot_index": idx,
             "start": slot["start"],
@@ -494,6 +500,11 @@ def analyze_content_slots(
                 "template": tpl,
                 "theme": "dark" if idx % 3 != 1 else "light",
                 "sfx": sfx,
+                "sfx_source": "custom_cc0_foley" if sfx in custom_sfx_set else "synth_fallback",
+                "sfx_search_hint": {
+                    "query": sfx_hint["query"],
+                    "max_dur": sfx_hint["max_dur"],
+                },
             },
         })
 

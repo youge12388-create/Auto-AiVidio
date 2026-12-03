@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,10 @@ from .config import resolve_ffmpeg_binaries
 
 _TRAILING_PUNCT_RE = re.compile(r"[，。！？、；：,.!?;:\s]+$")
 _SPLIT_PUNCT_CHARS = set("，。！？；：,.!?;")
+_SRT_TIME_RE = re.compile(
+    r"(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})"
+)
+_SRT_TAG_RE = re.compile(r"<[^>]+>|\{[^}]+\}")
 
 
 def _extract_audio_f32_16k(video_path: Path, denoise: bool = True) -> np.ndarray:
@@ -227,4 +232,189 @@ def transcribe_video(
         "segments_count": len(segments_data),
         "subtitles_count": len(subtitles),
         "duration": round(info.duration, 3),
+    }
+
+
+def _decode_srt_bytes(raw: bytes) -> str:
+    for enc in ("utf-8-sig", "utf-8", "gb18030", "gbk", "utf-16"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
+def _hms_ms_to_sec(h: str, m: str, s: str, ms: str) -> float:
+    ms_val = int(ms.ljust(3, "0")[:3])
+    return int(h) * 3600.0 + int(m) * 60.0 + int(s) + ms_val / 1000.0
+
+
+def _split_long_srt_entry(start: float, end: float, text: str, max_chars: int) -> list[dict[str, Any]]:
+    """当显式开启 max_chars 拆行时，按标点或字数比例把超长 SRT 句拆分为短字幕条。"""
+    if max_chars <= 0 or _char_count(text) <= max_chars:
+        clean = _TRAILING_PUNCT_RE.sub("", text.strip())
+        return [{"start": round(start, 3), "end": round(end, 3), "text": clean}] if clean else []
+
+    raw_parts = [p.strip() for p in re.split(r"[，。！？；：,.!?;]+", text) if p.strip()]
+    merged: list[str] = []
+    for part in raw_parts:
+        if merged and _char_count(merged[-1] + " " + part) <= max_chars:
+            merged[-1] = merged[-1] + " " + part
+        else:
+            # 单个子句本身仍超长时对半切
+            cur = part
+            while _char_count(cur) > max_chars and len(cur) >= 6:
+                cut = max(2, len(cur) // 2)
+                merged.append(cur[:cut].strip())
+                cur = cur[cut:].strip()
+            if cur:
+                merged.append(cur)
+
+    if not merged:
+        return []
+    weights = [max(1, _char_count(p)) for p in merged]
+    total_w = float(sum(weights))
+    dur = max(0.05, end - start)
+    cursor = start
+    out: list[dict[str, Any]] = []
+    for idx, (part, w) in enumerate(zip(merged, weights)):
+        seg_end = end if idx == len(merged) - 1 else cursor + dur * (w / total_w)
+        clean = _TRAILING_PUNCT_RE.sub("", part.strip())
+        if clean:
+            out.append({"start": round(cursor, 3), "end": round(max(cursor + 0.04, seg_end), 3), "text": clean})
+        cursor = seg_end
+    return out
+
+
+def parse_srt_text(
+    srt_text: str,
+    *,
+    strip_trailing_punct: bool = True,
+    max_chars: int = 0,
+) -> list[dict[str, Any]]:
+    """解析标准 SRT 字幕文本（兼容剪映导出、逗号/小数点毫秒、多行字幕与常见样式标签）。"""
+    normalized = srt_text.replace("\r\n", "\n").replace("\r", "\n")
+    blocks = re.split(r"\n\s*\n", normalized.strip())
+    entries: list[dict[str, Any]] = []
+
+    for block in blocks:
+        lines = [ln.strip() for ln in block.split("\n") if ln.strip()]
+        if not lines:
+            continue
+        ts_idx = -1
+        ts_match = None
+        for i, ln in enumerate(lines[:3]):
+            m = _SRT_TIME_RE.search(ln)
+            if m:
+                ts_idx = i
+                ts_match = m
+                break
+        if ts_match is None or ts_idx + 1 >= len(lines):
+            continue
+
+        st = _hms_ms_to_sec(*ts_match.groups()[:4])
+        ed = _hms_ms_to_sec(*ts_match.groups()[4:])
+        if ed <= st:
+            ed = st + 0.25
+
+        body_lines = [_SRT_TAG_RE.sub("", ln).strip() for ln in lines[ts_idx + 1 :]]
+        raw_text = " ".join(ln for ln in body_lines if ln).strip()
+        if not raw_text:
+            continue
+
+        if max_chars > 0:
+            entries.extend(_split_long_srt_entry(st, ed, raw_text, max_chars=max_chars))
+        else:
+            text_out = _TRAILING_PUNCT_RE.sub("", raw_text) if strip_trailing_punct else raw_text
+            text_out = text_out.strip()
+            if text_out:
+                entries.append({"start": round(st, 3), "end": round(ed, 3), "text": text_out})
+
+    entries.sort(key=lambda item: (item["start"], item["end"]))
+    return entries
+
+
+def import_srt_subtitles(
+    srt_path: str | Path,
+    out_dir: str | Path,
+    *,
+    duration: float | None = None,
+    max_chars: int = 0,
+    strip_trailing_punct: bool = True,
+) -> dict[str, Any]:
+    """直接导入剪映/人工校对好的 .srt 字幕，跳过 Whisper 转写并生成标准的 transcript/subtitles 文件。"""
+    src = Path(srt_path).resolve()
+    if not src.is_file():
+        raise FileNotFoundError(f"找不到 SRT 字幕文件: {src}")
+
+    out = Path(out_dir).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+
+    # 归档一份 input.srt 留在项目目录下方便追溯与回滚
+    archived_srt = out / "input.srt"
+    if src != archived_srt.resolve():
+        shutil.copy2(src, archived_srt)
+
+    raw_text = _decode_srt_bytes(src.read_bytes())
+    subtitles = parse_srt_text(
+        raw_text,
+        strip_trailing_punct=strip_trailing_punct,
+        max_chars=max_chars,
+    )
+    if not subtitles:
+        raise ValueError(f"SRT 文件中未解析到任何有效字幕条目: {src}")
+
+    # 若提供了视频时长，温和钳位越界尾帧
+    if duration is not None and duration > 0:
+        clamped: list[dict[str, Any]] = []
+        for item in subtitles:
+            st = min(max(0.0, float(item["start"])), max(0.0, duration - 0.05))
+            ed = min(max(st + 0.05, float(item["end"])), duration)
+            clamped.append({"start": round(st, 3), "end": round(ed, 3), "text": item["text"]})
+        subtitles = clamped
+
+    segments_data: list[dict[str, Any]] = []
+    txt_lines: list[str] = []
+    for idx, item in enumerate(subtitles):
+        st = float(item["start"])
+        ed = float(item["end"])
+        text = str(item["text"])
+        segments_data.append(
+            {
+                "id": idx,
+                "start": round(st, 3),
+                "end": round(ed, 3),
+                "text": text,
+                "words": [],
+            }
+        )
+        txt_lines.append(f"[{st:06.2f}-{ed:06.2f}] {text}")
+
+    inferred_dur = round(
+        float(duration) if (duration is not None and duration > 0) else max(float(s["end"]) for s in subtitles),
+        3,
+    )
+    transcript_payload = {
+        "language": "zh",
+        "language_probability": 1.0,
+        "source": "srt",
+        "srt_file": archived_srt.name,
+        "duration": inferred_dur,
+        "segments": segments_data,
+    }
+
+    (out / "transcript.json").write_text(
+        json.dumps(transcript_payload, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    (out / "transcript.txt").write_text("\n".join(txt_lines) + "\n", encoding="utf-8")
+    (out / "subtitles.json").write_text(
+        json.dumps(subtitles, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+
+    return {
+        "source": "srt",
+        "srt_path": str(archived_srt),
+        "segments_count": len(segments_data),
+        "subtitles_count": len(subtitles),
+        "duration": inferred_dur,
     }

@@ -537,31 +537,105 @@ def _fetch_freesound(
     min_width: int = _MIN_WIDTH,
     raw_dir: Path | None = None,
 ) -> list[dict[str, Any]]:
-    lic_filter = '"Creative Commons 0" OR "Attribution"'
-    q = urllib.parse.urlencode({
-        "query": query,
-        "page_size": count,
-        "sort": "rating_desc",
-        "fields": "id,name,duration,license,username,url,previews",
-        "filter": f"license:({lic_filter})",
-    })
-    data = _get_json(f"https://freesound.org/apiv2/search/text/?{q}", headers={"Authorization": f"Token {key}"})
+    """使用融合后的 vibe-motion/sound 免 Key + API 混合检索器拉取 Freesound 音效（含下载数/评分/描述/许可）。"""
+    from .sfx import fetch_sfx_keys, save_sfx_index, search_freesound
+
+    rows = search_freesound(query, license_filter="by", sort="relevance", limit=count, pages=2)
+    if not rows:
+        return []
+    save_sfx_index(rows)
+    dl = fetch_sfx_keys([r["key"] for r in rows[:count]], out_dir, normalize=False)
+    by_key = {r["key"]: r for r in rows}
     entries: list[dict[str, Any]] = []
-    for i, r in enumerate(data.get("results", [])[:count]):
-        url = (r.get("previews") or {}).get("preview-hq-mp3")
-        f = _download(url, out_dir, f"freesound_{i + 1}", default_ext=".mp3") if url else None
-        if f:
-            lic = str(r.get("license", ""))
-            entries.append({
-                "file": str(f),
-                "provider": "freesound",
-                "license": lic,
-                "creator": r.get("username", ""),
-                "source": r.get("url", ""),
-                "name": r.get("name", ""),
-                "duration_sec": round(float(r.get("duration") or 0), 2),
-                "attribution_required": "zero" not in lic.lower() and "/cc0" not in lic.lower(),
-            })
+    for item in dl.get("items") or []:
+        if not item.get("ok"):
+            continue
+        src_meta = by_key.get(item["key"]) or {}
+        entries.append({
+            "file": item["file"],
+            "provider": "freesound",
+            "key": item["key"],
+            "license": item["license"],
+            "creator": item["author"],
+            "source": item["source_url"],
+            "name": item["title"],
+            "stats": src_meta.get("stats", ""),
+            "desc": src_meta.get("desc", ""),
+            "duration_sec": item["inspect"].get("duration_sec", src_meta.get("duration_sec", 0.0)),
+            "attribution_required": item["attribution_required"],
+        })
+    return entries
+
+
+def _fetch_kenney_sfx(
+    query: str,
+    kind: str,
+    count: int,
+    out_dir: Path,
+    key: str = "",
+    min_width: int = _MIN_WIDTH,
+    raw_dir: Path | None = None,
+) -> list[dict[str, Any]]:
+    if kind != "sfx":
+        return []
+    from .sfx import fetch_sfx_keys, save_sfx_index, search_kenney_local
+
+    rows = search_kenney_local(query, limit=count)
+    if not rows:
+        return []
+    save_sfx_index(rows)
+    dl = fetch_sfx_keys([r["key"] for r in rows[:count]], out_dir, normalize=False)
+    entries: list[dict[str, Any]] = []
+    for item in dl.get("items") or []:
+        if not item.get("ok"):
+            continue
+        entries.append({
+            "file": item["file"],
+            "provider": "kenney",
+            "key": item["key"],
+            "license": item["license"],
+            "creator": item["author"],
+            "source": item["source_url"],
+            "name": item["title"],
+            "duration_sec": item["inspect"].get("duration_sec", 0.0),
+            "attribution_required": False,
+        })
+    return entries
+
+
+def _fetch_mixkit_sfx(
+    query: str,
+    kind: str,
+    count: int,
+    out_dir: Path,
+    key: str = "",
+    min_width: int = _MIN_WIDTH,
+    raw_dir: Path | None = None,
+) -> list[dict[str, Any]]:
+    if kind != "sfx":
+        return []
+    from .sfx import fetch_sfx_keys, save_sfx_index, search_mixkit
+
+    rows = search_mixkit(query, limit=count)
+    if not rows:
+        return []
+    save_sfx_index(rows)
+    dl = fetch_sfx_keys([r["key"] for r in rows[:count]], out_dir, normalize=False)
+    entries: list[dict[str, Any]] = []
+    for item in dl.get("items") or []:
+        if not item.get("ok"):
+            continue
+        entries.append({
+            "file": item["file"],
+            "provider": "mixkit",
+            "key": item["key"],
+            "license": item["license"],
+            "creator": item["author"],
+            "source": item["source_url"],
+            "name": item["title"],
+            "duration_sec": item["inspect"].get("duration_sec", 0.0),
+            "attribution_required": False,
+        })
     return entries
 
 
@@ -943,19 +1017,24 @@ _FETCHERS = {
     "archive": _fetch_archive,
     "pexels": _fetch_pexels,
     "pixabay": _fetch_pixabay,
+    "kenney": _fetch_kenney_sfx,
     "freesound": _fetch_freesound,
+    "mixkit": _fetch_mixkit_sfx,
 }
 
 
 def available_providers(kind: str = "image", forced: str | None = None, include_local: bool = True) -> list[str]:
+    from .sfx import resolve_source_priority
+
+    sfx_priority = [p for p in resolve_source_priority() if p in ("kenney", "freesound", "mixkit")]
     order = {
         "image": (["local"] if include_local else []) + ["pexels", "pixabay", "openverse", "wikimedia", "nasa"],
         "video": (["local"] if include_local else []) + ["pexels", "pixabay", "wikimedia", "nasa", "archive"],
-        "sfx": (["local"] if include_local else []) + ["freesound"],
+        "sfx": (["local"] if include_local else []) + (sfx_priority or ["kenney", "freesound", "mixkit"]),
     }.get(kind, [])
     if forced:
         order = [forced] if forced in order else []
-    free_providers = {"openverse", "wikimedia", "nasa", "archive"}
+    free_providers = {"openverse", "wikimedia", "nasa", "archive", "kenney", "freesound", "mixkit"}
     result: list[str] = []
     for p in order:
         if p == "local":

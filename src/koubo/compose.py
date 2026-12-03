@@ -499,7 +499,7 @@ class _MaskCache:
 
 
 class _SubtitleRenderer:
-    """使用 PIL 渲染高定双模字幕图层（pill 无描边深邃胶囊 / cinema 无框电影光学暗托）。"""
+    """使用 PIL 渲染高定双模字幕图层（pill 无描边深邃胶囊 / cinema 无框电影光学暗托，支持工作台位置与字号微调）。"""
 
     def __init__(
         self,
@@ -507,12 +507,21 @@ class _SubtitleRenderer:
         canvas_h: int,
         font_path: str = DEFAULT_FONT_PATH,
         style: str = "pill",
+        font_size: int | None = None,
+        bottom_margin: int | None = None,
+        y_offset: int = 0,
+        hidden: bool = False,
     ) -> None:
         self.canvas_w = canvas_w
         self.canvas_h = canvas_h
         self.is_portrait = canvas_h > canvas_w
         self.style = style if style in ("pill", "cinema") else "pill"
-        if self.is_portrait:
+        self.hidden = bool(hidden)
+        self.bottom_margin_override = int(bottom_margin) if bottom_margin is not None else None
+        self.y_offset = int(y_offset or 0)
+        if font_size is not None and int(font_size) >= 18:
+            self.font_size = int(_clamp(float(font_size), 22.0, 88.0))
+        elif self.is_portrait:
             self.font_size = 44 if self.style == "pill" else 46
         else:
             self.font_size = 41 if self.style == "pill" else 43
@@ -542,7 +551,7 @@ class _SubtitleRenderer:
         return (text[:best_pos].strip() + "\n" + text[best_pos:].strip()).strip()
 
     def render_overlay(self, frame: np.ndarray, text: str | None) -> None:
-        if not text:
+        if not text or self.hidden:
             return
 
         if text != self._last_text or self._last_patch is None:
@@ -643,8 +652,10 @@ class _SubtitleRenderer:
             bgr = rgba[:, :, [2, 1, 0]].astype(np.float32)
             alpha = (rgba[:, :, 3:4].astype(np.float32)) / 255.0
 
+            if self.bottom_margin_override is not None:
+                bottom_margin = self.bottom_margin_override
             x0 = max(0, (self.canvas_w - bw) // 2)
-            y0 = max(0, self.canvas_h - bottom_margin - bh)
+            y0 = int(_clamp(float(self.canvas_h - bottom_margin - bh + self.y_offset), 0.0, float(max(0, self.canvas_h - bh))))
             self._last_text = text
             self._last_patch = (x0, y0, bgr, alpha)
 
@@ -659,6 +670,32 @@ class _SubtitleRenderer:
         roi = frame[y0:y1, x0:x1].astype(np.float32)
         blended = roi * (1.0 - alpha[:ph, :pw]) + bgr[:ph, :pw] * alpha[:ph, :pw]
         frame[y0:y1, x0:x1] = np.clip(blended, 0, 255).astype(np.uint8)
+
+
+def _build_subtitle_renderer(cw: int, ch: int, meta: dict[str, Any], aesthetic: str) -> _SubtitleRenderer:
+    """从 meta.subtitle / meta.subtitle_style 构建字幕渲染器，支持工作台位置与字号微调。"""
+    sub_cfg = meta.get("subtitle") if isinstance(meta.get("subtitle"), dict) else {}
+    style = str(
+        sub_cfg.get("style")
+        or meta.get("subtitle_style")
+        or ("cinema" if aesthetic == "cinema_atelier" else "pill")
+    ).strip().lower()
+    raw_fs = sub_cfg.get("font_size", meta.get("subtitle_font_size"))
+    font_size = int(raw_fs) if raw_fs is not None and str(raw_fs).strip() != "" else None
+    raw_bm = sub_cfg.get("bottom_margin", meta.get("subtitle_bottom_margin"))
+    bottom_margin = int(raw_bm) if raw_bm is not None and str(raw_bm).strip() != "" else None
+    raw_yo = sub_cfg.get("y_offset", meta.get("subtitle_y_offset", 0))
+    y_offset = int(raw_yo) if raw_yo is not None and str(raw_yo).strip() != "" else 0
+    hidden = bool(sub_cfg.get("hidden", meta.get("subtitle_hidden", False)))
+    return _SubtitleRenderer(
+        cw,
+        ch,
+        style=style,
+        font_size=font_size,
+        bottom_margin=bottom_margin,
+        y_offset=y_offset,
+        hidden=hidden,
+    )
 
 
 def _find_subtitle(subtitles: list[dict[str, Any]], t: float) -> str | None:
@@ -965,7 +1002,6 @@ def export_stills(
     aesthetic = str(meta.get("aesthetic", "saas_violet")).strip().lower()
     default_tb = 0 if (aesthetic == "cinema_atelier" or meta.get("chrome") == "none") else TOP_BAR_HEIGHT
     topbar_h = int(meta.get("topbar_height", default_tb))
-    sub_style = str(meta.get("subtitle_style") or ("cinema" if aesthetic == "cinema_atelier" else "pill")).lower()
     face = load_project_face(proj, storyboard)
     stage_html_path = _resolve_stage_html(proj, storyboard)
     info = probe_video(cut_path)
@@ -975,7 +1011,7 @@ def export_stills(
     valid_times = [round(_clamp(t, 0.0, max(0.0, duration - 0.04)), 3) for t in times]
     timeline = _build_person_timeline(storyboard, src_w, src_h, cw, ch, topbar_h=topbar_h, face_override=face)
     mask_cache = _MaskCache()
-    sub_renderer = _SubtitleRenderer(cw, ch, style=sub_style)
+    sub_renderer = _build_subtitle_renderer(cw, ch, meta, aesthetic)
     media_track = MediaClipTrack(
         proj,
         storyboard,
@@ -1257,7 +1293,6 @@ def render_final_video(
     aesthetic = str(meta.get("aesthetic", "saas_violet")).strip().lower()
     default_tb = 0 if (aesthetic == "cinema_atelier" or meta.get("chrome") == "none") else TOP_BAR_HEIGHT
     topbar_h = int(meta.get("topbar_height", default_tb))
-    sub_style = str(meta.get("subtitle_style") or ("cinema" if aesthetic == "cinema_atelier" else "pill")).lower()
     face = load_project_face(proj, storyboard)
     stage_html_path = _resolve_stage_html(proj, storyboard)
 
@@ -1269,7 +1304,7 @@ def render_final_video(
 
     timeline = _build_person_timeline(storyboard, src_w, src_h, cw, ch, topbar_h=topbar_h, face_override=face)
     mask_cache = _MaskCache()
-    sub_renderer = _SubtitleRenderer(cw, ch, style=sub_style)
+    sub_renderer = _build_subtitle_renderer(cw, ch, meta, aesthetic)
     media_track = MediaClipTrack(
         proj,
         storyboard,
@@ -1296,8 +1331,8 @@ def render_final_video(
     enc_log = out_dir / "encode.ffmpeg.log"
     stage_log = assets_dir / "stage_encode.ffmpeg.log"
 
-    # 1. 先混音生成：自适应降噪人声 + 挖槽闪避多情绪 BGM + 内容驱动克制微音效
-    audio_report = render_mixed_audio(cut_path, storyboard, mixed_wav, duration=duration)
+    # 1. 先混音生成：自适应降噪人声 + 挖槽闪避多情绪 BGM + 内容驱动克制微音效（支持项目 assets/sfx/）
+    audio_report = render_mixed_audio(cut_path, storyboard, mixed_wav, duration=duration, project_dir=proj)
     vm = audio_report.get("voice_metrics") or {}
     v_mast = vm.get("mastered") or {}
     print(
@@ -1431,6 +1466,7 @@ def render_final_video(
     return {
         "output_path": str(out_mp4),
         "stage_clean_path": str(stage_mp4),
+        "stems": audio_report.get("stems") or {},
         "audio_report": audio_report,
         "frames": written_frames,
         "broll_clips_count": len(media_track.clips),

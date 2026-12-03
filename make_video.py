@@ -1,4 +1,4 @@
-"""AI 口播全自动定制剪辑工具命令行入口：prep | roughcut | match | stock | capture | catalog | ledger | stills | sheet | verify | render | draft。"""
+"""AI 口播全自动定制剪辑工具命令行入口：prep | roughcut | lookdev | plan | match | stock | sfx | capture | catalog | ledger | stills | sheet | verify | studio | render | draft。"""
 
 from __future__ import annotations
 
@@ -14,19 +14,30 @@ SRC_DIR = ROOT_DIR / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from koubo.asr import transcribe_video  # noqa: E402
+from koubo.asr import import_srt_subtitles, transcribe_video  # noqa: E402
 from koubo.compose import export_stills, render_final_video  # noqa: E402
 from koubo.config import resolve_ffmpeg_binaries  # noqa: E402
 from koubo.face import detect_video_face  # noqa: E402
 from koubo.jianying import export_jianying_draft  # noqa: E402
 from koubo.ledger import build_footage_ledger  # noqa: E402
+from koubo.lookdev import DEFAULT_LOOKDEV_STYLES, generate_style_previews  # noqa: E402
 from koubo.matcher import get_engine_capabilities, match_project_assets  # noqa: E402
+from koubo.planner import build_storyboard_plan  # noqa: E402
 from koubo.probe import probe_video  # noqa: E402
 from koubo.qa import generate_contact_sheet, run_qa_audit  # noqa: E402
 from koubo.receipts import capture_topic_receipt, capture_web_receipt  # noqa: E402
 from koubo.roughcut import analyze_roughcut, apply_roughcut, restore_roughcut  # noqa: E402
+from koubo.sfx import (  # noqa: E402
+    autofill_project_sfx,
+    fetch_sfx_keys,
+    get_sfx_sources_status,
+    inspect_sfx_audio,
+    resolve_motion_cue_query,
+    search_sfx,
+)
 from koubo.silence import cut_silences  # noqa: E402
 from koubo.stock import fetch_public_clip_ytdlp, fetch_stock_assets, seed_local_library_from_workspace  # noqa: E402
+from koubo.studio import run_studio_server  # noqa: E402
 
 
 def _extract_mid_frame(video_path: Path, out_jpg: Path, duration: float) -> None:
@@ -56,33 +67,55 @@ def cmd_prep(args: argparse.Namespace) -> None:
     if not input_path.is_file():
         raise FileNotFoundError(f"找不到输入视频: {input_path}")
 
-    print(f"[prep] 1/4 探测原片: {input_path}")
+    srt_path: Path | None = None
+    if args.srt:
+        srt_path = Path(args.srt).resolve()
+    elif (not args.no_srt) and (proj / "input.srt").is_file():
+        srt_path = (proj / "input.srt").resolve()
+
+    # 使用剪映人工粗剪 + SRT 直通时，默认关闭自动静音切除，确保原片与 SRT 时间轴 100% 锁定对齐
+    effective_no_cut = bool(args.no_cut or (srt_path is not None and not args.force_cut))
+
+    print(f"[prep] 1/5 探测原片: {input_path}")
     info = probe_video(input_path)
     (proj / "probe.json").write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"       原片信息: {info['width']}x{info['height']} @ {info['fps']}fps, 时长 {info['duration']:.2f}s")
 
     cut_path = proj / "cut.mp4"
-    print(f"[prep] 2/4 静音切除 (no_cut={args.no_cut}, noise_db={args.noise_db}) -> {cut_path}")
-    cut_res = cut_silences(input_path, cut_path, noise_db=args.noise_db, no_cut=args.no_cut)
+    mode_desc = "保留人工粗剪时间轴 (SRT直通)" if (srt_path is not None and effective_no_cut) else f"no_cut={effective_no_cut}, noise_db={args.noise_db}"
+    print(f"[prep] 2/5 静音与原片准备 ({mode_desc}) -> {cut_path}")
+    cut_res = cut_silences(input_path, cut_path, noise_db=args.noise_db, no_cut=effective_no_cut)
     (proj / "cut_report.json").write_text(
         json.dumps(cut_res, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     print(
-        f"       静音处理完成: 原长 {cut_res['original_duration']:.2f}s -> 现长 {cut_res['cut_duration']:.2f}s "
+        f"       原片处理完成: 原长 {cut_res['original_duration']:.2f}s -> 现长 {cut_res['cut_duration']:.2f}s "
         f"(保留 {len(cut_res['keep_intervals'])} 段)"
     )
 
-    print(f"[prep] 3/5 本地 ASR 转写 ({args.model}, hotwords={bool(args.hotwords)})...")
-    asr_res = transcribe_video(
-        cut_path,
-        proj,
-        model_size=args.model,
-        hotwords=args.hotwords,
-        denoise_asr=not args.no_denoise_asr,
-    )
-    print(
-        f"       转写完成: {asr_res['segments_count']} 句，切分 {asr_res['subtitles_count']} 条字幕"
-    )
+    if srt_path is not None:
+        print(f"[prep] 3/5 剪映/人工 SRT 字幕直通导入（跳过 Whisper 转写）: {srt_path}")
+        asr_res = import_srt_subtitles(
+            srt_path,
+            proj,
+            duration=float(cut_res["cut_duration"]),
+            max_chars=int(args.srt_max_chars or 0),
+        )
+        print(
+            f"       SRT 导入完成: {asr_res['subtitles_count']} 条精准字幕 (已归档 {asr_res['srt_path']})"
+        )
+    else:
+        print(f"[prep] 3/5 本地 ASR 转写 ({args.model}, hotwords={bool(args.hotwords)})...")
+        asr_res = transcribe_video(
+            cut_path,
+            proj,
+            model_size=args.model,
+            hotwords=args.hotwords,
+            denoise_asr=not args.no_denoise_asr,
+        )
+        print(
+            f"       转写完成: {asr_res['segments_count']} 句，切分 {asr_res['subtitles_count']} 条字幕"
+        )
 
     frame_mid = proj / "frame_mid.jpg"
     print(f"[prep] 4/5 抽取中间帧 -> {frame_mid}")
@@ -98,6 +131,57 @@ def cmd_prep(args: argparse.Namespace) -> None:
             f"conf={face_res['confidence']}): meta.face = {json.dumps(face_res['face'])}"
         )
     print("[prep] 全部预处理步骤已完成。")
+
+
+def cmd_lookdev(args: argparse.Namespace) -> None:
+    proj = Path(args.project).resolve()
+    styles = [s.strip() for s in args.styles.split(",") if s.strip()] if args.styles else list(DEFAULT_LOOKDEV_STYLES)
+    ref_tag = f", ref={args.ref}" if args.ref else ""
+    print(f"[lookdev] 正在用真实出镜帧与真实口播文案渲染风格预演图 (styles={','.join(styles)}{ref_tag})...")
+    res = generate_style_previews(
+        proj,
+        styles=styles,
+        aspect=args.aspect,
+        ref_path=args.ref,
+        brand=args.brand,
+        text_override=args.text,
+    )
+    print(
+        f"[lookdev] 风格定调预演图已生成 ({res['aspect']}, 共 {len(res['options'])} 套方案):\n"
+        f"          单屏对比拼图: {res['style_preview_jpg']}\n"
+        f"          交互预览网页: {res['style_preview_html']}\n"
+        f"          方案清单JSON: {res['manifest_path']}"
+    )
+    for opt in res["options"]:
+        print(f"  - 方案 {opt['code']} [{opt['key']}] {opt['name']} | {opt['tag']}")
+    if res.get("ref_analysis"):
+        ra = res["ref_analysis"]
+        print(
+            f"  [对标反推] 基调={ra['dominant_theme']} | 主强调色={ra['extracted_accent_hex']} | "
+            f"推荐母版={ra['recommended_base_aesthetic']} | 抽帧条={ra['ref_keyframes']}"
+        )
+
+
+def cmd_plan(args: argparse.Namespace) -> None:
+    proj = Path(args.project).resolve()
+    res = build_storyboard_plan(
+        proj,
+        pacing=args.pacing,
+        aesthetic=args.aesthetic,
+        aspect=args.aspect,
+        write=True,
+    )
+    print(
+        f"[plan] 可读分镜确认表已生成 (来源={res['source_mode']}, 共 {res['shots_count']} 镜 / "
+        f"{res['distinct_templates']} 种动效, 总时长 {res['total_duration']:.1f}s):\n"
+        f"       Markdown 分镜表: {res['plan_md_path']}\n"
+        f"       结构化清单 JSON: {res['plan_json_path']}"
+    )
+
+
+def cmd_studio(args: argparse.Namespace) -> None:
+    proj = Path(args.project).resolve()
+    run_studio_server(proj, host=args.host, port=args.port, open_browser=not args.no_open)
 
 
 def cmd_roughcut(args: argparse.Namespace) -> None:
@@ -160,11 +244,20 @@ def cmd_stills(args: argparse.Namespace) -> None:
 
 def cmd_render(args: argparse.Namespace) -> None:
     proj = Path(args.project).resolve()
+    if getattr(args, "autofill_sfx", False):
+        af = autofill_project_sfx(proj, license_filter="cc0", bespoke=False, bind=True)
+        print(
+            f"[sfx/autofill] 渲染前自动配音补齐: 规划 {af['tasks_planned']} 项 -> 完成 {af['resolved_count']} 项"
+            + ("（已回写 storyboard.json）" if af.get("storyboard_updated") else "")
+        )
     print(f"[render] 开始渲染成片: {proj}")
     res = render_final_video(proj, use_cache=not args.no_cache)
+    stems = res.get("stems") or {}
+    stems_line = f"         三路独立音轨: {stems['dir']} (voice.wav / bgm.wav / sfx.wav)\n" if stems.get("dir") else ""
     print(
         f"[render] 完成! 输出: {res['output_path']}\n"
         f"         纯净舞台轨: {res['stage_clean_path']}\n"
+        f"{stems_line}"
         f"         原生 B-roll 片段: {res.get('broll_clips_count', 0)} 段 | 共写入 {res['frames']} 帧 | 耗时 {res['elapsed_sec']}s\n"
         f"         成片规格: {res['probe']['width']}x{res['probe']['height']} @ {res['probe']['fps']}fps, "
         f"时长 {res['probe']['duration']:.2f}s"
@@ -305,6 +398,204 @@ def cmd_match(args: argparse.Namespace) -> None:
         f"        全局共享池累计沉淀: {s['local_library_total_after_promote']} 份素材\n"
         f"        排期方案文件: {plan['plan_path']}"
     )
+    if getattr(args, "autofill_sfx", False):
+        af = autofill_project_sfx(proj, license_filter="cc0", bespoke=True, max_clips=4, bind=True)
+        print(
+            f"[sfx/autofill] 已为本项目自动匹配专属外部实录音效: "
+            f"{af['resolved_count']}/{af['tasks_planned']} 项 -> {af['sfx_dir']}"
+        )
+        for it in af.get("items") or []:
+            ins = it.get("inspect") or {}
+            print(
+                f"        - {it['raw_cue']} -> {it.get('rel_path', it['chosen_key'])} "
+                f"[{it['provider']}/{it['license']}] env=[{ins.get('energy_sparkline', '')}]"
+            )
+
+
+def _resolve_sfx_out_dir(target: str) -> Path:
+    p = Path(target).resolve()
+    # 若传入的是项目目录（含 input.mp4/cut.mp4/storyboard.json/subtitles.json），自动落盘到 <project>/assets/sfx
+    is_proj = any((p / marker).is_file() for marker in ("input.mp4", "cut.mp4", "storyboard.json", "subtitles.json"))
+    if is_proj and p.name.lower() != "sfx":
+        return p / "assets" / "sfx"
+    return p
+
+
+def _print_sfx_search_rows(res: dict, show_urls: bool = False) -> None:
+    print(
+        f"[sfx] 查询: {res['query']!r} | 优先级: {' -> '.join(res['priority'])} | "
+        f"许可: {res['license_filter']} | 渠道状态: {json.dumps(res['source_status'], ensure_ascii=False)}"
+    )
+    if not res["candidates"]:
+        print("  (无匹配候选；可放宽 --max-dur、改用英文词或切换 --license by/any)")
+    for r in res["candidates"]:
+        warn_tag = f"  [!{','.join(r['warnings'])}]" if r.get("warnings") else ""
+        parts = [
+            f"{r['key']:14s}",
+            f"[{r['provider']:9s}]",
+            f"{r['dur']:>6s}",
+            f"{r['license']:<11s}",
+            f"{r.get('stats', ''):<18s}",
+            f"{r['title'][:36]}",
+        ]
+        if r.get("desc"):
+            parts.append(f"— {r['desc'][:72]}")
+        if warn_tag:
+            parts.append(warn_tag)
+        print("  " + " ".join(parts))
+        if show_urls and r.get("preview"):
+            print(f"      preview: {r['preview']}")
+    for err in res.get("errors") or []:
+        print(f"  [warn] {err}")
+
+
+def cmd_sfx(args: argparse.Namespace) -> None:
+    act = args.sfx_action
+    if act == "sources":
+        st = get_sfx_sources_status()
+        if args.json:
+            print(json.dumps(st, ensure_ascii=False, indent=2))
+            return
+        print(
+            f"=== Auto-AiVidio × vibe-motion/sound 音效源优先级配置 ===\n"
+            f"  • 配置文件: {st['config_path']}\n"
+            f"  • 默认优先级: {' -> '.join(st['search_priority'])}\n"
+            f"  • 纯外部优先级: {' -> '.join(st['external_search_priority'])}\n"
+            f"  • 默认商业许可策略: {st['default_license']} (支持 cc0 / by / any)\n"
+            f"  • 36 槽位实录覆盖: {st['real_foley_slots_count']}/{st['total_slots']} 实录 Foley | "
+            f"{st['synth_fallback_slots_count']} 槽位为合成兜底\n"
+            f"  • 待升级合成槽位: {', '.join(st['synth_fallback_slots']) or '(已全部实录覆盖)'}\n"
+            f"  • 各源就绪状态:"
+        )
+        for name, info in st["providers"].items():
+            mark = "✓" if info.get("ready") else "·"
+            extra = f", count={info['count']}" if "count" in info else ""
+            print(f"      {mark} {name:10s} [{info.get('mode')}{extra}]")
+        return
+
+    if act == "search":
+        res = search_sfx(
+            args.query,
+            sources=args.sources,
+            external_only=args.external,
+            license_filter=args.license,
+            sort=args.sort,
+            limit=args.limit,
+            page=args.page,
+            pages=args.pages,
+            min_dur=args.min_dur,
+            max_dur=args.max_dur,
+            aggregate=not args.first_hit,
+        )
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return
+        _print_sfx_search_rows(res, show_urls=args.urls)
+        return
+
+    if act == "match":
+        routed = resolve_motion_cue_query(args.cue)
+        eff_max_dur = args.max_dur if args.max_dur is not None else routed["max_dur"]
+        res = search_sfx(
+            routed["query"],
+            sources=args.sources,
+            external_only=args.external,
+            license_filter=args.license,
+            sort=args.sort,
+            limit=args.limit,
+            pages=args.pages,
+            min_dur=args.min_dur,
+            max_dur=eff_max_dur,
+        )
+        payload = {"cue": args.cue, "routed": routed, **res}
+        if args.json:
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+            return
+        print(
+            f"[sfx/match] 动效语义解析: {args.cue!r} -> query={routed['query']!r}, "
+            f"slot={routed['matched_slot']}, max_dur<={eff_max_dur}s ({routed['reason']})"
+        )
+        _print_sfx_search_rows(res, show_urls=args.urls)
+        return
+
+    if act == "get":
+        out_dir = _resolve_sfx_out_dir(args.target)
+        res = fetch_sfx_keys(
+            args.keys,
+            out_dir,
+            normalize=not args.raw,
+            trim_silence=not args.no_trim,
+            max_duration_sec=args.max_dur,
+            promote_slot=args.promote_slot,
+        )
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return
+        print(f"[sfx/get] 输出目录: {res['out_dir']} (成功 {res['succeeded']} / 失败 {res['failed']})")
+        for it in res["items"]:
+            if not it.get("ok"):
+                print(f"  ✗ {it['key']}: {it.get('error')}")
+                continue
+            ins = it["inspect"]
+            cred = f"  [{it['credit_note']}]" if it.get("credit_note") else "  [免署名]"
+            print(
+                f"  ✓ {it['filename']}  {ins['duration_sec']:.2f}s  "
+                f"onset={ins['onset_sec']:.2f}s peak={ins['peak_time_sec']:.2f}s tail={ins['tail_sec']:.2f}s  "
+                f"env=[{ins['energy_sparkline']}]  {it['license']}{cred}"
+            )
+        if res.get("credits_path"):
+            print(f"  版权清单: {res['credits_path']}")
+        if res.get("promoted_slot_path"):
+            print(f"  已升级全局槽位实录: {res['promoted_slot_path']}")
+        return
+
+    if act == "inspect":
+        reports = [inspect_sfx_audio(p) for p in args.files]
+        if args.json:
+            print(json.dumps(reports, ensure_ascii=False, indent=2))
+            return
+        for rep in reports:
+            print(
+                f"[sfx/inspect] {Path(rep['file']).name}\n"
+                f"  时长: {rep['duration_sec']:.3f}s (有效 {rep['active_duration_sec']:.3f}s | "
+                f"前导静音 {rep['leading_silence_sec']:.3f}s | 尾音 {rep['tail_sec']:.3f}s)\n"
+                f"  电平: active_RMS={rep['active_rms_db']:.1f} dBFS | peak={rep['peak_db']:.1f} dBFS @ {rep['peak_time_sec']:.3f}s | "
+                f"波峰因数 {rep['crest_factor_db']:.1f} dB\n"
+                f"  包络: [{rep['energy_sparkline']}]\n"
+                f"  诊断: {'；'.join(rep['advice'])}"
+            )
+        return
+
+    if act == "autofill":
+        proj = Path(args.project).resolve()
+        rep = autofill_project_sfx(
+            proj,
+            sources=args.sources,
+            license_filter=args.license,
+            bespoke=args.bespoke,
+            max_clips=args.max_clips,
+            bind=not args.no_bind,
+            dry_run=args.dry_run,
+        )
+        if args.json:
+            print(json.dumps(rep, ensure_ascii=False, indent=2))
+            return
+        print(
+            f"[sfx/autofill] 项目: {rep['project']} (来源: {rep['source_doc']}, 全局实录槽位: {rep['global_real_slots_count']}/36)\n"
+            f"               规划任务: {rep['tasks_planned']} 项 | 成功落地: {rep['resolved_count']} 项 | "
+            f"回写分镜: {'是' if rep['storyboard_updated'] else '否'} | dry_run={rep['dry_run']}"
+        )
+        for it in rep.get("items") or []:
+            ins = it.get("inspect") or {}
+            env_s = f" env=[{ins['energy_sparkline']}]" if ins.get("energy_sparkline") else ""
+            dur_s = f" {ins['duration_sec']:.2f}s" if ins.get("duration_sec") else ""
+            dest_s = it.get("rel_path") or it["chosen_key"]
+            print(f"  ✓ [{it['kind']}] {it['raw_cue']} -> {dest_s} ({it['chosen_key']} {it['license']}{dur_s}{env_s})")
+        for err in rep.get("errors") or []:
+            print(f"  [warn] {err}")
+        if rep.get("report_path"):
+            print(f"  报告路径: {rep['report_path']}")
+        return
 
 
 def cmd_catalog(args: argparse.Namespace) -> None:
@@ -313,14 +604,17 @@ def cmd_catalog(args: argparse.Namespace) -> None:
         print(f"[catalog] 已从工作区历史项目入库共享池: 视频 {seeded['videos']} 段, 图片 {seeded['images']} 张")
     caps = get_engine_capabilities()
     ca = caps.get("custom_audio") or {}
+    ss = caps.get("sfx_sources") or {}
     print(
         f"=== Auto-AiVidio 全量特效与多源素材能力清单 ===\n"
         f"  • 通用动态舞台特效原语: {caps['stage_effects_count']} 套 (+ 项目轻量 custom_stage.js/css 插件扩展)\n"
         f"  • 内置拟真与科技微音效: {caps['sfx_count']} 类 (其中 custom 真实 Foley 实录覆盖 {ca.get('custom_sfx_count', 0)} 类)\n"
+        f"  • Sound Skill 多源音效优先级: {' -> '.join(ss.get('search_priority') or [])} (make_video.py sfx)\n"
         f"  • 情绪背景音乐 BGM 曲库: {len(caps['bgm_styles'])} 套 ({', '.join(caps['bgm_styles'])} | custom 真实曲库 {ca.get('custom_bgm_count', 0)} 首)\n"
         f"  • 支持画幅规格: 16:9 横屏 (1920x1080) & 9:16 竖屏 (1080x1920, meta.aspect='9:16')\n"
         f"  • 就绪视频检索源: {', '.join(caps['providers_ready']['video'])}\n"
         f"  • 就绪图片检索源: {', '.join(caps['providers_ready']['image'])}\n"
+        f"  • 就绪音效检索源: {', '.join(caps['providers_ready'].get('sfx') or [])}\n"
         f"  • 全局共享池库存: 共 {caps['local_library']['total']} 份 "
         f"(视频 {caps['local_library']['videos']} / 图片 {caps['local_library']['images']})\n"
         f"  • 可选剪辑密度档位:"
@@ -395,8 +689,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="AI 内容驱动混合制口播剪辑引擎 (koubo)")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_prep = sub.add_parser("prep", help="探测原片、切除静音、热词 ASR 转写、抽帧并自动定位人脸")
+    p_prep = sub.add_parser("prep", help="探测原片、切除静音（或 SRT 直通保留人工粗剪节奏）、热词 ASR/SRT 导入、抽帧并自动定位人脸")
     p_prep.add_argument("project", help="项目目录，如 projects/my_video")
+    p_prep.add_argument("--srt", default=None, help="可选：直接导入剪映/人工校对好的 .srt 字幕文件（自动跳过 Whisper 与静音切除，保真人工气口与零错别字）")
+    p_prep.add_argument("--no-srt", action="store_true", help="即使项目目录存在 input.srt 也忽略，强制跑本地 Whisper ASR")
+    p_prep.add_argument("--srt-max-chars", type=int, default=0, help="可选：导入 SRT 时超过指定有效字数自动断句拆分（默认 0 保留剪映原断句）")
+    p_prep.add_argument("--force-cut", action="store_true", help="配合 --srt 强行再切静音（一般不建议，会改变原片时间轴）")
     p_prep.add_argument("--no-cut", action="store_true", help="跳过静音切除，直接复制 input.mp4")
     p_prep.add_argument("--noise-db", default="-35dB", help="静音检测阈值，默认 -35dB")
     p_prep.add_argument("--model", default="small", help="faster-whisper 模型尺寸，默认 small")
@@ -404,6 +702,29 @@ def build_parser() -> argparse.ArgumentParser:
     p_prep.add_argument("--no-denoise-asr", action="store_true", help="关闭 ASR 转写前的轻量滤波降噪")
     p_prep.add_argument("--no-face-detect", action="store_true", help="跳过多帧自动人脸构图定位")
     p_prep.set_defaults(func=cmd_prep)
+
+    p_ld = sub.add_parser("lookdev", help="前置风格定调：用真实出镜帧与真实文案 3 秒渲染多套风格预演图，支持拖入对标视频/截图反推配色")
+    p_ld.add_argument("project", help="项目目录，如 projects/my_video")
+    p_ld.add_argument("--styles", default=",".join(DEFAULT_LOOKDEV_STYLES), help="逗号分隔候选风格，默认 saas_violet,editorial_mono,wallstreet_gold,cinema_atelier（可填 all）")
+    p_ld.add_argument("--aspect", default=None, choices=["16:9", "9:16"], help="指定预演画幅（默认 16:9 横屏，按需 9:16 竖屏）")
+    p_ld.add_argument("--ref", default=None, help="可选：对标参考视频或截图路径，自动抽帧提取明暗基调与主强调色并生成复刻预演方案")
+    p_ld.add_argument("--brand", default=None, help="可选：自定义品牌印记文案")
+    p_ld.add_argument("--text", default=None, help="可选：未运行 prep 时直接传入几句真实文案用于预演")
+    p_ld.set_defaults(func=cmd_lookdev)
+
+    p_plan = sub.add_parser("plan", help="生成可供用户逐镜审阅与点菜修改的可读分镜确认表 storyboard_plan.md")
+    p_plan.add_argument("project", help="项目目录，如 projects/my_video")
+    p_plan.add_argument("--pacing", default="curated", choices=["curated", "rich", "ultra"], help="草拟分镜时的节奏档位，默认 curated")
+    p_plan.add_argument("--aesthetic", default=None, help="标注推荐美学母版")
+    p_plan.add_argument("--aspect", default=None, choices=["16:9", "9:16"], help="标注目标画幅")
+    p_plan.set_defaults(func=cmd_plan)
+
+    p_studio = sub.add_parser("studio", help="启动本地浏览器可视化微调工作台（在线调字幕位置/字号/错字、元素缩放、动效时长并一键导出成片与三路音轨）")
+    p_studio.add_argument("project", help="项目目录，如 projects/my_video")
+    p_studio.add_argument("--host", default="127.0.0.1", help="监听地址，默认仅本机 127.0.0.1")
+    p_studio.add_argument("--port", type=int, default=8765, help="端口，默认 8765（占用时自动换空闲端口）")
+    p_studio.add_argument("--no-open", action="store_true", help="仅启动服务，不自动打开系统浏览器")
+    p_studio.set_defaults(func=cmd_studio)
 
     p_rc = sub.add_parser("roughcut", help="基于 ASR 词级时间戳自动分析/切除口癖、NG 重录句与长气口，并同步重算字幕时间轴")
     p_rc.add_argument("project", help="项目目录，如 projects/my_video")
@@ -425,6 +746,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_render.add_argument("--no-cache", action="store_true", help="禁用静态图形帧缓存")
     p_render.add_argument("--with-draft", action="store_true", help="渲染后自动同步生成剪映草稿")
     p_render.add_argument("--draft-name", default=None, help="自定义剪映草稿名称")
+    p_render.add_argument("--autofill-sfx", action="store_true", help="渲染前自动解析 storyboard.json 中的 sfx_query / search: 并补齐缺失实录音效")
     p_render.add_argument("--verify", action="store_true", help="渲染后自动执行 8 维 QA 验收并生成审片接触表")
     p_render.set_defaults(func=cmd_render)
 
@@ -439,13 +761,76 @@ def build_parser() -> argparse.ArgumentParser:
     p_stock.add_argument("--query", default="", help="检索关键词（建议英文以获更高命中率；或配合 --ytdlp-url 作输出名）")
     p_stock.add_argument("--kind", default="image", choices=["image", "video", "sfx"], help="素材类型")
     p_stock.add_argument("--count", type=int, default=4, help="下载候选数，默认 4")
-    p_stock.add_argument("--provider", default=None, help="强制指定来源（local/pexels/pixabay/openverse/wikimedia/nasa/archive/freesound）")
+    p_stock.add_argument("--provider", default=None, help="强制指定来源（local/pexels/pixabay/openverse/wikimedia/nasa/archive/kenney/freesound/mixkit）")
     p_stock.add_argument("--aggregate", action="store_true", help="跨多个可用源并发聚合拉满候选数量")
     p_stock.add_argument("--promote", action="store_true", help="将拉取到的合格外部素材自动去重入库至全局共享池 assets/broll_library")
     p_stock.add_argument("--ytdlp-url", default=None, help="可选：使用本机 yt-dlp 拉取公开视频源")
     p_stock.add_argument("--start-sec", type=float, default=None, help="配合 --ytdlp-url 指定起始秒数")
     p_stock.add_argument("--end-sec", type=float, default=None, help="配合 --ytdlp-url 指定结束秒数")
     p_stock.set_defaults(func=cmd_stock)
+
+    p_sfx = sub.add_parser("sfx", help="Sound Skill 多源动效音效检索、口碑筛选、声学包络质检与并发下载（Kenney/Freesound/Mixkit/Pixabay）")
+    sfx_sub = p_sfx.add_subparsers(dest="sfx_action", required=True)
+
+    p_sfx_src = sfx_sub.add_parser("sources", help="查看多源音效库搜索优先级配置与 36 槽位实录覆盖状态")
+    p_sfx_src.add_argument("--json", action="store_true", help="输出原始 JSON")
+    p_sfx_src.set_defaults(func=cmd_sfx)
+
+    p_sfx_search = sfx_sub.add_parser("search", help="按优先级跨源检索动效音效（融合 vibe-motion/sound 下载量/评分/描述/许可筛选）")
+    p_sfx_search.add_argument("query", help="检索关键词（推荐英文，如 'soft whoosh'、'paper slide'、'ui click'）")
+    p_sfx_search.add_argument("--sources", default=None, help="覆盖搜索优先级，逗号分隔（如 freesound,mixkit 或 kenney,freesound,mixkit,pixabay）")
+    p_sfx_search.add_argument("--external", action="store_true", help="跳过本地 Kenney 包，仅检索外部音效库")
+    p_sfx_search.add_argument("--license", default="by", choices=["cc0", "by", "any"], help="许可过滤：cc0=仅CC0，by=CC0+署名(默认)，any=不限")
+    p_sfx_search.add_argument("--sort", default="relevance", choices=["relevance", "downloads", "rating", "short"], help="Freesound 排序策略（默认 relevance 多页抓回按下载量重排）")
+    p_sfx_search.add_argument("-n", "--limit", type=int, default=8, help="最多返回候选数，默认 8")
+    p_sfx_search.add_argument("-p", "--page", type=int, default=1, help="Freesound 起始页，默认 1")
+    p_sfx_search.add_argument("--pages", type=int, default=3, help="Freesound 并发抓取页数，默认 3")
+    p_sfx_search.add_argument("--min-dur", type=float, default=None, help="最小时长秒数过滤")
+    p_sfx_search.add_argument("--max-dur", type=float, default=None, help="最大时长秒数过滤（短动效建议 <= 1.5）")
+    p_sfx_search.add_argument("--first-hit", action="store_true", help="高优先源命中足够候选后即停止后续低优先源")
+    p_sfx_search.add_argument("--urls", action="store_true", help="打印试听/下载预览链接")
+    p_sfx_search.add_argument("--json", action="store_true", help="输出原始 JSON")
+    p_sfx_search.set_defaults(func=cmd_sfx)
+
+    p_sfx_match = sfx_sub.add_parser("match", help="按中文动效描述或 36 类内置槽位名自动转英文关键词并搜索最佳实录音效")
+    p_sfx_match.add_argument("cue", help="动效描述或槽位名（如 '卡片飞入 0.3秒'、'camera_shutter'、'印章盖落'）")
+    p_sfx_match.add_argument("--sources", default=None, help="覆盖搜索优先级（如 kenney,freesound,mixkit）")
+    p_sfx_match.add_argument("--external", action="store_true", help="仅搜索外部音效库（适合升级合成槽位）")
+    p_sfx_match.add_argument("--license", default="by", choices=["cc0", "by", "any"], help="许可过滤，默认 by")
+    p_sfx_match.add_argument("--sort", default="relevance", choices=["relevance", "downloads", "rating", "short"], help="排序方式")
+    p_sfx_match.add_argument("-n", "--limit", type=int, default=8, help="最多返回候选数，默认 8")
+    p_sfx_match.add_argument("--pages", type=int, default=3, help="Freesound 并发抓取页数")
+    p_sfx_match.add_argument("--min-dur", type=float, default=None, help="最小时长过滤")
+    p_sfx_match.add_argument("--max-dur", type=float, default=None, help="覆盖自动推荐的最大时长过滤")
+    p_sfx_match.add_argument("--urls", action="store_true", help="打印试听链接")
+    p_sfx_match.add_argument("--json", action="store_true", help="输出原始 JSON")
+    p_sfx_match.set_defaults(func=cmd_sfx)
+
+    p_sfx_get = sfx_sub.add_parser("get", help="并发下载指定 key（fs:<id> / mk:<id> / kn:<slot>），默认去静音标准化为 48kHz WAV 并登记版权")
+    p_sfx_get.add_argument("target", help="目标目录或项目目录（传入项目目录时自动落盘至 <project>/assets/sfx/）")
+    p_sfx_get.add_argument("keys", nargs="+", help="一个或多个候选 key（如 fs:71852 mk:1492 kn:whoosh_cut）")
+    p_sfx_get.add_argument("--raw", action="store_true", help="保留原始下载音频不转码（默认标准化为 48kHz WAV）")
+    p_sfx_get.add_argument("--no-trim", action="store_true", help="标准化时不自动裁剪前导/尾端死静音")
+    p_sfx_get.add_argument("--max-dur", type=float, default=None, help="标准化时截断最大时长（秒）")
+    p_sfx_get.add_argument("--promote-slot", default=None, help="将单条下载音效同时升级为全局实录槽位 assets/audio/custom/<slot>.wav 并更新 sfx_manifest.json")
+    p_sfx_get.add_argument("--json", action="store_true", help="输出原始 JSON")
+    p_sfx_get.set_defaults(func=cmd_sfx)
+
+    p_sfx_ins = sfx_sub.add_parser("inspect", help="声学质检本地音效的时长、前导静音、峰值时刻、尾音长度与 12 格能量包络")
+    p_sfx_ins.add_argument("files", nargs="+", help="待检测的本地音频文件路径")
+    p_sfx_ins.add_argument("--json", action="store_true", help="输出原始 JSON")
+    p_sfx_ins.set_defaults(func=cmd_sfx)
+
+    p_sfx_auto = sfx_sub.add_parser("autofill", help="自动扫描项目分镜/匹配方案中的 sfx_query 与关键槽位，联网检索质检并绑定至 projects/<name>/assets/sfx/")
+    p_sfx_auto.add_argument("project", help="项目目录，如 projects/my_video")
+    p_sfx_auto.add_argument("--sources", default=None, help="覆盖搜索优先级（如 freesound,mixkit 或 kenney,freesound,mixkit）")
+    p_sfx_auto.add_argument("--license", default="cc0", choices=["cc0", "by"], help="商用许可门槛：cc0=仅免署名(默认)，by=允许 CC-BY")
+    p_sfx_auto.add_argument("--bespoke", action="store_true", help="即使全局 36 槽位已全部实录，也额外从 Freesound/Mixkit 为本项目定制专属差异化实录")
+    p_sfx_auto.add_argument("--max-clips", type=int, default=6, help="单次最多自动下载的音效数，默认 6")
+    p_sfx_auto.add_argument("--no-bind", action="store_true", help="仅下载到 assets/sfx/，不自动回写 storyboard.json")
+    p_sfx_auto.add_argument("--dry-run", action="store_true", help="仅检索规划候选，不下载也不修改分镜")
+    p_sfx_auto.add_argument("--json", action="store_true", help="输出原始 JSON")
+    p_sfx_auto.set_defaults(func=cmd_sfx)
 
     p_cap = sub.add_parser("capture", help="使用 Playwright 按 2× DPI 实拍真实网页证据（支持直接给 URL 或给主题词自动查百科）")
     p_cap.add_argument("project", help="项目目录，如 projects/my_video")
@@ -473,6 +858,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_match.add_argument("--max-image-themes", type=int, default=4, help="单片最多并发检索的图片语义主题组数，默认 4")
     p_match.add_argument("--max-receipts", type=int, default=1, help="按需网页证据上限，默认 1")
     p_match.add_argument("--no-promote", action="store_true", help="跳过自动沉淀至全局共享素材池")
+    p_match.add_argument("--autofill-sfx", action="store_true", help="匹配完成后同步从 Freesound/Mixkit 为本项目自动拉取专属差异化实录音效至 assets/sfx/")
     p_match.add_argument("--text", default=None, help="可选：在尚未运行 prep 时直接传入一段口播文案做匹配测试")
     p_match.set_defaults(func=cmd_match)
 

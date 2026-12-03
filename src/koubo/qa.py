@@ -812,7 +812,7 @@ def run_qa_audit(
 
     # --- 6. 音乐与音效规划检查 ---
     bgm_plan = resolve_bgm_plan(storyboard, duration)
-    sfx_events = build_sfx_events(storyboard, duration)
+    sfx_events = build_sfx_events(storyboard, duration, project_dir=proj)
     sfx_per_min = len(sfx_events) / max(duration / 60.0, 0.1)
     sfx_counts = Counter(e["name"] for e in sfx_events)
     sfx_unique = len(sfx_counts)
@@ -875,6 +875,43 @@ def run_qa_audit(
         ))
     else:
         checks.append(_check_item("sfx_balance", "audio", "pass", f"动效音量克制位于人声之后（最大增益 {sfx_max_gain:.2f}）"))
+
+    # 检查项目专属音效目录 assets/sfx/sfx_credits.json 的商用许可证与署名提示
+    sfx_credits_file = proj / "assets" / "sfx" / "sfx_credits.json"
+    if sfx_credits_file.is_file():
+        try:
+            cred_rows = json.loads(sfx_credits_file.read_text(encoding="utf-8"))
+            if isinstance(cred_rows, list) and cred_rows:
+                nc_hits = [
+                    f"{r.get('file')} ({r.get('license')})"
+                    for r in cred_rows
+                    if isinstance(r, dict) and "NC" in str(r.get("license", "")).upper()
+                ]
+                by_hits = [
+                    f"{r.get('file')} -> {r.get('credit_note')}"
+                    for r in cred_rows
+                    if isinstance(r, dict) and r.get("attribution_required") and "NC" not in str(r.get("license", "")).upper()
+                ]
+                metrics["sfx_credits_count"] = len(cred_rows)
+                if nc_hits:
+                    checks.append(_check_item(
+                        "sfx_license",
+                        "audio",
+                        "warn",
+                        f"项目自定义音效包含非商用许可 (BY-NC): {'; '.join(nc_hits[:4])}",
+                        "商用发布前请使用 `make_video.py sfx search ... --license cc0` 或 `--license by` 替换",
+                    ))
+                elif by_hits:
+                    checks.append(_check_item(
+                        "sfx_license",
+                        "audio",
+                        "pass",
+                        f"项目自定义音效许可安全（含 {len(by_hits)} 条 CC-BY 需署名，已登记于 sfx_credits.json）",
+                    ))
+                else:
+                    checks.append(_check_item("sfx_license", "audio", "pass", f"项目自定义音效 {len(cred_rows)} 条均为免署名商用许可 (CC0/Mixkit)"))
+        except Exception:
+            pass
 
     # --- 7 & 8. 成片物理、帧亮度、音频响度与剪映多轨完整性门禁（mode == "full"） ---
     if mode == "full":

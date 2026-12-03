@@ -48,104 +48,101 @@ description: >-
 5. **静图亚像素推镜 & 防复用审片台账**：
    - 静图一律走 PIL 浮点亚像素慢推（默认 `1.5%/s`，硬上限 `2.0%/s`），严禁在 `media_type` 中用静图冒充 `"video"`；
    - 逐条在 `storyboard.meta.visual_reviews` 登记 1–5 分视觉审片评分与备注，经 `footage-ledger.json`（SHA-256 校验，覆盖 `assets/own/`）硬性禁止素材重复复用。
-6. **广播级降噪人声 + 真实曲库 BGM + 真实 CC0 Foley 微音效**：
+6. **广播级降噪人声 + 真实曲库 BGM + 真实 CC0 Foley 与 Sound Skill 多源音效**：
    - 人声默认启用自适应 STFT Wiener 先降噪后轻压 + `-15.5 dBFS` 广播校准，混音总线 True Peak 锁定安全余量杜绝 AAC 削波；
    - 5 套情绪 BGM（`assets/audio/custom/` 真实无版权器乐曲库 + Vocal Pocket EQ 挖槽 + 人声动态闪避）；
-   - 36 类多材质微音效（`assets/audio/custom/` 已内置覆盖 23 类真实 CC0 Foley 物理/界面实录，自带 Round-Robin 变体与人声活跃避让；温情段禁止塑料电子音，Punch Zoom 默认留白）。
+   - 36 类多材质微音效（`assets/audio/custom/` 已实现 **36/36 全槽位真实商用 Foley 实录覆盖**：Kenney CC0 + Wikimedia CC0 + Freesound CC0 + Mixkit Free，自带 Round-Robin 变体与人声活跃避让；温情段禁止塑料电子音，Punch Zoom 默认留白）；
+   - **融合 `vibe-motion/sound` Sound Skill（`make_video.py sfx`）**：需要为特定动效定制差异化音效时，支持在 `storyboard.json` 中直接写 `sfx_query` / `"search:<关键词>"`，或执行 `make_video.py sfx autofill projects/<name> [--bespoke]`（亦可在 `match` / `render` 时加 `--autofill-sfx`），自动按 `Kenney -> Freesound -> Mixkit -> Pixabay` 优先级检索、声学质检、去静音标准化并绑定至 `projects/<name>/assets/sfx/`（详参 `skills/sound/SKILL.md`）。
 
 ---
 
-## 2. 标准 8 步端到端执行 SOP（含交互式偏好确认）
+## 2. 标准前置三闸口端到端执行 SOP（先看图定风格、先定分镜表、微调后再出片）
 
-收到用户丢入的原始口播视频后，按以下流程执行：
+> **核心铁律（做什么 & 不能做什么）**：
+> - **必须做**：拿到素材后先极速建基 → 用真实出镜帧与真实文案跑 `lookdev` 出**风格预演图（Gate A）** → 出逐镜可读**分镜确认表（Gate B）** → 审片或打开本地**可视化微调工作台（Gate C）** → 最终渲染并同步交付成片、三路独立音轨（`voice/bgm/sfx`）与剪映多轨草稿。
+> - **禁止做**：除非用户明确要求“全部按默认全自动直出”，**严禁在未确认风格预演图和分镜表前直接蒙头编写完整 `storyboard.json` 或跑完长耗时整片渲染**，避免风格跑偏导致推倒重来。
 
-### Step 0：制作前轻量交互确认（先对齐偏好，再动手剪辑）
-先快速探测源视频时长、分辨率与附带的自有素材清单。**只要用户未在首条消息中明确指定以下偏好（且未要求“全部按默认直接跑”），必须先集中发出一组轻量多选交互（优先调用多选提问工具 `ask_question`；无该工具时以编号选项给出，每项标注推荐默认）确认 4 项核心制作偏好**：
-1. **画幅比例**：`16:9 横屏 1920×1080 (Recommended)` | `9:16 竖屏 1080×1920（抖音/小红书安全区）`
-2. **视觉美学风格**：
-   - `saas_violet`：白紫极简 SaaS 高定风 `(Recommended)`（纯白 + 深炭暗底 + 唯一电光紫）
-   - `editorial_mono`：白金研报极简风（深度科普 / 商业分析）
-   - `wallstreet_gold`：黑金华尔街财经风（金融 / 商业大盘）
-   - `cinema_atelier`：曜石电影无框风（叙事 / 电影感）
-   - `cyber_prism`：赛博光棱科技风（极客 / 硬件）
-3. **剪辑节奏与音效密度**：
-   - `curated`：克制高定呼吸感 `(Recommended)`（4–6 套统一组件 + 精准克制 CC0 Foley 点睛）
-   - `rich`：丰沛快节奏（每 3.5–5s 切换画面与动效）
-   - `ultra`：极致拉满（每 2.2–3.5s 高密度爆款快切）
-4. **真人出镜与粗剪策略**：
-   - `标准三层混合出镜 (Recommended)`（开场/定论/收尾真人立卡 + 实录侧伴讲主讲舱）
-   - `重实录与图解（少量真人露脸）`
-   - `纯配音无露脸（meta.no_presenter: true）`
-   - （若视频含品牌专有名词或较多口癖 NG，一并确认热词清单与是否自动执行 `roughcut` 文本粗剪）
+收到用户丢入的口播视频（及可选的剪映 `.srt` 字幕、自有素材、对标参考视频/截图）后，按以下闭环执行：
 
-> 注意：等待用户点选偏好期间，可同步先执行不依赖画幅/风格的只读探测或素材拷贝；拿到确认后再锁定 `storyboard.json` 与渲染。
+### Step 1：极速建基（双轨预处理：剪映 SRT 直通快车道 / 全自动热词 ASR）
+拷贝原片至 `<ENGINE_DIR>/projects/<name>/input.mp4`，快速探测时长、分辨率与自有素材清单：
+- **快车道（推荐 · 人工粗剪 + 剪映 SRT 直通）**：若用户已在剪映中手动剪好气口（保留自然停顿与留白）、校对完字幕并导出了干净粗剪成片 + `.srt` 字幕，直接传入 `--srt`（或将字幕保存为 `projects/<name>/input.srt`）：
+  ```bash
+  <PY> make_video.py prep projects/<name> --srt "<字幕路径.srt>"
+  ```
+  引擎自动锁定原片时间轴（跳过静音切除与 Whisper 转写），几秒完成零错字字幕导入、抽帧与多帧 YuNet 自动人脸定位。
+- **全自动道（原始未剪毛坯素材）**：若用户仅提供未粗剪的原片，执行热词降噪 ASR + 按需文本粗剪：
+  ```bash
+  <PY> make_video.py prep projects/<name> --noise-db=-32dB --hotwords "品牌词1,术语2"
+  # 若原片含“呃/那个”口癖、NG 卡壳重录句或超长气口，按需审定 roughcut_plan.json 后执行（支持 --restore 回滚）：
+  <PY> make_video.py roughcut projects/<name>
+  <PY> make_video.py roughcut projects/<name> --apply
+  ```
 
-### Step 1：预处理、热词 ASR 转写与自动人脸构图定位
-拷贝原片至 `<ENGINE_DIR>/projects/<name>/input.mp4`，若涉及品牌名/英文/行业术语，先传入 `--hotwords`（或写入 `projects/<name>/hotwords.txt`）：
+### Step 2（Gate A · 不可跳过）：真实内容「风格定调预演图」确认（支持拖入对标参考）
+告别“纯文字盲猜风格名称”！用当前视频的**真实出镜帧 + 真实口播金句/核心数字**，3–5 秒生成多套美学母版的实景对比拼图（若用户提供了对标参考视频或截图，必须加上 `--ref` 自动抽帧抽色并生成复刻预演方案）：
 ```bash
-<PY> make_video.py prep projects/<name> --noise-db=-32dB --hotwords "品牌词1,术语2"
+<PY> make_video.py lookdev projects/<name> [--aspect 16:9|9:16] [--ref "<对标视频或截图路径>"]
 ```
-- 检查 `cut_report.json` 确认无误切人声；
-- `prep` 已自动用多帧 YuNet 深度学习检测生成 `face_detect.json` 并写入 `probe.json.detected_face`（无需肉眼瞎猜坐标，仍可快速抽看 `frame_mid.jpg` 确认手势与构图）。
+- 产出 `output/style_preview.jpg`（单屏看图拍板拼图）与 `output/style_preview.html`（含色卡、对标分析与 `meta` 片段）；
+- 将预演图展示给用户，并集中确认 4 项核心偏好（优先用 `ask_question` 或编号列表）：
+  1. **选定风格方案**：`方案 A (saas_violet 白紫高定 Recommended)` / `方案 B (editorial_mono 白金研报)` / `方案 C (wallstreet_gold 黑金财经)` / `方案 D (cinema_atelier 曜石电影)` / `方案 E (对标复刻风)`（或用户提出配色/字号/字幕样式调整，亦支持临时再拖入对标视频重跑 `lookdev --ref`）
+  2. **画幅比例**：`16:9 横屏 1920×1080 (Recommended)` | `9:16 竖屏 1080×1920`
+  3. **剪辑节奏档位**：`curated`（克制高定 4–6 套统一组件，Recommended）| `rich`（丰沛快节奏）| `ultra`（爆款高密度快切）
+  4. **真人出镜策略**：`标准三层混合出镜 (Recommended)` | `重实录少量露脸` | `纯配音无露脸 (meta.no_presenter: true)`
+- **门禁**：拿到用户对风格的明确拍板后，才进入下一步！
 
-### Step 1.5（按需）：文本级口播粗剪（切除口癖 / NG 重录句 / 长气口）
-若原始口播含“呃/那个”口癖、说错卡壳重录句或过长停顿，运行文本粗剪分析并审定 `roughcut_plan.json` 后执行（自动备份 `cut_raw.mp4` 并无损重算字幕时间轴，支持 `--restore` 一键回滚）：
-```bash
-<PY> make_video.py roughcut projects/<name>
-# 审定 roughcut_plan.json 中每条的 action ("cut" | "keep") 后执行：
-<PY> make_video.py roughcut projects/<name> --apply
-```
-
-### Step 2：逐字稿精校与自有优先素材筹备
-- 通读 `subtitles.json`，在 `storyboard.json` 的 `subtitle_overrides` 修正残余同音错字（单条建议 ≤ 15 汉字）；
-- 若用户有自有录屏/实拍素材，优先通过 `--own-dir` 导入（默认不拉外网泛化空镜与维基整页截图）；确需外部补素材或网页证据时再按需加 `--external-stock` / `--with-receipts` 或精准调用 `stock` / `capture`：
-```bash
-<PY> make_video.py match projects/<name> --own-dir "<自有素材目录>" --pacing rich
-# 仅在确实缺少对应实景/证据时按需补充：
-<PY> make_video.py stock projects/<name> --query "modern office workspace" --kind video --count 3 --aggregate --promote
-<PY> make_video.py capture projects/<name> --url "<官方页面URL>" --name "evidence_01"
-```
+### Step 3（Gate B · 不可跳过）：自有优先素材匹配 + 可读分镜表确认
+- 通读 `subtitles.json`，优先用用户自有录屏/实拍素材运行 `match`（默认克制，不乱抓无关外网空镜与维基整页截图；确需外部补料或官网证据时再加 `--external-stock` / `--with-receipts` 或精准调 `stock` / `capture`）：
+  ```bash
+  <PY> make_video.py match projects/<name> --own-dir "<自有素材目录>" --pacing curated
+  # 仅在确实缺少对应实景/证据时按需补充：
+  <PY> make_video.py stock projects/<name> --query "modern office workspace" --kind video --count 3 --aggregate --promote
+  <PY> make_video.py capture projects/<name> --url "<官方页面URL>" --name "evidence_01"
+  ```
 - 逐张/逐段目视审阅候选素材并在 `meta.visual_reviews` 登记 1–5 分评分，剔除水印、低清或跑题文件。
+- 生成人眼可直接批注的**逐镜分镜确认表 `projects/<name>/storyboard_plan.md`**（含精确时间戳、原话台词、真人/自有实录层、动效组件与触发音效）：
+  ```bash
+  <PY> make_video.py plan projects/<name> --pacing curated --aesthetic <已选母版>
+  ```
+- 将 `storyboard_plan.md` 展示给用户确认（允许按镜号直接增删改，例如“#03 换左右对比卡、#05 去掉动效保留真人全屏”）。**确认分镜表后再正式编写全量 `storyboard.json`**。
 
-### Step 2.5：10 行导演简案确认门禁（防大范围返工）
-在动手写几百行 `storyboard.json` 之前，先拟定一份简短导演简案（`projects/<name>/director_brief.md`）：
-- 明确 4 项关键设定：**画幅（16:9 / 9:16）**、**美学母版（默认 `saas_violet`）**、**节奏档位（`curated` / `rich` / `ultra`）**、**是否真人出镜**；
-- 用 8–12 行表格列出分段时间戳、口播核心卖点、对应画面（真人 / 自有实录 / 选用的 4–6 套主组件）。
-- 若是首次尝试新风格或存在业务取舍，先发简案给用户拍板；若用户已明确要求全自动直接出片，落盘简案后直接继续。
-
-### Step 3：分镜编排、轻量插件扩展与防复用台账校验
-参考 `content_match_plan.json` 及 `<PY> make_video.py catalog --verbose`（51 套原语 + 36 类音效），编写 `projects/<name>/storyboard.json`（如需定制专属镜头，仅写轻量 `projects/<name>/custom_stage.js` + `custom_stage.css`，**不要复制万行 `stage.html`**）：
-- `meta`（`aspect`、`aesthetic`、`brand`、`status_pill`、`visual_reviews`；`face` 可省略自动继承 `face_detect.json`）；
-- `audio`（多段 `bgm_segments`、`sfx_volume: 0.20~0.24`、`voice_denoise: "auto"`、克制精准的 `sfx_cues`）；
+### Step 4：分镜正式落盘、轻量插件扩展与防复用台账校验
+根据用户确认过的风格（含可选 `meta.palette`）与分镜表，参考 `<PY> make_video.py catalog --verbose`（51 套原语 + 36 类音效），编写 `projects/<name>/storyboard.json`（如需定制专属镜头，仅写几十行的 `projects/<name>/custom_stage.js` + `custom_stage.css`，**严禁复制万行 `stage.html`**）：
+- `meta`（`aspect`、`aesthetic`、可选 `palette`、`brand`、`status_pill`、`subtitle`（`style`/`font_size`/`bottom_margin`/`y_offset`）、`visual_reviews`；`face` 自动继承 `face_detect.json`）；
+- `audio`（多段 `bgm_segments`、`sfx_volume: 0.20~0.24`、`voice_denoise: "auto"`、克制精准的 `sfx_cues`，支持直接引用 `projects/<name>/assets/sfx/*.wav` 项目定制音效；需要额外真实动效音效时运行 `<PY> make_video.py sfx match "<动作描述>" --license cc0 --urls` 与 `sfx get projects/<name> <key>...`）；
 - `person`（交替使用 `full(layout="card")` + 重音 `zoom: 1.12~1.15`、`panel`、`hidden`）；
 - `media_clips`（`full` / `overlay` / `right_panel` / `bg_dim`，自有软件录屏建议配 `frame: "saas_window"` 与 `crop_pct`）；
-- `scenes` 与 `subtitle_overrides`。
+- `scenes`（支持 `scale` / `offset_x` / `offset_y` 精细缩放定位）与 `subtitle_overrides`。
 
-校验素材台账零复用与审片覆盖率：
+同步刷新最终分镜表并校验素材台账零复用与审片覆盖率：
 ```bash
+<PY> make_video.py plan projects/<name>
 <PY> make_video.py ledger projects/<name> --strict
 ```
 
-### Step 4：渲染前 QA 预检与一屏审片（Gate 1）
+### Step 5（Gate C）：渲染前 QA 预检、一屏审片与可选本地可视化工作台微调
 ```bash
 <PY> make_video.py verify projects/<name> --mode plan --strict
 <PY> make_video.py sheet projects/<name>
 ```
-**必须目视检查 `output/contact_sheet.jpg`**（以及重点静帧 `stills`），确认无文字溢出、无遮挡人脸/字幕、画面与口播语义对齐后再进入最终渲染。
+- **必须目视检查 `output/contact_sheet.jpg`**（以及重点静帧 `stills`），确认无文字溢出、无遮挡人脸/字幕、画面与口播语义对齐；
+- **按需交付可交互微调工作台**：若用户希望自己动手细调字幕位置/字号/错别字、元素缩放、动效时长、人像构图或主强调色，启动本地浏览器工作台（也可在工作台内直接一键触发导出）：
+  ```bash
+  <PY> make_video.py studio projects/<name>
+  ```
 
-### Step 5：完整渲染 + 剪映独立多轨草稿 + 成片 QA 验收（Gate 2）
+### Step 6：完整渲染 + 三路独立音轨 + 剪映独立多轨草稿 + 8 维 QA 验收
 ```bash
 <PY> make_video.py render projects/<name> --with-draft --draft-name "<草稿名>" --verify
 ```
-
-### Step 6：验收交付门禁
 确认 `output/qa_report.json` 达到 `status == "pass"`（0 阻断且综合得分 ≥ 85/100），覆盖全部 8 维门禁：
 - 视觉统一克制（含短片防特效碎片化）、反同质化、SHA-256 零复用、审片台账完整；
 - 长/短片纯代码占比达标、真视频 B-roll 达标、网页证据 ≤ 35%（推荐 ≤ 22%）、静图推镜 ≤ 2%/s；
 - 人声底噪健康、动效克制多样、True Peak 无削波；
 - 画幅分辨率（1920×1080 或 1080×1920）与时长精确对齐、无黑屏/闪帧、字幕零黑名单错字、剪映草稿多轨路径完整。
 
-向用户交付 `output/final.mp4`、`output/contact_sheet.html`、剪映草稿名称与 `output/qa_report.json` 摘要。
+向用户交付完整成果路径：`output/final.mp4`、`output/assets/stage_clean.mp4`、三路独立同步音轨 `output/stems/{voice,bgm,sfx}.wav`、`output/contact_sheet.html`、剪映草稿目录与 `output/qa_report.json` 摘要（以及可随时二次微调的 `make_video.py studio` 命令）。
 
 ---
 
@@ -153,5 +150,6 @@ description: >-
 
 - 美学规范与 `saas_violet` 高定母版：`docs/aesthetic-bible.md`
 - 导演编排法则与镜头原语：`docs/director-playbook.md`
+- 融合 Sound Skill 音效检索与声学质检指南：`skills/sound/SKILL.md`（配置：`assets/audio/sfx_sources.json`）
 - 引擎架构与 CLI 参数：`README.md`
 - 本地共享空镜素材池：`assets/broll_library/README.md`

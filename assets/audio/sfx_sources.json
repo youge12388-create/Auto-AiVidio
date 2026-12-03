@@ -1,0 +1,134 @@
+{
+  "version": 1,
+  "description": "Auto-AiVidio × vibe-motion/sound 多源动效音效检索优先级与选材规则配置（支持 Kenney / Freesound / Mixkit / Pixabay）",
+  "search_priority": [
+    "kenney",
+    "freesound",
+    "mixkit",
+    "pixabay"
+  ],
+  "external_search_priority": [
+    "freesound",
+    "mixkit",
+    "pixabay"
+  ],
+  "default_license": "by",
+  "commercial_safe_licenses": [
+    "CC0",
+    "BY",
+    "Mixkit Free",
+    "Pixabay Content License"
+  ],
+  "reject_licenses_in_commercial": [
+    "BY-NC",
+    "BY-NC-SA",
+    "BY-NC-ND",
+    "Sampling+"
+  ],
+  "download_parallelism": 6,
+  "normalize_defaults": {
+    "sample_rate": 48000,
+    "channels": 2,
+    "trim_silence": true,
+    "silence_threshold_db": -48.0,
+    "target_rms": 0.17,
+    "max_peak": 0.68
+  },
+  "selection_heuristics": {
+    "lofi_description_flags": [
+      "built-in mic",
+      "builtin mic",
+      "phone mic",
+      "iphone mic",
+      "laptop mic",
+      "made with my mouth",
+      "with my mouth",
+      "my mouth",
+      "vocal imitation",
+      "mouth sound"
+    ],
+    "pro_recorder_signals": [
+      "zoom h",
+      "zoom f",
+      "sound devices",
+      "tascam",
+      "sennheiser",
+      "rode ",
+      "neumann",
+      "shure",
+      "contact mic",
+      "foley",
+      "field recording",
+      "studio"
+    ]
+  },
+  "providers": {
+    "kenney": {
+      "enabled": true,
+      "keyless": true,
+      "kind": "local_cc0_pack",
+      "license": "CC0 1.0 Universal",
+      "notes": "随仓内置 36/36 全槽位真实商用 Foley 实录 WAV（Kenney CC0 + Wikimedia CC0 + Freesound CC0 + Mixkit Free），零网络耗时开箱即用"
+    },
+    "freesound": {
+      "enabled": true,
+      "keyless": true,
+      "supports_api_key": true,
+      "env_key": "FREESOUND_API_KEY",
+      "default_pages": 3,
+      "default_sort": "relevance",
+      "notes": "融合 vibe-motion/sound 核心检索机制：免 Key 并发拉取多页相关度结果并按下载量重排，结合下载数、评分人数与上传者描述筛选 ~190kbps HQ MP3"
+    },
+    "mixkit": {
+      "enabled": true,
+      "keyless": true,
+      "license": "Mixkit Free",
+      "notes": "免 Key 免费商用动效音效库，短促干净、适合转场 Whoosh / UI 点击 / 纸张摩擦"
+    },
+    "pixabay": {
+      "enabled": true,
+      "keyless": false,
+      "local_drop_dir": "assets/audio/pixabay",
+      "license": "Pixabay Content License",
+      "notes": "Pixabay 网页受 Cloudflare 保护且官方 API 未开放音频接口，严禁绕过反爬；支持自动索引本地 assets/audio/pixabay/ 中用户自行下载的音效"
+    }
+  },
+  "slot_queries": {
+    "wood_tap": { "query": "soft wood tap ui", "max_dur": 0.5, "tags": ["木敲", "卡片", "弹出", "轻敲", "wood", "tap", "card"] },
+    "soft_thud": { "query": "soft thud landing", "max_dur": 0.8, "tags": ["落定", "沉稳", "碰撞", "分屏", "thud", "impact", "drop"] },
+    "paper_rustle": { "query": "paper slide rustle", "max_dur": 1.2, "tags": ["纸张", "滑动", "展开", "文档", "paper", "slide", "rustle"] },
+    "page_flip": { "query": "page turn book flip", "max_dur": 0.9, "tags": ["翻页", "书页", "洗牌", "page", "flip", "turn"] },
+    "marker_swipe": { "query": "marker pen highlight stroke", "max_dur": 0.8, "tags": ["马克笔", "划重点", "荧光笔", "marker", "highlight", "swipe"] },
+    "pen_click": { "query": "ballpoint pen click", "max_dur": 0.4, "tags": ["圆珠笔", "勾选", "按动", "pen", "click", "switch"] },
+    "stamp_slam": { "query": "rubber stamp slam", "max_dur": 0.9, "tags": ["印章", "盖章", "定论", "stamp", "slam", "seal"] },
+    "bumper_hit": { "query": "cinematic soft boom hit", "max_dur": 2.0, "tags": ["章节", "扉页", "定音", "bumper", "boom", "chapter"] },
+    "riser_hit": { "query": "short riser transition hit", "max_dur": 1.8, "tags": ["蓄力", "汇聚", "反转", "高潮", "riser", "swell", "build"] },
+    "bass_drop": { "query": "short sub bass drop", "max_dur": 1.5, "tags": ["低频", "重音", "砸屏", "大数字", "bass", "drop", "sub"] },
+    "strike_slash": { "query": "fast knife swipe slash", "max_dur": 0.7, "tags": ["划除", "否定", "误区", "红线", "slash", "swipe", "cut"] },
+    "heartbeat_pulse": { "query": "single double heartbeat", "max_dur": 1.5, "tags": ["心跳", "悬念", "钩子", "危机", "heartbeat", "pulse"] },
+    "whoosh_cut": { "query": "soft whoosh", "max_dur": 1.2, "tags": ["卡片飞入", "飞入", "划入", "转场", "切镜", "风声", "whoosh", "swoosh", "transition"] },
+    "swoosh_reverse": { "query": "reverse whoosh transition", "max_dur": 0.9, "tags": ["反向", "吸气", "聚拢", "切入", "reverse", "swoosh", "suck"] },
+    "whip_pan": { "query": "fast whip pan whoosh", "max_dur": 0.6, "tags": ["甩镜", "快切", "推镜", "whip", "pan", "fast whoosh"] },
+    "camera_shutter": { "query": "dslr camera shutter click", "max_dur": 0.8, "tags": ["快门", "截图", "实拍", "证据", "camera", "shutter", "snap"] },
+    "shutter_burst": { "query": "camera burst shutter", "max_dur": 1.5, "tags": ["连拍", "快门", "拼贴", "shutter", "burst", "photo"] },
+    "ui_click": { "query": "soft minimal ui click", "max_dur": 0.35, "tags": ["点击", "按钮", "开关", "光标", "click", "button", "ui", "toggle"] },
+    "keyboard_burst": { "query": "mechanical keyboard typing short", "max_dur": 1.5, "tags": ["键盘", "打字", "终端", "代码", "keyboard", "typing", "code"] },
+    "scan_ping": { "query": "subtle sonar radar ping", "max_dur": 1.0, "tags": ["雷达", "扫描", "检索", "探照", "radar", "scan", "ping"] },
+    "digital_telemetry": { "query": "subtle digital data beep", "max_dur": 0.9, "tags": ["遥测", "仪表", "数据", "科技", "telemetry", "hud", "digital"] },
+    "laser_zap": { "query": "soft sci fi beam zap", "max_dur": 0.8, "tags": ["光束", "连线", "矩阵", "laser", "beam", "zap"] },
+    "glitch_spark": { "query": "short digital glitch static", "max_dur": 0.8, "tags": ["故障", "报错", "风险", "电流", "glitch", "spark", "static"] },
+    "tick_roll": { "query": "fast mechanical counter tick", "max_dur": 0.5, "tags": ["数字", "滚动", "跳字", "计数", "tick", "counter", "roll"] },
+    "clock_tick": { "query": "crisp stopwatch clock tick", "max_dur": 0.4, "tags": ["秒表", "倒计时", "竞速", "滴答", "clock", "stopwatch"] },
+    "msg_pop": { "query": "soft notification bubble pop", "max_dur": 0.5, "tags": ["消息", "私信", "评论", "提示", "notification", "message", "pop"] },
+    "bubble_pop": { "query": "soft bubble pop ui", "max_dur": 0.45, "tags": ["气泡", "弹幕", "胶囊", "bubble", "pop", "bloop"] },
+    "pop_card": { "query": "subtle card pop toggle", "max_dur": 0.4, "tags": ["卡片", "微弹", "入场", "card", "pop", "appear"] },
+    "highlight_chime": { "query": "clean subtle chime notification", "max_dur": 1.2, "tags": ["点亮", "金句", "高光", "揭晓", "chime", "ding", "highlight"] },
+    "glass_ting": { "query": "small crystal glass clink", "max_dur": 0.9, "tags": ["玻璃", "水晶", "轻碰", "徽章", "glass", "crystal", "ting"] },
+    "cash_chime": { "query": "cash register bell chime", "max_dur": 1.0, "tags": ["收银", "省钱", "成本", "金额", "cash", "register", "money"] },
+    "coin_cascade": { "query": "coins clinking drop", "max_dur": 1.2, "tags": ["硬币", "营收", "赚钱", "变现", "coin", "coins", "cascade"] },
+    "success_chord": { "query": "clean success confirmation chime", "max_dur": 1.2, "tags": ["成功", "通关", "完成", "闭环", "success", "complete", "confirm"] },
+    "error_buzz": { "query": "soft ui error alert tone", "max_dur": 0.7, "tags": ["错误", "报错", "失败", "警告", "error", "wrong", "buzz"] },
+    "warm_swell": { "query": "warm soft ambient pad swell", "max_dur": 2.0, "tags": ["温情", "暖弦", "共鸣", "柔和", "warm", "swell", "pad"] },
+    "magic_shimmer": { "query": "subtle sparkle shimmer chime", "max_dur": 1.4, "tags": ["魔法", "星尘", "闪烁", "生成", "shimmer", "sparkle", "magic"] }
+  }
+}
