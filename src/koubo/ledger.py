@@ -17,6 +17,7 @@ from typing import Any
 from PIL import Image
 
 from .compose import _load_project_inputs
+from .face import load_project_face
 from .media import is_image_path, is_video_path, normalize_media_clips, resolve_media_path
 from .probe import probe_video
 
@@ -76,6 +77,39 @@ def _load_existing_reviews(ledger_path: Path) -> dict[str, dict[str, Any]]:
                 "review_note": item.get("review_note", ""),
             }
     return reviews
+
+
+def _load_storyboard_reviews(proj: Path, storyboard: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """读取 storyboard.meta.visual_reviews 审片打分，返回 (路径索引, 文件名兜底索引)。"""
+    raw = (storyboard.get("meta") or {}).get("visual_reviews")
+    if not isinstance(raw, dict):
+        return {}, {}
+    by_path: dict[str, dict[str, Any]] = {}
+    by_name: dict[str, dict[str, Any]] = {}
+    for raw_key, val in raw.items():
+        if isinstance(val, dict):
+            score = val.get("score") if val.get("score") is not None else val.get("review_score")
+            note = str(val.get("note") or val.get("review_note") or "").strip()
+        elif isinstance(val, (int, float)):
+            score = float(val)
+            note = ""
+        else:
+            continue
+        if score is None and not note:
+            continue
+        entry = {
+            "review_score": float(score) if score is not None else None,
+            "review_note": note,
+        }
+        key_str = str(raw_key).strip()
+        if not key_str:
+            continue
+        norm_rel = key_str.replace("\\", "/").lstrip("./").lower()
+        by_path[norm_rel] = entry
+        resolved = resolve_media_path(proj, key_str)
+        by_path[str(resolved.resolve()).lower()] = entry
+        by_name[Path(key_str).name.lower()] = entry
+    return by_path, by_name
 
 
 def _collect_scene_embedded_media(proj: Path, storyboard: dict[str, Any]) -> list[dict[str, Any]]:
@@ -146,10 +180,11 @@ def build_footage_ledger(
     cw = int(meta.get("width", 1920))
     ch = int(meta.get("height", 1080))
     topbar_h = int(meta.get("topbar_height", 72))
-    face = meta.get("face") or {"cx": 0.5, "cy": 0.4, "size": 0.55}
+    face = load_project_face(proj, storyboard)
 
     ledger_path = proj / "footage-ledger.json"
     existing_reviews = _load_existing_reviews(ledger_path)
+    sb_reviews_by_path, sb_reviews_by_name = _load_storyboard_reviews(proj, storyboard)
     manifests_meta = _load_manifests_metadata(proj)
 
     # 1. 收集全部实际使用记录（media_clips + scene 内嵌图片）
@@ -195,26 +230,35 @@ def build_footage_ledger(
         sha = compute_sha256(path)
         if sha not in sha_to_asset:
             w, h, dur = _probe_asset_specs(path)
-            m_meta = manifests_meta.get(str(path.resolve()).lower()) or {}
+            resolved_low = str(path.resolve()).lower()
+            m_meta = manifests_meta.get(resolved_low) or {}
             prev_rev = existing_reviews.get(sha) or {}
             try:
                 rel = path.resolve().relative_to(proj).as_posix()
             except ValueError:
                 rel = str(path.resolve())
+            sb_rev = (
+                sb_reviews_by_path.get(resolved_low)
+                or sb_reviews_by_path.get(rel.lower())
+                or sb_reviews_by_name.get(path.name.lower())
+                or {}
+            )
+            rev_score = sb_rev.get("review_score") if sb_rev.get("review_score") is not None else prev_rev.get("review_score")
+            rev_note = sb_rev.get("review_note") or prev_rev.get("review_note", "")
             sha_to_asset[sha] = {
                 "sha256": sha,
                 "path": str(path.resolve()),
                 "rel_path": rel,
                 "actual_kind": "video" if is_video_path(path) else ("photo" if is_image_path(path) else "unknown"),
                 "media_type": media_type_hint or m_meta.get("media_type") or ("video" if is_video_path(path) else "photo"),
-                "provider": str(m_meta.get("provider", "project_local")),
-                "license": str(m_meta.get("license", "unspecified")),
+                "provider": str(m_meta.get("provider", "own_asset" if rel.startswith("assets/own/") else "project_local")),
+                "license": str(m_meta.get("license", "user_owned" if rel.startswith("assets/own/") else "unspecified")),
                 "source": str(m_meta.get("source") or m_meta.get("url") or ""),
                 "width": w,
                 "height": h,
                 "duration_sec": dur,
-                "review_score": prev_rev.get("review_score"),
-                "review_note": prev_rev.get("review_note", ""),
+                "review_score": rev_score,
+                "review_note": rev_note,
                 "usages": [],
             }
         return sha
@@ -244,8 +288,9 @@ def build_footage_ledger(
         if u.get("note") and not sha_to_asset[sha]["review_note"]:
             sha_to_asset[sha]["review_note"] = str(u["note"])
 
-    # 也登记项目磁盘上的候选素材（便于审片打分台账完整）
+    # 也登记项目磁盘上的候选素材与自有素材（便于审片打分台账完整）
     for folder, hint in (
+        (proj / "assets" / "own", ""),
         (proj / "assets" / "broll", "photo"),
         (proj / "assets" / "stock", ""),
         (proj / "assets" / "receipts", "receipt"),

@@ -615,6 +615,215 @@ class HybridEngineTest(unittest.TestCase):
         self.assertEqual(plan["summary"]["own_assets_count"], 1)
         self.assertEqual(plan["summary"]["receipts_captured"], 0)
 
+    def test_v6_ledger_reviews_face_detect_and_stage_plugins(self) -> None:
+        """验证 meta.visual_reviews + assets/own 台账读取、人脸自动加载与轻量 custom_stage.js/css 插件注入。"""
+        from koubo import face, graphics
+
+        # 1. 台账应读取 meta.visual_reviews 并自动扫描 assets/own/
+        cut = self.proj / "cut.mp4"
+        _make_test_video(cut, dur=8.0, w=640, h=360)
+        own_dir = self.proj / "assets" / "own"
+        own_dir.mkdir(parents=True, exist_ok=True)
+        own_vid = own_dir / "demo_app.mp4"
+        own_pic = own_dir / "demo_card.jpg"
+        _make_test_video(own_vid, dur=4.0, w=640, h=360, with_audio=False)
+        _make_test_image(own_pic, (35, 75, 145))
+
+        sb = {
+            "meta": {
+                "width": 1920,
+                "height": 1080,
+                "aesthetic": "saas_violet",
+                "brand": "KOUBO LAB",
+                "visual_reviews": {
+                    "assets/own/demo_app.mp4": {"score": 5, "note": "自有真机录屏"},
+                    "assets/own/demo_card.jpg": {"score": 4, "note": "自有界面截图"},
+                },
+            },
+            "scenes": [
+                {"start": 0.0, "end": 4.0, "template": "my_plugin_card", "theme": "light", "data": {"label": "PLUGIN_OK"}},
+                {"start": 4.0, "end": 8.0, "template": "saas_hero_metric", "theme": "dark", "data": {}},
+            ],
+            "media_clips": [
+                {"id": "c1", "src": "assets/own/demo_app.mp4", "media_type": "video", "layout": "full", "start": 1.0, "end": 4.0},
+            ],
+        }
+        (self.proj / "storyboard.json").write_text(json.dumps(sb, ensure_ascii=False), encoding="utf-8")
+        (self.proj / "subtitles.json").write_text("[]", encoding="utf-8")
+
+        led = ledger.build_footage_ledger(self.proj, write=True)
+        self.assertEqual(led["summary"]["total_assets_indexed"], 2)  # 含未使用的 assets/own/demo_card.jpg
+        self.assertEqual(led["summary"]["used_unique_assets"], 1)
+        self.assertEqual(led["summary"]["reviewed_used_count"], 1)
+        used_asset = [a for a in led["assets"] if a["usages"]][0]
+        self.assertEqual(used_asset["review_score"], 5.0)
+        self.assertEqual(used_asset["provider"], "own_asset")
+
+        # 2. face_detect.json 自动回退加载
+        (self.proj / "face_detect.json").write_text(
+            json.dumps({"detected": True, "face": {"cx": 0.42, "cy": 0.36, "size": 0.58}}),
+            encoding="utf-8",
+        )
+        loaded_face = face.load_project_face(self.proj, sb)
+        self.assertAlmostEqual(loaded_face["cx"], 0.42, delta=0.001)
+        self.assertAlmostEqual(loaded_face["cy"], 0.36, delta=0.001)
+
+        # 3. 轻量 custom_stage.js + custom_stage.css 注入共享 templates/stage.html 正常渲染且动态演进
+        (self.proj / "custom_stage.css").write_text(
+            ".plugin-box{position:absolute;inset:120px;border-radius:24px;background:#7C4DFF;color:#fff;font-size:64px;display:flex;align-items:center;justify-content:center;}",
+            encoding="utf-8",
+        )
+        (self.proj / "custom_stage.js").write_text(
+            """
+            window.KouboStage.registerRenderer("my_plugin_card", function (scene, t) {
+              const p = window.KouboStage.helpers.pr(t, scene.start, scene.start + 1.5);
+              const el = document.createElement("div");
+              el.className = "plugin-box";
+              el.style.transform = `translateY(${((1 - p) * 140).toFixed(1)}px)`;
+              el.textContent = (scene.data && scene.data.label) || "CUSTOM";
+              return el;
+            });
+            """,
+            encoding="utf-8",
+        )
+        frames = list(graphics.render_graphics_frames(sb, [0.2, 1.4], use_cache=True, base_dir=self.proj))
+        self.assertEqual(len(frames), 2)
+        self.assertEqual(frames[0].shape, (1080, 1920, 3))
+        diff = float(np.mean(np.abs(frames[1].astype(np.float32) - frames[0].astype(np.float32))))
+        self.assertGreater(diff, 1.0, "自定义插件组件应产生明显帧间动态且不被静态缓存冻结")
+
+        # QA 应识别轻量插件为 pass 而非惩罚未复制万行 stage.html
+        report = qa.run_qa_audit(self.proj, mode="plan", strict=False)
+        by_id = {c["id"]: c for c in report["checks"]}
+        self.assertEqual(by_id["custom_stage"]["severity"], "pass")
+        self.assertIn("custom_stage.js", report["metrics"]["stage_plugins"])
+
+    def test_v6_short_video_qa_restraint_and_real_foley(self) -> None:
+        """验证取消 60 秒短片 QA 豁免、新增短片视觉收束检查以及 custom 真实 CC0 Foley 覆盖。"""
+        # 1. 验证 assets/audio/custom/ 已接入 >= 12 类真实 Foley 实录并优先被 audio 引擎加载
+        summary = audio.get_custom_audio_summary()
+        self.assertGreaterEqual(summary["custom_sfx_count"], 12)
+        assets = audio.ensure_default_audio_assets()
+        self.assertEqual(assets["ui_click"].parent.name, "custom")
+        self.assertEqual(assets["wood_tap"].parent.name, "custom")
+
+        # 2. 42 秒短片全隐藏真人 + 纯代码 > 60% + 堆叠 10 种模板：必须触发 pure_code FAIL、visual_restraint WARN、person_presence WARN
+        cut = self.proj / "cut.mp4"
+        _make_test_video(cut, dur=42.0, w=640, h=360)
+        sb = {
+            "meta": {"width": 1920, "height": 1080, "aesthetic": "saas_violet", "brand": "DEMO", "pacing": "rich"},
+            "person": [{"t": 0.0, "mode": "hidden"}],
+            "scenes": [
+                {"start": i * 4.2, "end": min(42.0, (i + 1) * 4.2), "template": f"tpl_{i}", "theme": "dark" if i % 2 else "light", "animated": True, "data": {}}
+                for i in range(10)
+            ],
+            "media_clips": [],
+        }
+        (self.proj / "storyboard.json").write_text(json.dumps(sb), encoding="utf-8")
+        (self.proj / "subtitles.json").write_text("[]", encoding="utf-8")
+
+        report = qa.run_qa_audit(self.proj, mode="plan", strict=False)
+        by_id = {c["id"]: c for c in report["checks"]}
+        self.assertEqual(by_id["pure_code_ratio"]["severity"], "fail")
+        self.assertEqual(by_id["visual_restraint"]["severity"], "warn")
+        self.assertEqual(by_id["person_presence"]["severity"], "warn")
+        # 即使没有 projects/<name>/stage.html，启用 saas_violet + brand 也应通过 custom_stage
+        self.assertEqual(by_id["custom_stage"]["severity"], "pass")
+
+    def test_v6_hotwords_roughcut_and_portrait_9x16_pipeline(self) -> None:
+        """验证热词加载、文本级口播粗剪与还原、以及原生 9:16 竖屏全链路（舞台/B-roll/字幕/剪映/QA）。"""
+        from koubo import asr, graphics, roughcut
+
+        # 1. 热词合并加载
+        (self.proj / "hotwords.txt").write_text("# 领域术语\nMuse, BOSS直聘\nAntigravity\n", encoding="utf-8")
+        hws = asr.load_hotwords(self.proj, extra_hotwords="BOSS直聘, 剪映专业版")
+        self.assertEqual(hws, ["Muse", "BOSS直聘", "Antigravity", "剪映专业版"])
+
+        # 2. 文本级口播粗剪分析、执行与回滚
+        cut = self.proj / "cut.mp4"
+        _make_test_video(cut, dur=10.0, w=540, h=960, with_audio=True)
+        transcript = {
+            "language": "zh",
+            "duration": 10.0,
+            "segments": [
+                {"id": 0, "start": 0.2, "end": 0.7, "text": "呃", "words": [{"word": "呃", "start": 0.2, "end": 0.7, "prob": 0.9}]},
+                {"id": 1, "start": 1.0, "end": 2.4, "text": "今天分享一个", "words": [{"word": "今天", "start": 1.0, "end": 1.6}, {"word": "分享一个", "start": 1.6, "end": 2.4}]},
+                {"id": 2, "start": 2.6, "end": 4.8, "text": "今天分享一个超级好用的AI工具", "words": [{"word": "今天", "start": 2.6, "end": 3.1}, {"word": "分享一个", "start": 3.1, "end": 3.8}, {"word": "超级好用的AI工具", "start": 3.8, "end": 4.8}]},
+                {"id": 3, "start": 6.4, "end": 9.2, "text": "三分钟就能全自动出片", "words": [{"word": "三分钟", "start": 6.4, "end": 7.2}, {"word": "就能全自动出片", "start": 7.2, "end": 9.2}]},
+            ],
+        }
+        (self.proj / "transcript.json").write_text(json.dumps(transcript, ensure_ascii=False), encoding="utf-8")
+        (self.proj / "subtitles.json").write_text("[]", encoding="utf-8")
+
+        plan = roughcut.analyze_roughcut(self.proj, max_pause=0.50, write=True)
+        reasons = {c["reason"] for c in plan["cuts"]}
+        self.assertIn("filler_standalone", reasons)
+        self.assertIn("retake_ng", reasons)
+        self.assertIn("long_pause", reasons)
+
+        applied = roughcut.apply_roughcut(self.proj)
+        self.assertTrue(applied["applied"])
+        self.assertLess(applied["new_duration"], 8.0)
+        self.assertTrue((self.proj / "cut_raw.mp4").is_file())
+        new_subs = json.loads((self.proj / "subtitles.json").read_text(encoding="utf-8"))
+        full_sub_text = "".join(s["text"] for s in new_subs)
+        self.assertIn("超级好用的AI工具", full_sub_text)
+        self.assertNotIn("呃", full_sub_text)
+
+        self.assertTrue(roughcut.restore_roughcut(self.proj))
+
+        # 3. 原生 9:16 竖屏母版全链路（1080x1920 舞台 + B-roll 边界 + 折行字幕 + 剪映草稿）
+        broll_img = self.proj / "assets" / "broll" / "portrait_card.jpg"
+        _make_test_image(broll_img, (40, 85, 160), w=1280, h=720)
+        sb_p = {
+            "meta": {"aspect": "9:16", "aesthetic": "saas_violet", "brand": "MUSE AI", "status_pill": "竖屏实测"},
+            "person": [{"t": 0.0, "mode": "full", "layout": "card"}, {"t": 3.0, "mode": "panel"}],
+            "scenes": [
+                {"start": 0.0, "end": 5.0, "template": "saas_hero_metric", "theme": "light", "data": {"giant": "24H"}},
+                {"start": 5.0, "end": 10.0, "template": "saas_compare_flow", "theme": "dark", "data": {}},
+            ],
+            "media_clips": [
+                {"id": "ov_p", "src": "assets/broll/portrait_card.jpg", "media_type": "photo", "layout": "overlay", "start": 1.0, "end": 4.0},
+                {"id": "rp_p", "src": "assets/broll/portrait_card.jpg", "media_type": "photo", "layout": "right_panel", "start": 5.0, "end": 8.0},
+            ],
+        }
+        (self.proj / "storyboard.json").write_text(json.dumps(sb_p, ensure_ascii=False), encoding="utf-8")
+        (self.proj / "subtitles.json").write_text(
+            json.dumps([{"start": 0.5, "end": 4.0, "text": "这是一条测试抖音竖屏安全区自动折行的超长字幕文案"}], ensure_ascii=False),
+            encoding="utf-8",
+        )
+
+        # 校验 9:16 舞台渲染尺寸为 (1920, 1080, 3)
+        p_frames = list(graphics.render_graphics_frames(sb_p, [1.0, 6.0], use_cache=True, base_dir=self.proj))
+        self.assertEqual(p_frames[0].shape, (1920, 1080, 3))
+        self.assertEqual(p_frames[1].shape, (1920, 1080, 3))
+
+        # 校验 9:16 B-roll 盒模型均严格落在 1080x1920 内且留出底部抖音安全区
+        norm_p = media.normalize_media_clips(self.proj, sb_p, duration=10.0, canvas_w=1080, canvas_h=1920)
+        for c in norm_p:
+            bx, by, bw, bh = c["box"]
+            self.assertLessEqual(bx + bw, 1080)
+            self.assertLessEqual(by + bh, 1920 - 300)
+
+        # 校验 9:16 字幕渲染在底部安全区上方且不越界
+        canvas_p = np.full((1920, 1080, 3), 24, dtype=np.uint8)
+        compose._SubtitleRenderer(1080, 1920, style="pill").render_overlay(
+            canvas_p, "这是一条测试抖音竖屏安全区自动折行的超长字幕文案"
+        )
+        # 底部 260px 抖音文案栏区域应保持干净未被字幕覆盖
+        self.assertEqual(int(np.max(canvas_p[1920 - 260 :, :])), 24)
+        # 安全区上方应出现字幕亮像素
+        self.assertGreater(int(np.max(canvas_p[1200 : 1920 - 280, :])), 220)
+
+        # 校验 9:16 剪映草稿分辨率为 1080x1920
+        stage_clean = self.proj / "output" / "assets" / "stage_clean.mp4"
+        stage_clean.parent.mkdir(parents=True, exist_ok=True)
+        _make_test_video(stage_clean, dur=10.0, w=1080, h=1920, with_audio=False)
+        jy_res = jianying.export_jianying_draft(self.proj, draft_name="unit_portrait_9x16", copy_to_jianying=False)
+        jy_data = json.loads((Path(jy_res["local_draft_dir"]) / "draft_content.json").read_text(encoding="utf-8"))
+        self.assertEqual(jy_data["canvas_config"]["width"], 1080)
+        self.assertEqual(jy_data["canvas_config"]["height"], 1920)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

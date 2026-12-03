@@ -10,6 +10,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+from .audio import get_custom_audio_summary
 from .media import IMAGE_EXTS, VIDEO_EXTS
 from .receipts import capture_topic_receipt
 from .stock import (
@@ -247,11 +248,13 @@ def get_engine_capabilities() -> dict[str, Any]:
     """汇总当前引擎全量视觉特效、音效、BGM 与多源素材池库存状态。"""
     local_vids = list_local_library_assets(kind="video")
     local_imgs = list_local_library_assets(kind="image")
+    custom_audio = get_custom_audio_summary()
     return {
         "stage_effects_count": len(STAGE_EFFECT_CATALOG),
         "stage_effects": STAGE_EFFECT_CATALOG,
         "sfx_count": len(SFX_CATALOG),
         "sfx_catalog": SFX_CATALOG,
+        "custom_audio": custom_audio,
         "bgm_styles": ["tech_groove", "business_pulse", "warm_story", "cinematic_epic", "clean_minimal"],
         "pacing_modes": {
             "rich": "丰沛快节奏（每 3.5-5s 切换素材/特效，高频语义点睛微音效 + 人声自动闪避）",
@@ -290,7 +293,7 @@ def _pick_template_for_text(
     used_recent: list[str],
     pacing: str,
 ) -> tuple[str, str]:
-    """结合台词句式特征与领域簇，从 42 套特效中智能挑选不重样的视觉原语与音效。"""
+    """结合台词句式特征与领域簇，从 51 套特效中智能挑选不重样的视觉原语与音效。"""
     t = text.strip()
     candidates: list[tuple[str, str]] = []
 

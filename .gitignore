@@ -16,8 +16,14 @@ __pycache__/
 projects/*
 !projects/.gitkeep
 
-# 运行时自动生成的合成 BGM / 音效 WAV 与用户自定义本地素材
-assets/audio/
+# 运行时自动生成的合成 BGM / 音效 WAV 与大体积 BGM 音频（保留轻量 CC0 Foley 实录与版权清单）
+assets/audio/*
+!assets/audio/custom/
+assets/audio/custom/*
+!assets/audio/custom/*.wav
+assets/audio/custom/bgm_*.wav
+!assets/audio/custom/manifest.json
+!assets/audio/custom/sfx_manifest.json
 assets/broll_library/*.mp4
 assets/broll_library/*.mov
 assets/broll_library/*.mkv

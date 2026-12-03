@@ -1,0 +1,52 @@
+[
+  {
+    "slot": "bgm_clean_minimal",
+    "file": "bgm_clean_minimal.wav",
+    "title": "Deliberate Thought",
+    "artist": "Kevin MacLeod (incompetech.com)",
+    "license": "CC-BY 3.0 (Archive.org)",
+    "mood": "minimal_saas_clean",
+    "source_url": "https://archive.org/download/Kevin-MacLeod_Light-Electronic_2014_FullAlbum/Light%20Electronic/Kevin%20MacLeod%20-%2002%20-%20Deliberate%20Thought.mp3",
+    "size_bytes": 18432200
+  },
+  {
+    "slot": "bgm_groove_tech",
+    "file": "bgm_groove_tech.wav",
+    "title": "How it Begins",
+    "artist": "Kevin MacLeod (incompetech.com)",
+    "license": "CC-BY 3.0 (Archive.org)",
+    "mood": "modern_tech_groove",
+    "source_url": "https://archive.org/download/Kevin-MacLeod_Light-Electronic_2014_FullAlbum/Light%20Electronic/Kevin%20MacLeod%20-%2004%20-%20How%20it%20Begins.mp3",
+    "size_bytes": 18432194
+  },
+  {
+    "slot": "bgm_business_pulse",
+    "file": "bgm_business_pulse.wav",
+    "title": "Klockworx",
+    "artist": "Kevin MacLeod (incompetech.com)",
+    "license": "CC-BY 3.0 (Archive.org)",
+    "mood": "precision_automation_pulse",
+    "source_url": "https://archive.org/download/Kevin-MacLeod_Light-Electronic_2014_FullAlbum/Light%20Electronic/Kevin%20MacLeod%20-%2005%20-%20Klockworx.mp3",
+    "size_bytes": 18432190
+  },
+  {
+    "slot": "bgm_warm_story",
+    "file": "bgm_warm_story.wav",
+    "title": "Perspectives",
+    "artist": "Kevin MacLeod (incompetech.com)",
+    "license": "CC-BY 3.0 (Archive.org)",
+    "mood": "warm_editorial_story",
+    "source_url": "https://archive.org/download/Kevin-MacLeod_The-Ambient_2014_FullAlbum/The%20Ambient/Kevin%20MacLeod%20-%2004%20-%20Perspectives.mp3",
+    "size_bytes": 18432184
+  },
+  {
+    "slot": "bgm_cinematic_epic",
+    "file": "bgm_cinematic_epic.wav",
+    "title": "Basement Floor",
+    "artist": "Kevin MacLeod (incompetech.com)",
+    "license": "CC-BY 3.0 (Archive.org)",
+    "mood": "cinematic_dark_tech",
+    "source_url": "https://archive.org/download/Kevin-MacLeod_Medium-Electronic_2008_FullAlbum/Medium%20Electronic/Kevin%20MacLeod%20-%2001%20-%20Basement%20Floor.mp3",
+    "size_bytes": 18432176
+  }
+]

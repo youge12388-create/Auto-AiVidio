@@ -23,7 +23,16 @@ import numpy as np
 
 from .audio import _measure_mono_voice_stats, _read_audio_stereo_f32, build_sfx_events, resolve_bgm_plan
 from .compose import _apply_subtitle_overrides, _load_project_inputs, _resolve_stage_html, export_stills
-from .config import DEFAULT_HEIGHT, DEFAULT_WIDTH, STAGE_HTML_PATH, TOP_BAR_HEIGHT, resolve_ffmpeg_binaries
+from .config import (
+    DEFAULT_HEIGHT,
+    DEFAULT_WIDTH,
+    STAGE_HTML_PATH,
+    TOP_BAR_HEIGHT,
+    resolve_canvas_size,
+    resolve_ffmpeg_binaries,
+)
+from .face import load_project_face
+from .graphics import resolve_stage_plugins
 from .ledger import build_footage_ledger
 from .media import MAX_KEN_BURNS_RATE, normalize_media_clips, resolve_media_path
 from .probe import probe_video
@@ -334,10 +343,10 @@ def run_qa_audit(
     stage_html = _resolve_stage_html(proj, storyboard)
 
     meta = storyboard.get("meta") or {}
-    cw = int(meta.get("width", DEFAULT_WIDTH))
-    ch = int(meta.get("height", DEFAULT_HEIGHT))
+    cw, ch, is_portrait = resolve_canvas_size(meta)
     topbar_h = int(meta.get("topbar_height", TOP_BAR_HEIGHT))
-    face = meta.get("face") or {"cx": 0.5, "cy": 0.4, "size": 0.55}
+    face = load_project_face(proj, storyboard)
+    plugin_css, plugin_js = resolve_stage_plugins(proj, storyboard)
 
     norm_clips = normalize_media_clips(
         proj,
@@ -357,8 +366,10 @@ def run_qa_audit(
         "project": proj.name,
         "mode": mode,
         "cut_duration": round(duration, 3),
+        "canvas": {"width": cw, "height": ch, "portrait": is_portrait},
         "stage_html": str(stage_html),
         "uses_custom_stage": stage_html.resolve() != STAGE_HTML_PATH.resolve(),
+        "stage_plugins": [p.name for p in (*plugin_css, *plugin_js)],
         "media_clips_count": len(norm_clips),
         "visual_mix": visual_mix,
         "ledger_summary": ledger["summary"],
@@ -377,15 +388,32 @@ def run_qa_audit(
     metrics["template_distribution"] = dict(tpl_counts)
     metrics["themes"] = sorted(themes)
 
-    if metrics["uses_custom_stage"]:
+    aes_name = str(meta.get("aesthetic", "saas_violet")).strip().lower()
+    has_brand_custom = bool(str(meta.get("brand", "")).strip())
+    has_premium_aes = aes_name in ("saas_violet", "editorial_mono", "wallstreet_gold", "cinema_atelier", "cyber_prism")
+    if plugin_css or plugin_js:
+        checks.append(_check_item(
+            "custom_stage",
+            "anti_template",
+            "pass",
+            f"已启用项目轻量舞台扩展插件: {', '.join(metrics['stage_plugins'])}（共享核心引擎，免复制整份模板）",
+        ))
+    elif metrics["uses_custom_stage"]:
         checks.append(_check_item("custom_stage", "anti_template", "pass", f"已启用项目专属定制舞台: {stage_html.name}"))
+    elif has_premium_aes and (has_brand_custom or len(unique_tpls) >= 4):
+        checks.append(_check_item(
+            "custom_stage",
+            "anti_template",
+            "pass",
+            f"已启用共享高定母版 ({aes_name}) + 品牌视觉定制，无需整份拷贝万行 stage.html",
+        ))
     else:
         checks.append(_check_item(
             "custom_stage",
             "anti_template",
             "warn",
-            "当前仍使用全局默认模板 templates/stage.html，建议按本片内容创建专属 projects/<name>/stage.html",
-            "在项目目录编写定制配色与场景化图解的 stage.html",
+            "当前裸用默认模板且缺少品牌/高定美学配置，建议设置 meta.aesthetic/brand 或添加轻量 custom_stage.js/css",
+            "在 storyboard.meta 配置 saas_violet + brand，或仅新建几十行的 custom_stage.js/css 扩展专属组件",
         ))
 
     min_unique = 6 if duration >= 60.0 else 3
@@ -399,6 +427,21 @@ def run_qa_audit(
         ))
     else:
         checks.append(_check_item("template_diversity", "anti_template", "pass", f"视觉组件类型丰富：{len(unique_tpls)} 种非同质化场景"))
+
+    # 短片防“特效大杂烩”视觉收束门禁（避免 40 秒硬塞 12 种毫无统一感的特效）
+    pacing_meta = str(meta.get("pacing") or (storyboard.get("audio") or {}).get("sfx_policy") or "rich").strip().lower()
+    if 15.0 <= duration < 60.0 and pacing_meta not in ("ultra", "max"):
+        max_coherent_tpls = max(7, int(round(duration / 5.5)))
+        if len(unique_tpls) > max_coherent_tpls:
+            checks.append(_check_item(
+                "visual_restraint",
+                "anti_template",
+                "warn",
+                f"短片（{duration:.0f}s）混用了 {len(unique_tpls)} 种不同模板（建议 <= {max_coherent_tpls} 种），视觉语言偏碎片化",
+                "收束至 4-6 套同母版核心组件并允许非相邻温和复用，留出呼吸感",
+            ))
+        else:
+            checks.append(_check_item("visual_restraint", "anti_template", "pass", f"短片视觉语言克制统一（{len(unique_tpls)} 种组件）"))
 
     if tpls:
         top_tpl, top_cnt = tpl_counts.most_common(1)[0]
@@ -432,7 +475,7 @@ def run_qa_audit(
     broll_refs = _collect_referenced_broll_paths(proj, storyboard)
     broll_disk = [
         p
-        for folder in (proj / "assets" / "broll", proj / "assets" / "stock", proj / "assets" / "receipts", proj / "assets" / "raw")
+        for folder in (proj / "assets" / "own", proj / "assets" / "broll", proj / "assets" / "stock", proj / "assets" / "receipts", proj / "assets" / "raw")
         if folder.exists()
         for p in folder.rglob("*")
         if p.is_file() and p.suffix.lower() in _MEDIA_EXTS
@@ -567,33 +610,68 @@ def run_qa_audit(
             "pure_code_ratio",
             "visual_mix",
             "fail",
-            f"纯代码画面占比高达 {pure_r:.0%}（上限 55%，真实影像仅 {visual_mix['real_visual_ratio']:.0%}）；构成: {mix_desc}",
+            f"纯代码画面占比高达 {pure_r:.0%}（长片硬上限 55%，真实影像仅 {visual_mix['real_visual_ratio']:.0%}）；构成: {mix_desc}",
             "按 4 类语义路由将实体与证据段落替换为真实视频 B-roll、摄影图或网页证据截图",
         ))
-    elif duration < 60.0 and pure_r > 0.65:
+    elif 20.0 <= duration < 60.0 and pure_r > 0.60:
+        checks.append(_check_item(
+            "pure_code_ratio",
+            "visual_mix",
+            "fail",
+            f"短片纯代码画面占比高达 {pure_r:.0%}（短片硬上限 60%，真实影像仅 {visual_mix['real_visual_ratio']:.0%}）；构成: {mix_desc}",
+            "补入真人出镜段、自有实机录屏或真实动态 B-roll，避免 30-59s 短片沦为纯代码 PPT",
+        ))
+    elif duration < 60.0 and pure_r > 0.55:
         checks.append(_check_item(
             "pure_code_ratio",
             "visual_mix",
             "warn",
-            f"短片纯代码占比偏高 ({pure_r:.0%})；构成: {mix_desc}",
-            "建议补充 1-2 段真实视频空镜或侧翼悬浮证据图",
+            f"短片纯代码占比偏高 ({pure_r:.0%}，建议 <= 55%)；构成: {mix_desc}",
+            "建议补充 1-2 段真人露脸、自有实拍或真实视频空镜",
         ))
     else:
         checks.append(_check_item("pure_code_ratio", "visual_mix", "pass", f"画面混合比例健康（{mix_desc}）"))
 
     proj_has_video = any(p.suffix.lower() in {".mp4", ".mov", ".mkv", ".webm"} for p in broll_disk)
     strict_video_gate = bool(video_env["ready_for_strict_video"] or proj_has_video)
+    own_and_real_r = visual_mix["own_media_ratio"] + real_vid_r
     if duration >= 60.0 and real_vid_r < 0.15:
         sev = "fail" if strict_video_gate else "warn"
         checks.append(_check_item(
             "real_video_broll_ratio",
             "visual_mix",
             sev,
-            f"真实动态视频 B-roll 占比 {real_vid_r:.0%}（目标 >= 15%，当前环境视频源就绪={strict_video_gate}）",
-            "通过 stock --kind video（Wikimedia 免 Key / Pexels / Pixabay）或本地 assets/broll_library/ 接入真实 .mp4 片段到 media_clips",
+            f"真实动态视频 B-roll 占比 {real_vid_r:.0%}（长片目标 >= 15%，当前环境视频源就绪={strict_video_gate}）",
+            "通过自有实拍录屏、本地 assets/broll_library/ 或 stock --kind video 接入真实 .mp4 片段到 media_clips",
+        ))
+    elif 25.0 <= duration < 60.0 and real_vid_r < 0.12:
+        sev = "fail" if (strict_video_gate and real_vid_r < 0.08 and own_and_real_r < 0.18) else "warn"
+        checks.append(_check_item(
+            "real_video_broll_ratio",
+            "visual_mix",
+            sev,
+            f"短片真实动态视频 B-roll 占比 {real_vid_r:.0%}（短片建议 >= 12%，自有/真视频合计 {own_and_real_r:.0%}）",
+            "在核心实证段落补入 1-2 段 3-5 秒自有实机录屏或真实动态 B-roll",
         ))
     else:
         checks.append(_check_item("real_video_broll_ratio", "visual_mix", "pass", f"真实动态视频 B-roll 占比达标（{real_vid_r:.0%}）"))
+
+    no_presenter = bool(meta.get("no_presenter", False))
+    if not no_presenter and duration >= 25.0 and visual_mix["person_presence_ratio"] < 0.01:
+        checks.append(_check_item(
+            "person_presence",
+            "visual_mix",
+            "warn",
+            "全片 0% 真人出镜（口播视频缺少真人眼神与手势信任感；若为纯配音混剪请设 meta.no_presenter: true）",
+            "在开场钩子、关键定论或收尾处安排真人 full/panel 露脸段",
+        ))
+    else:
+        checks.append(_check_item(
+            "person_presence",
+            "visual_mix",
+            "pass",
+            "无露脸模式已显式声明" if no_presenter else f"真人出镜占比正常（总在场 {visual_mix['person_presence_ratio']:.0%}）",
+        ))
 
     # --- 4. 色温呼吸、节奏与机位校验 ---
     if duration >= 60.0 and len(themes) < 2:
@@ -809,10 +887,11 @@ def run_qa_audit(
             metrics["final_probe"] = finfo
             f_dur = float(finfo["duration"])
             drift = abs(f_dur - duration)
-            if finfo["width"] != 1920 or finfo["height"] != 1080:
-                checks.append(_check_item("final_resolution", "render", "fail", f"成片分辨率异常: {finfo['width']}x{finfo['height']}，要求 1920x1080"))
+            if finfo["width"] != cw or finfo["height"] != ch:
+                checks.append(_check_item("final_resolution", "render", "fail", f"成片分辨率异常: {finfo['width']}x{finfo['height']}，要求 {cw}x{ch}"))
             else:
-                checks.append(_check_item("final_resolution", "render", "pass", f"成片规格正确: 1920x1080 @ {finfo['fps']}fps"))
+                orient = "9:16 竖屏" if is_portrait else "16:9 横屏"
+                checks.append(_check_item("final_resolution", "render", "pass", f"成片规格正确: {cw}x{ch} ({orient}) @ {finfo['fps']}fps"))
 
             if drift > 0.5:
                 checks.append(_check_item("duration_drift", "render", "fail", f"成片时长漂移 {drift:.2f}s (成片 {f_dur:.2f}s vs cut.mp4 {duration:.2f}s)"))
@@ -997,10 +1076,9 @@ def generate_contact_sheet(
     storyboard, subtitles, cut_path = _load_project_inputs(proj)
     duration = float(probe_video(cut_path)["duration"])
     meta = storyboard.get("meta") or {}
-    cw = int(meta.get("width", DEFAULT_WIDTH))
-    ch = int(meta.get("height", DEFAULT_HEIGHT))
+    cw, ch, is_portrait = resolve_canvas_size(meta)
     topbar_h = int(meta.get("topbar_height", TOP_BAR_HEIGHT))
-    face = meta.get("face") or {"cx": 0.5, "cy": 0.4, "size": 0.55}
+    face = load_project_face(proj, storyboard)
 
     norm_clips = normalize_media_clips(
         proj,
@@ -1081,8 +1159,12 @@ def generate_contact_sheet(
     else:
         frame_paths = export_stills(proj, times, use_cache=False)
 
-    tile_w, tile_h = 480, 270
-    cols = 4
+    if is_portrait:
+        tile_w, tile_h = 300, 533
+        cols = 5
+    else:
+        tile_w, tile_h = 480, 270
+        cols = 4
     rows = (len(frame_paths) + cols - 1) // cols
     pad = 12
     header_h = 34
@@ -1102,7 +1184,8 @@ def generate_contact_sheet(
         y0 = pad + r * (tile_h + header_h + pad)
         m_short = f" | {slot['media_tags'][0].split(':')[0]}" if slot["media_tags"] else ""
         label = f"#{slot['idx']:02d} {slot['t']:.1f}s | {slot['template']} | {slot['person']}{m_short}"
-        cv2.putText(sheet_img, label[:52], (x0 + 4, y0 + 24), cv2.FONT_HERSHEY_SIMPLEX, 0.50, (240, 240, 240), 1, cv2.LINE_AA)
+        max_lbl = 32 if is_portrait else 52
+        cv2.putText(sheet_img, label[:max_lbl], (x0 + 4, y0 + 24), cv2.FONT_HERSHEY_SIMPLEX, 0.44 if is_portrait else 0.50, (240, 240, 240), 1, cv2.LINE_AA)
         sheet_img[y0 + header_h : y0 + header_h + tile_h, x0 : x0 + tile_w] = thumb
 
         ok_enc, buf = cv2.imencode(".jpg", thumb, [int(cv2.IMWRITE_JPEG_QUALITY), 86])

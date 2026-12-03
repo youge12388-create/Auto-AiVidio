@@ -1,4 +1,4 @@
-"""AI 口播全自动定制剪辑工具命令行入口：prep | stock | capture | ledger | stills | sheet | verify | render | draft。"""
+"""AI 口播全自动定制剪辑工具命令行入口：prep | roughcut | match | stock | capture | catalog | ledger | stills | sheet | verify | render | draft。"""
 
 from __future__ import annotations
 
@@ -17,12 +17,14 @@ if str(SRC_DIR) not in sys.path:
 from koubo.asr import transcribe_video  # noqa: E402
 from koubo.compose import export_stills, render_final_video  # noqa: E402
 from koubo.config import resolve_ffmpeg_binaries  # noqa: E402
+from koubo.face import detect_video_face  # noqa: E402
 from koubo.jianying import export_jianying_draft  # noqa: E402
 from koubo.ledger import build_footage_ledger  # noqa: E402
 from koubo.matcher import get_engine_capabilities, match_project_assets  # noqa: E402
 from koubo.probe import probe_video  # noqa: E402
 from koubo.qa import generate_contact_sheet, run_qa_audit  # noqa: E402
 from koubo.receipts import capture_topic_receipt, capture_web_receipt  # noqa: E402
+from koubo.roughcut import analyze_roughcut, apply_roughcut, restore_roughcut  # noqa: E402
 from koubo.silence import cut_silences  # noqa: E402
 from koubo.stock import fetch_public_clip_ytdlp, fetch_stock_assets, seed_local_library_from_workspace  # noqa: E402
 
@@ -70,16 +72,79 @@ def cmd_prep(args: argparse.Namespace) -> None:
         f"(保留 {len(cut_res['keep_intervals'])} 段)"
     )
 
-    print(f"[prep] 3/4 本地 ASR 转写 ({args.model})...")
-    asr_res = transcribe_video(cut_path, proj, model_size=args.model)
+    print(f"[prep] 3/5 本地 ASR 转写 ({args.model}, hotwords={bool(args.hotwords)})...")
+    asr_res = transcribe_video(
+        cut_path,
+        proj,
+        model_size=args.model,
+        hotwords=args.hotwords,
+        denoise_asr=not args.no_denoise_asr,
+    )
     print(
         f"       转写完成: {asr_res['segments_count']} 句，切分 {asr_res['subtitles_count']} 条字幕"
     )
 
     frame_mid = proj / "frame_mid.jpg"
-    print(f"[prep] 4/4 抽取中间帧 -> {frame_mid}")
+    print(f"[prep] 4/5 抽取中间帧 -> {frame_mid}")
     _extract_mid_frame(cut_path, frame_mid, cut_res["cut_duration"])
+
+    if not args.no_face_detect:
+        print("[prep] 5/5 多帧自动检测主讲人人脸构图...")
+        face_res = detect_video_face(cut_path, out_json=proj / "face_detect.json")
+        info["detected_face"] = face_res["face"]
+        (proj / "probe.json").write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(
+            f"       人脸定位 ({face_res['method']}, {face_res['hit_frames']}/{face_res['sampled_frames']} 帧, "
+            f"conf={face_res['confidence']}): meta.face = {json.dumps(face_res['face'])}"
+        )
     print("[prep] 全部预处理步骤已完成。")
+
+
+def cmd_roughcut(args: argparse.Namespace) -> None:
+    proj = Path(args.project).resolve()
+    if args.restore:
+        ok = restore_roughcut(proj)
+        print("[roughcut] 已从 cut_raw.mp4 恢复粗剪前的原片与转写。" if ok else "[roughcut] 未找到 cut_raw.mp4 备份，无需恢复。")
+        return
+
+    if args.apply:
+        plan_file = proj / "roughcut_plan.json"
+        if not plan_file.is_file():
+            analyze_roughcut(
+                proj,
+                max_pause=args.max_pause,
+                remove_fillers=not args.no_fillers,
+                remove_retakes=not args.no_retakes,
+                write=True,
+            )
+        res = apply_roughcut(proj)
+        if not res["applied"]:
+            print(f"[roughcut] 无需重剪 ({res.get('reason')})，原片时长 {res['original_duration']}s。")
+            return
+        print(
+            f"[roughcut] 文本粗剪执行完成! 原长 {res['original_duration']}s -> 现长 {res['new_duration']}s "
+            f"(节省 {res['saved_sec']}s, 切除 {res['cuts_applied']} 处, 保留 {res['keep_segments']} 段)\n"
+            f"           字幕已同步无损重算 ({res['subtitles_count']} 条)，原片备份: {res['backup_video']}"
+        )
+        return
+
+    plan = analyze_roughcut(
+        proj,
+        max_pause=args.max_pause,
+        remove_fillers=not args.no_fillers,
+        remove_retakes=not args.no_retakes,
+        write=True,
+    )
+    s = plan["summary"]
+    print(
+        f"[roughcut] 文本粗剪分析完成 ({proj.name}): 检出 {s['total_candidates']} 处候选删减 "
+        f"(口癖 {s['fillers_count']} / NG重录 {s['retakes_count']} / 长停顿 {s['long_pauses_count']})\n"
+        f"           预计时长: {plan['original_duration']}s -> {plan['estimated_duration']}s (省 {plan['saved_sec']}s)\n"
+        f"           方案文件: {plan['plan_path']}（审定后可加 --apply 执行，支持 --restore 一键回滚）"
+    )
+    for c in plan["cuts"][:15]:
+        extra = f" -> 重说: {c['replaced_by']}" if c.get("replaced_by") else ""
+        print(f"  - [{c['id']}] {c['start']:.2f}-{c['end']:.2f}s ({c['reason']}) {c['text']}{extra}")
 
 
 def cmd_stills(args: argparse.Namespace) -> None:
@@ -247,11 +312,13 @@ def cmd_catalog(args: argparse.Namespace) -> None:
         seeded = seed_local_library_from_workspace()
         print(f"[catalog] 已从工作区历史项目入库共享池: 视频 {seeded['videos']} 段, 图片 {seeded['images']} 张")
     caps = get_engine_capabilities()
+    ca = caps.get("custom_audio") or {}
     print(
         f"=== Auto-AiVidio 全量特效与多源素材能力清单 ===\n"
-        f"  • 通用动态舞台特效原语: {caps['stage_effects_count']} 套\n"
-        f"  • 内置拟真与科技微音效: {caps['sfx_count']} 类 (+ custom 覆盖)\n"
-        f"  • 情绪背景音乐 BGM 曲库: {len(caps['bgm_styles'])} 套 ({', '.join(caps['bgm_styles'])})\n"
+        f"  • 通用动态舞台特效原语: {caps['stage_effects_count']} 套 (+ 项目轻量 custom_stage.js/css 插件扩展)\n"
+        f"  • 内置拟真与科技微音效: {caps['sfx_count']} 类 (其中 custom 真实 Foley 实录覆盖 {ca.get('custom_sfx_count', 0)} 类)\n"
+        f"  • 情绪背景音乐 BGM 曲库: {len(caps['bgm_styles'])} 套 ({', '.join(caps['bgm_styles'])} | custom 真实曲库 {ca.get('custom_bgm_count', 0)} 首)\n"
+        f"  • 支持画幅规格: 16:9 横屏 (1920x1080) & 9:16 竖屏 (1080x1920, meta.aspect='9:16')\n"
         f"  • 就绪视频检索源: {', '.join(caps['providers_ready']['video'])}\n"
         f"  • 就绪图片检索源: {', '.join(caps['providers_ready']['image'])}\n"
         f"  • 全局共享池库存: 共 {caps['local_library']['total']} 份 "
@@ -328,12 +395,24 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="AI 内容驱动混合制口播剪辑引擎 (koubo)")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_prep = sub.add_parser("prep", help="探测原片、切除静音、ASR 转写并抽取中间帧")
+    p_prep = sub.add_parser("prep", help="探测原片、切除静音、热词 ASR 转写、抽帧并自动定位人脸")
     p_prep.add_argument("project", help="项目目录，如 projects/my_video")
     p_prep.add_argument("--no-cut", action="store_true", help="跳过静音切除，直接复制 input.mp4")
     p_prep.add_argument("--noise-db", default="-35dB", help="静音检测阈值，默认 -35dB")
     p_prep.add_argument("--model", default="small", help="faster-whisper 模型尺寸，默认 small")
+    p_prep.add_argument("--hotwords", default=None, help="逗号分隔的专有名词热词，如 'Muse,BOSS直聘,Antigravity'（也会自动读取项目 hotwords.txt）")
+    p_prep.add_argument("--no-denoise-asr", action="store_true", help="关闭 ASR 转写前的轻量滤波降噪")
+    p_prep.add_argument("--no-face-detect", action="store_true", help="跳过多帧自动人脸构图定位")
     p_prep.set_defaults(func=cmd_prep)
+
+    p_rc = sub.add_parser("roughcut", help="基于 ASR 词级时间戳自动分析/切除口癖、NG 重录句与长气口，并同步重算字幕时间轴")
+    p_rc.add_argument("project", help="项目目录，如 projects/my_video")
+    p_rc.add_argument("--apply", action="store_true", help="按 roughcut_plan.json 执行重剪（自动备份 cut_raw.mp4）")
+    p_rc.add_argument("--restore", action="store_true", help="从 cut_raw.mp4 一键恢复粗剪前的原片与字幕")
+    p_rc.add_argument("--max-pause", type=float, default=0.50, help="触发裁切的句间最大气口停顿秒数，默认 0.50（设为 0 关闭）")
+    p_rc.add_argument("--no-fillers", action="store_true", help="不切除口癖填充词")
+    p_rc.add_argument("--no-retakes", action="store_true", help="不切除 NG 卡壳重复句")
+    p_rc.set_defaults(func=cmd_roughcut)
 
     p_stills = sub.add_parser("stills", help="渲染指定时间点的合成静帧用于审片")
     p_stills.add_argument("project", help="项目目录，如 projects/my_video")

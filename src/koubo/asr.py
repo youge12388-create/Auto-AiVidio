@@ -17,9 +17,10 @@ _TRAILING_PUNCT_RE = re.compile(r"[，。！？、；：,.!?;:\s]+$")
 _SPLIT_PUNCT_CHARS = set("，。！？；：,.!?;")
 
 
-def _extract_audio_f32_16k(video_path: Path) -> np.ndarray:
-    """用 ffmpeg 解码 16kHz 单声道 float32 音频，规避新版 PyAV 与 faster-whisper 的兼容问题。"""
+def _extract_audio_f32_16k(video_path: Path, denoise: bool = True) -> np.ndarray:
+    """用 ffmpeg 解码 16kHz 单声道 float32 音频（可选轻量高通与频谱降噪以提升口播识别率）。"""
     ffmpeg_bin, _ = resolve_ffmpeg_binaries()
+    af_args = ["-af", "highpass=f=75,lowpass=f=7600,afftdn=nf=-28"] if denoise else []
     cmd = [
         ffmpeg_bin,
         "-v",
@@ -27,6 +28,7 @@ def _extract_audio_f32_16k(video_path: Path) -> np.ndarray:
         "-i",
         str(video_path),
         "-vn",
+        *af_args,
         "-ac",
         "1",
         "-ar",
@@ -35,8 +37,34 @@ def _extract_audio_f32_16k(video_path: Path) -> np.ndarray:
         "f32le",
         "-",
     ]
-    res = subprocess.run(cmd, capture_output=True, check=True)
+    res = subprocess.run(cmd, capture_output=True)
+    if res.returncode != 0 and denoise:
+        # 兜底：若当前 ffmpeg 编译版缺少 afftdn，回退至纯净解码
+        return _extract_audio_f32_16k(video_path, denoise=False)
+    if res.returncode != 0:
+        raise subprocess.CalledProcessError(res.returncode, cmd, res.stdout, res.stderr)
     return np.frombuffer(res.stdout, dtype=np.float32)
+
+
+def load_hotwords(out_dir: Path, extra_hotwords: str | None = None) -> list[str]:
+    """合并 CLI --hotwords 与项目目录 hotwords.txt 中的领域专有名词热词。"""
+    raw_items: list[str] = []
+    hw_file = out_dir / "hotwords.txt"
+    if hw_file.is_file():
+        for line in hw_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+            s = line.strip()
+            if s and not s.startswith("#"):
+                raw_items.extend(re.split(r"[,，、;；\s]+", s))
+    if extra_hotwords:
+        raw_items.extend(re.split(r"[,，、;；]+", str(extra_hotwords)))
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for w in raw_items:
+        tok = w.strip()
+        if tok and tok.lower() not in seen:
+            seen.add(tok.lower())
+            cleaned.append(tok)
+    return cleaned
 
 
 def _char_count(text: str) -> int:
@@ -132,21 +160,31 @@ def transcribe_video(
     video_path: str | Path,
     out_dir: str | Path,
     model_size: str = "small",
+    hotwords: str | None = None,
+    denoise_asr: bool = True,
 ) -> dict[str, Any]:
-    """对 cut.mp4 进行中文转写并生成 transcript.json / transcript.txt / subtitles.json。"""
+    """对 cut.mp4 进行中文转写（支持领域热词注入与轻量前置降噪）并生成 transcript/subtitles。"""
     v_path = Path(video_path)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
 
+    hw_list = load_hotwords(out, extra_hotwords=hotwords)
+    prompt = "以下是普通话的句子，使用简体中文。"
+    if hw_list:
+        prompt += " 专有名词与术语：" + "、".join(hw_list[:40]) + "。"
+    hotwords_str = " ".join(hw_list[:40]) if hw_list else None
+
     model = _load_whisper_model(model_size=model_size)
-    audio_arr = _extract_audio_f32_16k(v_path)
-    segments_iter, info = model.transcribe(
-        audio_arr,
-        language="zh",
-        word_timestamps=True,
-        vad_filter=True,
-        initial_prompt="以下是普通话的句子，使用简体中文。",
-    )
+    audio_arr = _extract_audio_f32_16k(v_path, denoise=denoise_asr)
+    kwargs: dict[str, Any] = {
+        "language": "zh",
+        "word_timestamps": True,
+        "vad_filter": True,
+        "initial_prompt": prompt,
+    }
+    if hotwords_str:
+        kwargs["hotwords"] = hotwords_str
+    segments_iter, info = model.transcribe(audio_arr, **kwargs)
 
     segments_data: list[dict[str, Any]] = []
     txt_lines: list[str] = []

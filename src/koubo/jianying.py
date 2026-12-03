@@ -35,8 +35,10 @@ from .config import (
     DEFAULT_HEIGHT,
     DEFAULT_WIDTH,
     TOP_BAR_HEIGHT,
+    resolve_canvas_size,
     resolve_jianying_draft_dir,
 )
+from .face import load_project_face
 from .graphics import render_graphics_frames
 from .media import normalize_media_clips, prepare_broll_video_clip
 from .probe import probe_video
@@ -71,6 +73,7 @@ def _export_scene_card_pngs(
     storyboard: dict[str, Any],
     cards_dir: Path,
     stage_html_path: Path | None = None,
+    base_dir: Path | None = None,
 ) -> list[Path]:
     """为每个图文场景导出代表帧 PNG 静态备用资产。"""
     import cv2
@@ -81,7 +84,13 @@ def _export_scene_card_pngs(
     cards_dir.mkdir(parents=True, exist_ok=True)
     times = [round((float(sc["start"]) + float(sc["end"])) * 0.5, 3) for sc in scenes]
     saved: list[Path] = []
-    gfx_iter = render_graphics_frames(storyboard, times, use_cache=False, stage_html_path=stage_html_path)
+    gfx_iter = render_graphics_frames(
+        storyboard,
+        times,
+        use_cache=False,
+        stage_html_path=stage_html_path,
+        base_dir=base_dir,
+    )
     try:
         for idx, (sc, frame) in enumerate(zip(scenes, gfx_iter)):
             tpl = str(sc.get("template", "card"))
@@ -176,19 +185,28 @@ def _make_person_clip_and_mask(
     face_size = float(face.get("size", 0.55))
     zoom = max(1.0, min(1.5, float(seg_info.get("zoom", 1.0))))
 
+    is_portrait = ch > cw
     if seg_info["mode"] == "full":
         if seg_info.get("layout") == "card":
-            target_h = float(seg_info.get("height", 790.0))
-            target_w = target_h * (src_w / max(1, src_h))
-            scale = (target_h / fit_h) * zoom
-            align = seg_info.get("align", "left")
-            if align == "center":
-                box_x = (cw - target_w) / 2.0
-            elif align == "right":
-                box_x = float(cw) - target_w - float(seg_info.get("margin_x", 130.0))
+            if is_portrait:
+                default_h = min(float(ch - topbar_h - 420), float(cw * 0.84) * (src_h / max(1, src_w)))
+                target_h = float(seg_info.get("height", max(520.0, default_h)))
+                target_w = min(float(cw - 96), target_h * (src_w / max(1, src_h)))
+                target_h = target_w * (src_h / max(1, src_w))
+                box_x = float(seg_info.get("x", (cw - target_w) / 2.0))
+                box_y = float(seg_info.get("y", topbar_h + 72.0))
             else:
-                box_x = float(seg_info.get("x", 130.0))
-            box_y = float(seg_info.get("y", 118.0))
+                target_h = float(seg_info.get("height", 790.0))
+                target_w = target_h * (src_w / max(1, src_h))
+                align = seg_info.get("align", "left")
+                if align == "center":
+                    box_x = (cw - target_w) / 2.0
+                elif align == "right":
+                    box_x = float(cw) - target_w - float(seg_info.get("margin_x", 130.0))
+                else:
+                    box_x = float(seg_info.get("x", 130.0))
+                box_y = float(seg_info.get("y", 118.0))
+            scale = (target_h / fit_h) * zoom
             cx = box_x + target_w / 2.0
             cy = box_y + target_h / 2.0
             tx = (cx - cw / 2.0) / (cw / 2.0)
@@ -239,10 +257,16 @@ def _make_person_clip_and_mask(
         return ClipSettings(scale_x=zoom, scale_y=zoom), None
 
     if seg_info["mode"] == "panel":
-        w = float(seg_info.get("width", 356.0))
-        h = min(float(ch - topbar_h - 180), w * (src_h / max(1, src_w)))
-        x = float(seg_info.get("x", 60.0))
-        y = float(seg_info.get("y", max(float(topbar_h + 24), 96.0)))
+        if is_portrait:
+            w = float(seg_info.get("width", 280.0))
+            h = min(410.0, w * (src_h / max(1, src_w)))
+            x = float(seg_info.get("x", 48.0))
+            y = float(seg_info.get("y", max(float(topbar_h + 28), 110.0)))
+        else:
+            w = float(seg_info.get("width", 356.0))
+            h = min(float(ch - topbar_h - 180), w * (src_h / max(1, src_w)))
+            x = float(seg_info.get("x", 60.0))
+            y = float(seg_info.get("y", max(float(topbar_h + 24), 96.0)))
         cx = x + w / 2.0
         cy = y + h / 2.0
         scale = (w / max(1.0, fit_w)) * zoom
@@ -475,11 +499,10 @@ def export_jianying_draft(
     subtitles = _apply_subtitle_overrides(raw_subs, storyboard.get("subtitle_overrides") or {})
 
     meta = storyboard.get("meta") or {}
-    cw = int(meta.get("width", DEFAULT_WIDTH))
-    ch = int(meta.get("height", DEFAULT_HEIGHT))
+    cw, ch, is_portrait = resolve_canvas_size(meta)
     fps = int(meta.get("fps", DEFAULT_FPS))
     topbar_h = int(meta.get("topbar_height", TOP_BAR_HEIGHT))
-    face = meta.get("face") or {"cx": 0.5, "cy": 0.4, "size": 0.55}
+    face = load_project_face(proj, storyboard)
     stage_html_path = _resolve_stage_html(proj, storyboard)
 
     cut_info = probe_video(cut_path)
@@ -502,7 +525,7 @@ def export_jianying_draft(
             audio_cfg=storyboard.get("audio") or {},
         )
 
-    card_pngs = _export_scene_card_pngs(storyboard, assets_dir / "cards", stage_html_path=stage_html_path)
+    card_pngs = _export_scene_card_pngs(storyboard, assets_dir / "cards", stage_html_path=stage_html_path, base_dir=proj)
     srt_path = out_dir / "subtitles.srt"
     _write_srt(subtitles, srt_path)
 
@@ -615,14 +638,14 @@ def export_jianying_draft(
             str(item["text"]).strip(),
             Timerange(s_us, e_us - s_us),
             style=TextStyle(
-                size=6.8,
+                size=7.4 if is_portrait else 6.8,
                 bold=True,
                 color=(1.0, 1.0, 1.0),
                 align=1,
                 auto_wrapping=True,
-                max_line_width=0.78,
+                max_line_width=0.84 if is_portrait else 0.78,
             ),
-            clip_settings=ClipSettings(transform_x=0.0, transform_y=-0.83),
+            clip_settings=ClipSettings(transform_x=0.0, transform_y=-0.66 if is_portrait else -0.83),
             background=TextBackground(
                 color="#0F1117",
                 style=1,

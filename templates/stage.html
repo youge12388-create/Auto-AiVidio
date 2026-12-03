@@ -4905,6 +4905,244 @@
   .is-light-scene .saas-ws-subline {
     color: var(--aes-ink-light);
   }
+  /* ==========================================================================
+     原生 9:16 竖屏短视频（1080×1920）高定自适应安全区母版（抖音/小红书防遮挡）
+     ========================================================================== */
+  html.koubo-portrait #topbar {
+    width: 100%;
+    padding: 0 36px;
+  }
+  html.koubo-portrait .brand-area {
+    min-width: auto;
+  }
+  html.koubo-portrait .chapter-item,
+  html.koubo-portrait #chapter-pill {
+    display: none;
+  }
+  html.koubo-portrait #scenes-layer {
+    top: 72px;
+    left: 0;
+    right: 0;
+    bottom: 340px;
+    width: 100%;
+    height: auto;
+    padding: 36px 48px 24px 48px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+  }
+  html.koubo-portrait #scenes-layer.fullscreen-bumper {
+    top: 0;
+    bottom: 0;
+    padding: 0;
+  }
+  /* 重置全部 SaaS 根容器的横屏绝对偏移，转为 1080px 竖屏优雅居中纵排 */
+  html.koubo-portrait .saas-hm-root,
+  html.koubo-portrait .saas-cf-root,
+  html.koubo-portrait .saas-rv-root,
+  html.koubo-portrait .saas-sb-root,
+  html.koubo-portrait .saas-flow-root,
+  html.koubo-portrait .saas-ws-root {
+    position: relative !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    height: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+  /* 1) saas_hero_metric 竖屏高定巨字居中 */
+  html.koubo-portrait .saas-hm-root {
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: center !important;
+    text-align: center !important;
+    gap: 32px !important;
+  }
+  html.koubo-portrait .saas-hm-giant {
+    font-size: 176px !important;
+    line-height: 1.0 !important;
+  }
+  html.koubo-portrait .saas-hm-unit {
+    font-size: 46px !important;
+  }
+  html.koubo-portrait .saas-hm-convert {
+    flex-wrap: wrap !important;
+    justify-content: center !important;
+    font-size: 32px !important;
+    line-height: 1.5 !important;
+  }
+  /* 2) saas_compare_flow 竖屏上下对比流转卡 */
+  html.koubo-portrait .saas-cf-root {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 28px !important;
+  }
+  html.koubo-portrait .saas-cf-head {
+    flex-direction: column !important;
+    align-items: flex-start !important;
+    gap: 14px !important;
+  }
+  html.koubo-portrait .saas-cf-title {
+    font-size: 46px !important;
+    line-height: 1.18 !important;
+  }
+  html.koubo-portrait .saas-cf-sub {
+    font-size: 25px !important;
+  }
+  html.koubo-portrait .saas-cf-grid {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 22px !important;
+    align-items: stretch !important;
+  }
+  html.koubo-portrait .saas-cf-card {
+    width: 100% !important;
+    min-height: 0 !important;
+    padding: 32px 34px !important;
+  }
+  html.koubo-portrait .saas-cf-arrow-col {
+    flex-direction: row !important;
+    justify-content: center !important;
+    gap: 18px !important;
+    padding: 6px 0 !important;
+  }
+  html.koubo-portrait .saas-cf-arrow-col svg {
+    transform: rotate(90deg) !important;
+    width: 44px !important;
+  }
+  /* 3) saas_window_stage 竖屏上文下窗 */
+  html.koubo-portrait .saas-ws-root {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 32px !important;
+    align-items: stretch !important;
+  }
+  html.koubo-portrait .saas-ws-left {
+    align-items: flex-start !important;
+    gap: 14px !important;
+  }
+  html.koubo-portrait .saas-ws-model {
+    font-size: 54px !important;
+  }
+  html.koubo-portrait .saas-ws-giant {
+    font-size: 112px !important;
+  }
+  html.koubo-portrait .saas-ws-window {
+    width: 100% !important;
+  }
+  html.koubo-portrait .saas-ws-window img {
+    height: 520px !important;
+    object-fit: cover !important;
+    object-position: left center !important;
+  }
+  html.koubo-portrait .saas-ws-wintitle {
+    font-size: 18px !important;
+    white-space: nowrap !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+    max-width: 520px !important;
+  }
+  html.koubo-portrait .saas-ws-subline {
+    font-size: 28px !important;
+    line-height: 1.45 !important;
+    letter-spacing: 0 !important;
+  }
+  /* 4) saas_curve_flow 竖屏纵向阶梯自动化节点流 */
+  html.koubo-portrait .saas-flow-root {
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 28px !important;
+  }
+  html.koubo-portrait .saas-flow-title {
+    font-size: 52px !important;
+    line-height: 1.2 !important;
+  }
+  html.koubo-portrait .saas-flow-sub {
+    font-size: 26px !important;
+  }
+  html.koubo-portrait .saas-flow-canvas {
+    height: auto !important;
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 28px !important;
+    padding: 12px 16px !important;
+  }
+  html.koubo-portrait .saas-flow-canvas svg {
+    display: none !important;
+  }
+  html.koubo-portrait .saas-flow-node {
+    position: relative !important;
+    left: auto !important;
+    top: auto !important;
+    transform: none !important;
+    width: 100% !important;
+    padding: 28px 34px !important;
+    white-space: normal !important;
+  }
+  html.koubo-portrait .saas-flow-node::after {
+    content: "↓";
+    position: absolute;
+    left: 50%;
+    bottom: -27px;
+    transform: translateX(-50%);
+    font-size: 24px;
+    font-weight: 800;
+    color: var(--aes-accent);
+  }
+  html.koubo-portrait .saas-flow-node:last-child::after {
+    display: none;
+  }
+  html.koubo-portrait .saas-flow-label {
+    font-size: 34px !important;
+  }
+  html.koubo-portrait .saas-flow-caption-pill {
+    align-self: center !important;
+    text-align: center !important;
+    font-size: 26px !important;
+    padding: 16px 28px !important;
+  }
+  /* 5) saas_receipt_verdict 竖屏上小票下巨字定论 */
+  html.koubo-portrait .saas-rv-root {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 42px !important;
+    align-items: stretch !important;
+  }
+  html.koubo-portrait .saas-rv-ticket {
+    width: 100% !important;
+    padding: 36px 34px !important;
+  }
+  html.koubo-portrait .saas-rv-right {
+    align-items: center !important;
+    text-align: center !important;
+    gap: 16px !important;
+  }
+  html.koubo-portrait .saas-rv-verdict {
+    font-size: 92px !important;
+    line-height: 1.08 !important;
+    letter-spacing: -1px !important;
+  }
+  html.koubo-portrait .saas-rv-footnote {
+    font-size: 26px !important;
+    text-align: center !important;
+  }
+  /* 6) saas_sidebar_showcase 与通用双栏网格竖屏纵排 */
+  html.koubo-portrait .saas-sb-root,
+  html.koubo-portrait .compare-grid,
+  html.koubo-portrait .metrics-grid {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 24px !important;
+    align-items: stretch !important;
+  }
+  html.koubo-portrait .saas-sb-cards {
+    grid-template-columns: 1fr !important;
+    gap: 18px !important;
+  }
 </style>
 </head>
 <body>
@@ -8859,9 +9097,71 @@
     urls.forEach((u) => { const im = new Image(); im.src = u; });
   }
 
+  window.KouboStage = {
+    registerRenderer(name, fn) {
+      if (typeof name === "string" && name.trim() && typeof fn === "function") {
+        RENDERERS[name.trim()] = fn;
+      }
+      return window.KouboStage;
+    },
+    registerRenderers(map) {
+      if (map && typeof map === "object") {
+        Object.keys(map).forEach((k) => {
+          if (typeof map[k] === "function") RENDERERS[k] = map[k];
+        });
+      }
+      return window.KouboStage;
+    },
+    hasRenderer(name) {
+      return Boolean(RENDERERS[name]);
+    },
+    listRenderers() {
+      return Object.keys(RENDERERS);
+    },
+    getStoryboard() {
+      return SB;
+    },
+    helpers: {
+      clamp,
+      pr,
+      easeOutCubic,
+      easeInOutCubic,
+      easeOutBack,
+      easeOutExpo,
+      easeOutQuint,
+      easeInCubic,
+      easeSpringSoft,
+      resolveAssetSrc,
+    },
+  };
+
+  function applyStageDimensions(sb) {
+    const meta = (sb && sb.meta) || {};
+    const w = Number(meta.width) || 1920;
+    const h = Number(meta.height) || 1080;
+    const isPortrait = h > w;
+    document.documentElement.classList.toggle("koubo-portrait", isPortrait);
+    document.documentElement.style.setProperty("--stage-w", `${w}px`);
+    document.documentElement.style.setProperty("--stage-h", `${h}px`);
+    document.documentElement.style.width = `${w}px`;
+    document.documentElement.style.height = `${h}px`;
+    document.body.style.width = `${w}px`;
+    document.body.style.height = `${h}px`;
+    const stageEl = document.getElementById("stage");
+    if (stageEl) {
+      stageEl.style.width = `${w}px`;
+      stageEl.style.height = `${h}px`;
+    }
+    const topbarEl = document.getElementById("topbar");
+    if (topbarEl) {
+      topbarEl.style.width = `${w}px`;
+    }
+  }
+
   window.loadStoryboard = function (obj) {
     SB = obj || SB;
     (SB.scenes || []).forEach((s) => { delete s.__dom; });
+    applyStageDimensions(SB);
     preloadStoryboardImages(SB);
     buildDarkWall();
     rebuildTopbar();

@@ -117,6 +117,7 @@ def _resolve_clip_box(
         return bx, by, bw, bh
 
     layout = clip["layout"]
+    is_portrait = canvas_h > canvas_w
     if layout == "bg_dim":
         return 0, 0, canvas_w, canvas_h
 
@@ -125,6 +126,17 @@ def _resolve_clip_box(
         return 0, y0, canvas_w, max(16, canvas_h - y0)
 
     if layout == "right_panel":
+        if is_portrait:
+            # 9:16 竖屏：中下部宽幅实拍展示窗（避开顶部标题/主讲舱与底部 340px 字幕及抖音栏）
+            margin_x = int(clip.get("margin_x", 48))
+            w = max(320, canvas_w - margin_x * 2)
+            target_ar = _clamp(src_ar if src_ar > 0.1 else (16.0 / 9.0), 0.75, 1.95)
+            max_h = max(360, canvas_h - topbar_h - 680)
+            h = min(max_h, max(440, int(round(w / target_ar))))
+            x0 = (canvas_w - w) // 2
+            y0 = int(clip.get("y", max(topbar_h + 260, (canvas_h - 320 - h) // 2 + 120)))
+            y0 = int(_clamp(y0, topbar_h + 40, max(topbar_h + 40, canvas_h - 330 - h)))
+            return x0, y0, w, h
         margin_r = int(clip.get("margin_x", 56))
         x0 = int(clip.get("x", 456))
         y0 = int(clip.get("y", max(topbar_h + 24, 96)))
@@ -133,7 +145,23 @@ def _resolve_clip_box(
         h = max(240, canvas_h - y0 - bottom_safe)
         return x0, y0, w, h
 
-    # overlay：避人脸侧翼悬浮（占画面宽 40%~55%，底部留足字幕安全区）
+    # overlay：横屏避人脸侧翼悬浮；竖屏居中偏上宽幅证据悬浮卡（留足底部 340px 字幕安全区）
+    if is_portrait:
+        width_ratio = _clamp(float(clip.get("overlay_width_ratio", 0.86)), 0.56, 0.92)
+        w = int(round(canvas_w * width_ratio))
+        top_safe = topbar_h + 110
+        bottom_safe = 390
+        max_h = max(320, canvas_h - top_safe - bottom_safe)
+        target_ar = _clamp(src_ar if src_ar > 0.1 else (16.0 / 9.0), 0.65, 2.0)
+        h = int(round(w / target_ar))
+        if h > max_h:
+            h = max_h
+        elif h < 360:
+            h = min(max_h, 420)
+        x0 = (canvas_w - w) // 2
+        y0 = top_safe + max(0, int((max_h - h) * 0.35))
+        return x0, y0, w, h
+
     width_ratio = _clamp(float(clip.get("overlay_width_ratio", 0.46)), 0.34, 0.56)
     side = str(clip.get("overlay_side", "auto")).lower()
     if side not in ("left", "right"):

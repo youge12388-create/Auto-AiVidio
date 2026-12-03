@@ -19,8 +19,33 @@ ASSETS_BROLL_LIBRARY_DIR = ASSETS_DIR / "broll_library"
 
 DEFAULT_WIDTH = 1920
 DEFAULT_HEIGHT = 1080
+PORTRAIT_WIDTH = 1080
+PORTRAIT_HEIGHT = 1920
 DEFAULT_FPS = 30
 TOP_BAR_HEIGHT = 72
+
+
+def resolve_canvas_size(meta: dict | None) -> tuple[int, int, bool]:
+    """根据 meta.aspect / width / height 解析画布尺寸 (width, height, is_portrait)。"""
+    m = meta or {}
+    aspect = str(m.get("aspect", "")).strip().lower()
+    raw_w = m.get("width")
+    raw_h = m.get("height")
+    if aspect in ("9:16", "portrait", "vertical", "shorts", "douyin"):
+        w = int(raw_w) if raw_w else PORTRAIT_WIDTH
+        h = int(raw_h) if raw_h else PORTRAIT_HEIGHT
+        if w > h:
+            w, h = PORTRAIT_WIDTH, PORTRAIT_HEIGHT
+        return w, h, True
+    if aspect in ("16:9", "landscape", "horizontal"):
+        w = int(raw_w) if raw_w else DEFAULT_WIDTH
+        h = int(raw_h) if raw_h else DEFAULT_HEIGHT
+        if h > w:
+            w, h = DEFAULT_WIDTH, DEFAULT_HEIGHT
+        return w, h, False
+    w = int(raw_w) if raw_w else DEFAULT_WIDTH
+    h = int(raw_h) if raw_h else DEFAULT_HEIGHT
+    return w, h, h > w
 
 
 def _resolve_default_font_path() -> str:
@@ -53,7 +78,7 @@ def resolve_jianying_draft_dir() -> Path:
         return Path(local_app) / "JianyingPro" / "User Data" / "Projects" / "com.lveditor.draft"
     return Path.home() / "AppData" / "Local" / "JianyingPro" / "User Data" / "Projects" / "com.lveditor.draft"
 
-# 1920x1080 画布下的人像预设机位中心坐标 (cx, cy)
+# 1920x1080 横屏画布下的人像预设机位中心坐标 (cx, cy)
 SLOTS: dict[str, tuple[int, int]] = {
     "bottom-left": (250, 800),
     "bottom-center": (960, 830),
@@ -62,6 +87,17 @@ SLOTS: dict[str, tuple[int, int]] = {
     "top-center": (960, 330),
     "right": (1640, 560),
     "left": (280, 560),
+}
+
+# 1080x1920 竖屏画布下的人像预设机位中心坐标（避开右侧点赞栏与底部 320px 文案安全区）
+SLOTS_PORTRAIT: dict[str, tuple[int, int]] = {
+    "bottom-left": (240, 1340),
+    "bottom-center": (540, 1360),
+    "bottom-right": (780, 1340),
+    "top-right": (800, 360),
+    "top-center": (540, 340),
+    "right": (780, 900),
+    "left": (240, 900),
 }
 
 

@@ -1,86 +1,77 @@
 # auto-viedio（koubo）AI 口播混合制定制生产规范
 
-本仓库不是“单一模板文字填充器”，也不是“纯 HTML/CSS 代码 PPT 工厂”。每接入一条新口播视频，必须采用**「真人出镜（含微推镜）+ 原生实拍视频/网页证据/亚像素摄影 B-roll 轨 + 透明叠层动态信息图」三层混合制**，按 4 类语义路由先配齐真实素材、登记防复用台账，再以代码动效补充抽象概念，并通过 8 维硬性自动 QA 门禁与接触表目视审片后方可交付。
+本仓库不是“单一模板文字填充器”，也不是“纯 HTML/CSS 代码 PPT 工厂”。每接入一条新口播视频，必须采用**「真人出镜（含自动人脸定位与微推镜）+ 自有实录/原片视频/网页证据/亚像素摄影 B-roll 轨 + 轻量插件化透明叠层动态信息图」三层混合制**，按自有优先与 4 类语义路由配齐真实素材、登记审片防复用台账，并通过长/短片 8 维硬性自动 QA 门禁与接触表目视审片后方可交付。
 
-## 1. 铁律：严禁纯代码刷屏与跨视频同质化套壳
+## 1. 铁律：严禁纯代码刷屏、复制万行模板与特效大杂烩
 
-1. **先按 4 类语义路由找真实素材，再用代码解释抽象概念**：
-   通读全片逐字稿后，逐句按以下 4 类路由筹备画面：
-   - **实体与实景（Entity）**：提到具体产品、品牌、城市、场景 → 优先用真视频空镜（`assets/broll_library/` 本地素材池 → Pexels/Pixabay → 免 Key Wikimedia 视频 → 可选 `yt-dlp`），其次用高清摄影图；**能找到真实画面就绝不用代码文字卡代替，真视频优先于静图**。
-   - **真实证据（Receipts）**：提到新闻、数据、评论、定价、软件界面 → 仅在确有必要佐证的少量场景用 `make_video.py capture`（Playwright `device_scale_factor=2`）实拍并精准裁切；**严禁大面积铺整页百科或官网截图**，全片网页截图建议 **≤ 22%**（硬上限 **35%**）。
-   - **自有素材优先原则**：用户提供了自己的实机录屏/实拍素材时，优先导入 `assets/own/` 并通过 `frame: "saas_window"` + `crop_pct` 精致封装呈现，**严禁为了凑比例硬塞无关的敲键盘/城市车流/机械臂等泛化空镜**。
-   - **抽象概念（Concept）**：流程机制、对比逻辑、结构模型、大数字推演 → 使用项目专属 `projects/<name>/stage.html` 的代码动效（可叠加在 `bg_dim` 暗化动态视频底纹之上，拒绝纯白底堆字）。
-   - **定制/无实拍场景（AI 生成）**：真实拍不到的隐喻或前后对比 → 仅在确无实拍时使用 AI 定制图，需逐张检查无水印、无乱码文字，严禁冒充真实新闻照片。
-2. **三层混合制目标配比与原生 `media_clips` 轨**：
+1. **先用自有素材与真实画面，再用代码解释抽象概念**：
+   - **自有素材优先原则（`match` 默认策略）**：用户提供了自己的实机录屏/实拍素材时，优先导入 `assets/own/` 并通过 `frame: "saas_window"` + `crop_pct` 精致封装呈现；`match` 默认关闭外网泛化空镜与百科截图，**严禁为了凑比例硬塞无关的敲键盘/城市车流/机械臂等空镜**。
+   - **实体与实景（Entity）**：确需外部补充具体产品、品牌、城市、场景时 → `assets/broll_library/` 本地池 → Pexels/Pixabay → 免 Key Wikimedia/NASA/Archive 视频 → 可选 `yt-dlp`，真视频优先于静图。
+   - **真实证据（Receipts）**：仅在确有必要佐证的少量场景用 `make_video.py capture`（Playwright `2× DPI`）实拍并精准裁切；全片网页截图建议 **≤ 22%**（硬上限 **35%**）。
+   - **抽象概念（Concept）**：流程机制、对比逻辑、结构模型、大数字推演 → 优先组合 `templates/stage.html` 内置的 **51 套**高定原语；如需专属镜头，仅在项目目录新建几十行的 `custom_stage.js`（调用 `window.KouboStage.registerRenderer`）与可选 `custom_stage.css`，**严禁整份拷贝近万行的 `templates/stage.html`**。
+2. **三层混合制目标配比与长/短片双梯度门禁（无 60 秒豁免）**：
    - 推荐画面构成：**真人出镜 20%–30% + 实拍视频/摄影与网页证据 40%–50% + 代码动态信息图 20%–30%**。
-   - `storyboard.json` 必须通过原生 `media_clips` 编排真实视频与图片融合：
-     - `full`：全屏静音高光空镜（切最精彩的 2–4 秒，砍掉前摇收尾，绝不定格静止尾帧）；
-     - `overlay`：避人脸侧翼悬浮（宽度 40%–55%，同片固定单侧不左右乱跳，带轻量渐入渐出，持续 3–6 秒，主讲人不消失）；
-     - `right_panel`：配合左侧 9:16 竖屏带手势主讲舱（`person.mode="panel"`）的右侧实拍画中画；
-     - `bg_dim`：暗化动态视频底纹（`graphics.py` 自动输出透明叠层让 HTML 信息图飘在真实视频上）。
-   - 静态配图严禁使用易抖动的 FFmpeg `zoompan`，一律走 `media.py` 的 **PIL 浮点 box 亚像素推镜**（默认 `1.5%/s`，硬上限 `2.0%/s`，只推不拉）。
-   - 静态图加推镜属于摄影图层，**严禁在 `media_type` 中冒充真视频 `"video"`**。
-3. **防复用台账与视觉审片打分（`footage-ledger.json`）**：
-   - 按“来源”批量拉取并缓存在 `assets/raw/`，外部渠道失败 1 次立刻切源、连续失败 2 次快速跳过不死磕。
-   - 候选素材必须逐张/逐段目视审片打 1–5 分；通过 `footage-ledger.json`（SHA-256 校验）**硬性禁止同一条视频里重复复用同一张图片或同一段重叠视频区间**。
-4. **机位自然呼吸 + 真人微推镜（Punch Zoom）+ 视觉提前入画**：
-   - 遵循 `docs/director-playbook.md`，交替使用 `full`（`layout:"card"`）、`panel`、`hidden` 与 `pip`；纯口播强调句可在 `person` 关键帧加 `zoom: 1.12~1.15`（瞬切切景别）打破单调，无需硬塞文字卡片。
-   - 切入关键 B-roll 或证据图时可通过 `lead_sec: 0.2`（约提前 6 帧）建立画面结构，让关键事实踩在原话落音上。
-5. **高定白紫 SaaS 与电影级审美母版 + 自适应降噪人声 + 真实高品质 BGM + 拟真克制 SFX**：
-   - 严格遵循 `docs/aesthetic-bible.md` 审美规范：默认采用 **`saas_violet`**（干净白紫现代 SaaS 极简风：纯白 `#FFFFFF` & 同色系深炭暗底 `#111218` + 唯一高级电光紫 `#7C4DFF` / 暗场薰衣草亮紫 `#C4B5FD`，全片白场与暗场严格共享唯一主强调色，绝不混拼黑金或五彩霓虹），亦支持 `editorial_mono`、`wallstreet_gold`、`cinema_atelier` 与 `cyber_prism`。
-   - 人声母带遵循“先降噪、后轻压”顺序（自适应 STFT Wiener 稳态降噪 + 温和去浊/去齿音 + 轻压缩 + `-15.5 dBFS` 广播校准），严禁过度压缩抬高底噪。
-   - 按视频情绪配置 `audio.bgm_segments`（优先调度 `assets/audio/custom/` 真实高品质免版权器乐曲库 + Vocal Pocket EQ 人声挖槽），动效配音坚持**人声绝对主角、克制留白、材质多样化与情绪适配**；实拍 B-roll 视频默认强制静音（`-an`），确保口播人声全程连贯。
+   - 长片（≥ 60s）纯代码硬上限 **≤ 55%**、真视频 B-roll 目标 **≥ 15%**；短片（20–59s）纯代码硬上限 **≤ 60%**（建议 ≤ 55%）、真视频 B-roll 建议 **≥ 12%**；非纯混剪片（未设 `meta.no_presenter: true`）严防全片 0% 真人露脸。
+   - **短片视觉语言克制**：30–59s 短片建议收束在 **4–6 套同母版核心组件**，允许非相邻幕温和复用，拒绝为了凑种类在 40 秒内塞入 10+ 种割裂特效。
+   - **默认一律 16:9 横屏（1920×1080）**：即使原片为竖屏拍摄，也默认采用 16:9 横屏高定构图（左侧人像立卡/主讲舱 + 右侧大信息图与实机录屏）；仅当用户明确要求竖屏时才启用 `meta.aspect: "9:16"`（1080×1920）。
+3. **静图亚像素推镜 & 审片防复用台账（`footage-ledger.json`）**：
+   - 静态配图严禁使用易抖动的 FFmpeg `zoompan`，一律走 `media.py` 的 **PIL 浮点 box 亚像素推镜**（默认 `1.5%/s`，硬上限 `2.0%/s`），严禁在 `media_type` 中冒充 `"video"`。
+   - 在 `storyboard.meta.visual_reviews` 逐条登记 1–5 分审片评分与备注，`ledger.py` 自动读取并覆盖扫描 `assets/own/`，按 SHA-256 **硬性禁止同片重复复用同一图片或重叠视频区间**。
+4. **高定白紫 SaaS 审美母版 + 自适应降噪人声 + 真实 BGM + 真实 CC0 Foley 微音效**：
+   - 遵循 `docs/aesthetic-bible.md`：默认 **`saas_violet`**（纯白 `#FFFFFF` & 深炭暗底 `#111218` + 唯一电光紫 `#7C4DFF` / 亮紫 `#C4B5FD`），另支持 `editorial_mono`、`wallstreet_gold`、`cinema_atelier`、`cyber_prism`。
+   - 人声采用“先降噪、后轻压”的自适应 STFT Wiener 降噪 + `-15.5 dBFS` 广播校准，混音总线 True Peak 锁定 `-1.1 dBFS` 安全余量杜绝 AAC 削波。
+   - 5 套情绪 BGM（`assets/audio/custom/` 真实无版权器乐曲库 + Vocal Pocket EQ + 人声闪避）+ **36 类**微音效（其中 `assets/audio/custom/` 已接入 **23 类真实 CC0 Foley 物理/界面实录**，附 `sfx_manifest.json` 完整版权清单）。
 
 ## 2. 标准投喂-生产-自检验收闭环（SOP）
 
-当用户丢入一条新视频时，按以下 6 步端到端执行：
-
-1. **预处理与静音适配**：拷贝至 `projects/<name>/input.mp4`，探测音量后运行：
+0. **制作前轻量交互确认（先对齐再开剪）**：先探测原片分辨率/时长与自有素材；若用户未提前指定偏好，集中发出一组轻量多选确认 **画幅比例（默认推荐 16:9 横屏 1920×1080，按需 9:16 竖屏）**、**美学风格（`saas_violet` / `editorial_mono` / `wallstreet_gold` / `cinema_atelier` / `cyber_prism`）**、**节奏档位（`curated` / `rich` / `ultra`）** 与 **真人出镜策略**，避免擅自猜错方向返工。
+1. **预处理、热词 ASR 与自动人脸定位**：拷贝至 `projects/<name>/input.mp4`，运行：
    ```powershell
-   .venv\Scripts\python.exe make_video.py prep projects/<name> [--noise-db=-28dB]
+   .venv\Scripts\python.exe make_video.py prep projects/<name> [--noise-db=-32dB] [--hotwords "品牌词,术语"]
    ```
-   检查 `cut_report.json` 并目视查看 `frame_mid.jpg` 确认人脸 `(cx, cy, size)` 与手势构图。
-2. **逐字稿精校与内容驱动多源海量素材扩召回**：
-   - 通读 `subtitles.json`，在 `storyboard.json` 的 `subtitle_overrides` 修正全部错别字（单条 ≤ 15 汉字）。
-   - **优先运行内容语义全自动扩召回（`match`）**，跨多源（`local` 共享池 + Wikimedia 视频/图片 + Openverse + NASA + Internet Archive + 可选 Pexels/Pixabay Key + 自动百科网页 2× DPI 实拍）并发拉取丰富素材并自动沉淀回 `assets/broll_library/`：
-     ```powershell
-     .venv\Scripts\python.exe make_video.py match projects/<name> --pacing rich
-     .venv\Scripts\python.exe make_video.py stock projects/<name> --query "modern fitness gym" --kind video --count 4 --aggregate --promote
-     .venv\Scripts\python.exe make_video.py capture projects/<name> --topic "人工智能"
-     ```
-   - 目视审阅全部候选图/视频抽帧并记录评分，确保无水印、无错乱、无版权问题。
-3. **定制舞台与混合分镜编排（支持 `rich` 丰沛快节奏与 `ultra` 极致拉满双档）**：
-   编写 `projects/<name>/stage.html`（或直接调度 `templates/stage.html` 内置的 **42 套**动态特效原语，可通过 `make_video.py catalog --verbose` 查看全景清单）与 `projects/<name>/storyboard.json`（推荐设置 `meta.pacing: "rich"` 或 `"ultra"`，含密集 `media_clips`、`person` 机位与 Punch Zoom、`scenes`、多段情绪 BGM 与 36 类多材质 `sfx_cues`），并运行台账自检：
+   自动生成 `cut.mp4`、`subtitles.json`、`frame_mid.jpg` 与多帧 YuNet 自动定位的 `face_detect.json`（分镜缺省 `meta.face` 时自动继承）。
+2. **（按需）文本级口播粗剪**：若原片含口癖（“呃/那个”）、卡壳 NG 重录句或超长停顿：
+   ```powershell
+   .venv\Scripts\python.exe make_video.py roughcut projects/<name>
+   .venv\Scripts\python.exe make_video.py roughcut projects/<name> --apply   # 自动备份 cut_raw.mp4 并无损重算字幕，支持 --restore 回滚
+   ```
+3. **逐字稿精校与自有优先素材匹配**：修正 `subtitle_overrides`，优先用自有素材运行 `match`（确需外网补料或网页证据时再加 `--external-stock` / `--with-receipts` 或精准调 `stock` / `capture`）：
+   ```powershell
+   .venv\Scripts\python.exe make_video.py match projects/<name> --own-dir "<自有素材目录>" --pacing rich
+   ```
+   审阅全部候选素材并在 `meta.visual_reviews` 登记评分。
+4. **10 行导演简案确认门禁（`director_brief.md`）**：写全量 `storyboard.json` 前，先落盘 10 行左右简案明确画幅（16:9/9:16）、母版、节奏、是否露脸与每段核心画面；涉及新风格或业务取舍时先与用户确认再推进。
+5. **分镜编排、轻量插件扩展与台账校验**：调度 `templates/stage.html` 内置 **51 套**原语（`make_video.py catalog --verbose`）；如需专属组件，仅编写轻量 `projects/<name>/custom_stage.js` + `custom_stage.css`。随后运行：
    ```powershell
    .venv\Scripts\python.exe make_video.py ledger projects/<name> --strict
    ```
-4. **渲染前自动预检与一屏审片（Gate 1）**：
+6. **Gate 1 渲染前预检与一屏审片**：
    ```powershell
    .venv\Scripts\python.exe make_video.py verify projects/<name> --mode plan --strict
    .venv\Scripts\python.exe make_video.py sheet projects/<name>
    ```
-   必须亲自查看 `output/contact_sheet.jpg` 与重点静帧，确认无遮挡、无文字溢出、四类画面构成健康后再进入渲染。
-5. **完整渲染 + 剪映独立多轨草稿 + 全量自动验收（Gate 2）**：
+   亲自查看 `output/contact_sheet.jpg` 与重点静帧，确认无遮挡、无溢出、图文与口播同步后再渲染。
+7. **Gate 2 完整渲染 + 剪映独立多轨草稿 + 8 维全量验收**：
    ```powershell
    .venv\Scripts\python.exe make_video.py render projects/<name> --with-draft --draft-name "<草稿名>" --verify
    ```
-6. **验收交付门禁**：`output/qa_report.json` 必须达到 `status == "pass"`（0 阻断项且综合得分 ≥ 85/100），覆盖反同质化、SHA-256 零复用、纯代码占比 ≤ 55%（≥60s）、网页证据 ≤ 60%、静图推镜 ≤ 2%/s、真视频 B-roll 达标（≥15%，有视频源时硬阻断）、字幕零黑名单错字、广播级响度防削波、无崩坏帧及剪映独立 B-roll 轨路径完整；同时交付 `final.mp4`、`stage_clean.mp4`、剪映草稿、`footage-ledger.json` 与 `contact_sheet.html`。
+   验收门禁：`output/qa_report.json` 必须达到 `status == "pass"`（0 阻断且综合得分 ≥ 85/100），交付 `final.mp4`、`stage_clean.mp4`、剪映草稿、`footage-ledger.json` 与 `contact_sheet.html`。
 
 ## 3. 核心模块职责
 
-- `src/koubo/media.py`：原生 `media_clips` 规范化、FFmpeg 静音高光切片缓存、PIL 浮点亚像素推镜与 4 态布局合成器（`full` / `overlay` / `right_panel` / `bg_dim`）。
-- `src/koubo/matcher.py`：按逐字稿内容语义自动切分高密度槽位、中英双语视觉检索词裂变、多线程跨源并发扩召回与 42 套特效 / 36 类音效智能排期推荐（`content_match_plan.json`）。
-- `src/koubo/stock.py`：本地素材池 `assets/broll_library/` 优先匹配与自动去重沉淀入库、Pexels / Pixabay（`.env` Key）、免 Key Wikimedia 视频/图片、Openverse、NASA 媒体库、Internet Archive 实拍视频跨源聚合（`--aggregate`）与可选 `yt-dlp` 接口。
-- `src/koubo/receipts.py`：Playwright 2× DPI 真实网页证据实拍、免 URL 主题词百科自动定位高亮实拍（`--topic`）、元素裁切与框选。
-- `src/koubo/ledger.py`：`footage-ledger.json` SHA-256 防复用与视觉审片评分台账。
-- `src/koubo/audio.py`：先降噪后轻压的自适应 STFT Wiener 人声母带、5 套情绪 BGM 与多段交叉淡化、Vocal Pocket EQ 挖槽、**36 类**物理/科技/综艺微音效（支持 `rich` 丰沛快节奏、`ultra` 极致拉满与 `curated` 克制三档策略，全程带 Round-Robin 微变体与人声活跃动态避让，支持 `assets/audio/custom/` 覆盖）。
-- `src/koubo/graphics.py` / `compose.py` / `jianying.py`：项目专属 `stage.html` 优先加载、按需透明背景叠层、四层混合合成 + Punch Zoom 微推镜与剪映独立 B-roll 多轨草稿导出。
-- `src/koubo/qa.py`：8 维自动化质量门禁（`qa_report.json`，自适应 `rich`/`ultra` 密度档位）与带四类画面占比仪表盘的审片接触表（`contact_sheet.jpg` / `contact_sheet.html`）。
+- `src/koubo/face.py`：基于 OpenCV YuNet（及无模型 YCrCb 兜底）的多帧主讲人人脸构图自动定位（`face_detect.json`）。
+- `src/koubo/asr.py`：支持 `--hotwords` / `hotwords.txt` 领域热词注入与轻量前置滤波降噪的本地 `faster-whisper` 词级转写。
+- `src/koubo/roughcut.py`：基于词级时间戳识别口癖、NG 重录句与超长气口的文本级口播粗剪，无损重算字幕时间轴并自动备份 `cut_raw.mp4`。
+- `src/koubo/media.py`：原生 `media_clips`（16:9 横屏 & 9:16 竖屏自适应）、静音高光切片、PIL 亚像素推镜与 `saas_window` 封装。
+- `src/koubo/matcher.py`：自有素材优先拆解与 51 套特效 / 36 类音效智能排期推荐（`content_match_plan.json`）。
+- `src/koubo/stock.py` / `src/koubo/receipts.py`：本地素材池与多源免费素材检索、Playwright 2× DPI 网页实拍取证。
+- `src/koubo/ledger.py`：`footage-ledger.json` SHA-256 防复用、自有素材扫描与 `meta.visual_reviews` 审片评分台账。
+- `src/koubo/audio.py`：自适应 STFT Wiener 先降噪后轻压人声母带、5 套真实 BGM（Vocal Pocket EQ + 动态闪避）、36 类微音效（含 23 类真实 CC0 Foley 覆盖）与 True Peak 防削波限幅。
+- `src/koubo/graphics.py` / `compose.py` / `jianying.py`：共享 `stage.html` + 项目轻量 `custom_stage.js/css` 插件注入、透明叠层、横竖屏双画幅合成、Punch Zoom 与剪映独立多轨草稿导出。
+- `src/koubo/qa.py`：长/短片双梯度 8 维自动化质量门禁（含短片防特效碎片化、动态分辨率校验）与审片接触表。
 
 ## 4. 本地模板库与知识库（`vendor/`，已加入 `.gitignore`）
 
-制作新视频前，**先检索本地现成模板库，再按需扩展定制**，禁止无视现有模板盲目重造简陋页面，也**严禁在用户未提供实拍素材时为了凑比例硬塞不相干的照片或空镜（不矫枉过正，一切服务内容表达）**：
-
-- **内置通用模板库**：`templates/stage.html`（**42 套开箱动效原语**：覆盖真人侧翼伴讲 `floating_wing_badges`、10 套 3D 空间与物理聚合组件 `orbit_3d_ring` / `scroll_converge` / `stage_wall_3d` / `particle_converge` / `deck_shuffle_3d` / `beam_hub_matrix` / `paper_balance_scale` / `sticker_relay_handoff` / `masonry_media_collage` / `spotlight_x_ray`、8 套拟真界面/终端/手机/文档荧光笔、6 套破立盖章/弹幕反转/横扫对比、8 套雷达漏斗条形图竞速与时间轴思维导图等；可通过 `make_video.py catalog --verbose` 查看）。
-- **阿杜动效模板库与 Kinetic Tech 参考**：`vendor/adu-motion-video/`（6 大类 11 种风格、13 套现成模板包 `packs/` + 本地画廊 `examples/gallery/index.html`）与 `vendor/motiontemplates-385712/`（MIT 开源高阶空间动效参考，底层同样采用 `window.renderAt(t)` + Playwright）。
-- **人类视频创作知识库**：`vendor/human-video-knowledge/`（收录 3,567 份清单 / 449 个上游开源剪辑与动效项目资料，按需检索 `COLLECTION.json` 与 `upstream/` 作为节奏与分镜参考，禁止整库塞进上下文）。
+制作新视频前，先检索内置 **51 套**高定原语（`templates/stage.html`）与本地参考库，再按需用轻量 `custom_stage.js/css` 扩展：
+- **阿杜动效模板库与 Kinetic Tech 参考**：`vendor/adu-motion-video/` 与 `vendor/motiontemplates-385712/`。
+- **人类视频创作知识库**：`vendor/human-video-knowledge/`（按需检索 `COLLECTION.json` 与 `upstream/`，禁止整库塞进上下文）。

@@ -14,7 +14,7 @@ import cv2
 import numpy as np
 from playwright.sync_api import sync_playwright
 
-from .config import DEFAULT_HEIGHT, DEFAULT_WIDTH, STAGE_HTML_PATH
+from .config import DEFAULT_HEIGHT, DEFAULT_WIDTH, STAGE_HTML_PATH, resolve_canvas_size
 
 _TRANSPARENT_CSS = """
 html.koubo-bg-transparent,
@@ -52,12 +52,57 @@ def _cleanup_worker_browser() -> None:
         pass
 
 
+def resolve_stage_plugins(
+    base_dir: Path | None,
+    storyboard: dict[str, Any],
+) -> tuple[list[Path], list[Path]]:
+    """解析项目级轻量舞台扩展插件（custom_stage.css / custom_stage.js 或 meta.custom_css / meta.custom_js）。"""
+    if base_dir is None:
+        return [], []
+    proj = Path(base_dir).resolve()
+    meta = storyboard.get("meta") or {}
+
+    def _collect(default_name: str, meta_key: str) -> list[Path]:
+        raw = meta.get(meta_key)
+        candidates: list[Path] = []
+        if isinstance(raw, str) and raw.strip():
+            candidates.append((proj / raw.strip()).resolve())
+        elif isinstance(raw, list):
+            for item in raw:
+                if isinstance(item, str) and item.strip():
+                    candidates.append((proj / item.strip()).resolve())
+        default_path = (proj / default_name).resolve()
+        if default_path.is_file() and default_path not in candidates:
+            candidates.append(default_path)
+        out: list[Path] = []
+        seen: set[Path] = set()
+        for c in candidates:
+            if c.is_file() and c not in seen:
+                seen.add(c)
+                out.append(c)
+        return out
+
+    return _collect("custom_stage.css", "custom_css"), _collect("custom_stage.js", "custom_js")
+
+
+def _inject_stage_plugins(page: Any, css_texts: Sequence[str], js_texts: Sequence[str]) -> None:
+    """将项目轻量 CSS/JS 插件注入到共享舞台页面（无需整份拷贝 templates/stage.html）。"""
+    for css in css_texts:
+        if css.strip():
+            page.add_style_tag(content=css)
+    for js in js_texts:
+        if js.strip():
+            page.add_script_tag(content=js)
+
+
 def _init_worker_browser(
     html_uri: str,
     sb_payload: dict[str, Any],
     width: int,
     height: int,
     has_transparent: bool,
+    plugin_css: list[str] | None = None,
+    plugin_js: list[str] | None = None,
 ) -> None:
     atexit.register(_cleanup_worker_browser)
     pw = sync_playwright().start()
@@ -74,6 +119,7 @@ def _init_worker_browser(
     page.evaluate("() => document.fonts.ready")
     if has_transparent:
         page.add_style_tag(content=_TRANSPARENT_CSS)
+    _inject_stage_plugins(page, plugin_css or [], plugin_js or [])
     page.evaluate("sb => window.loadStoryboard(sb)", sb_payload)
     page.evaluate(
         """() => Promise.all(Array.from(document.images).map(img =>
@@ -162,13 +208,33 @@ def _collect_animated_intervals(
         "floating_wing_badges": 1.35,
     }
 
+    # 内置常规可静默缓存模板集合（非此集合的插件自定义模板默认视为逐帧动画，避免缓存误冻结）
+    known_settled_tpls = set(saas_settled_tpls.keys()) | {
+        "person_callout",
+        "kinetic_hero",
+        "myth_buster",
+        "social_feed_sim",
+        "split_showcase",
+        "title_card",
+        "bullets",
+        "quote",
+        "compare",
+        "metrics",
+    }
+
     for sc in storyboard.get("scenes", []):
         st = float(sc.get("start", 0.0))
         ed = float(sc.get("end", 0.0))
         tpl = str(sc.get("template", ""))
         data = sc.get("data") or {}
 
-        if tpl in continuous_anim_tpls or sc.get("animated") is True or (is_legacy and sc.get("theme") == "dark"):
+        is_custom_unknown = (tpl not in continuous_anim_tpls) and (tpl not in known_settled_tpls)
+        if (
+            tpl in continuous_anim_tpls
+            or sc.get("animated") is True
+            or (is_custom_unknown and sc.get("animated") is not False)
+            or (is_legacy and sc.get("theme") == "dark")
+        ):
             intervals.append((st, ed))
             continue
 
@@ -338,12 +404,17 @@ def render_graphics_frames(
     meta = dict(storyboard.get("meta") or {})
     if base_dir is not None and not meta.get("base_uri"):
         meta["base_uri"] = base_dir.resolve().as_uri()
+    width, height, _ = resolve_canvas_size(meta)
+    meta["width"] = width
+    meta["height"] = height
     sb_payload = dict(storyboard)
     sb_payload["meta"] = meta
-    width = int(meta.get("width", DEFAULT_WIDTH))
-    height = int(meta.get("height", DEFAULT_HEIGHT))
     aes = str(meta.get("aesthetic", "saas_violet")).strip().lower()
     is_legacy = aes == "legacy"
+
+    plugin_css_paths, plugin_js_paths = resolve_stage_plugins(base_dir, storyboard)
+    plugin_css_texts = [p.read_text(encoding="utf-8") for p in plugin_css_paths]
+    plugin_js_texts = [p.read_text(encoding="utf-8") for p in plugin_js_paths]
 
     trans_iv = list(transparent_intervals or [])
     anim_intervals = _collect_animated_intervals(storyboard, trans_iv) if use_cache else []
@@ -364,7 +435,7 @@ def render_graphics_frames(
         with concurrent.futures.ProcessPoolExecutor(
             max_workers=n_workers,
             initializer=_init_worker_browser,
-            initargs=(html_uri, sb_payload, width, height, bool(trans_iv)),
+            initargs=(html_uri, sb_payload, width, height, bool(trans_iv), plugin_css_texts, plugin_js_texts),
         ) as pool:
             futs = [
                 pool.submit(
@@ -410,6 +481,7 @@ def render_graphics_frames(
                 page.evaluate("() => document.fonts.ready")
                 if trans_iv:
                     page.add_style_tag(content=_TRANSPARENT_CSS)
+                _inject_stage_plugins(page, plugin_css_texts, plugin_js_texts)
                 page.evaluate("sb => window.loadStoryboard(sb)", sb_payload)
                 page.evaluate(
                     """() => Promise.all(Array.from(document.images).map(img =>

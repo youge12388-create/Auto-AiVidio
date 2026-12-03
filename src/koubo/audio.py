@@ -1284,7 +1284,7 @@ def ensure_default_audio_assets(
     audio_dir: Path = ASSETS_AUDIO_V3_DIR,
     custom_dir: Path = ASSETS_AUDIO_CUSTOM_DIR,
 ) -> dict[str, Path]:
-    """确保新版 v3 多风格 BGM（5 套）与 17 类拟真多材质微音效 WAV 资产存在；优先覆盖本地 custom 真实 Foley。"""
+    """确保新版 v3 多风格 BGM（5 套）与 36 类多材质微音效 WAV 资产存在；优先覆盖本地 custom 真实 Foley。"""
     audio_dir.mkdir(parents=True, exist_ok=True)
     builders = {
         "bgm_groove_tech": _synth_bgm_groove_tech,
@@ -1348,6 +1348,26 @@ def ensure_default_audio_assets(
             _write_stereo_wav(p, fn(SAMPLE_RATE), SAMPLE_RATE)
         paths[name] = p
     return paths
+
+
+def get_custom_audio_summary(custom_dir: Path = ASSETS_AUDIO_CUSTOM_DIR) -> dict[str, Any]:
+    """统计 assets/audio/custom/ 下已覆盖的真实 BGM 与真实 Foley SFX 列表。"""
+    bgm_slots: list[str] = []
+    sfx_slots: list[str] = []
+    if custom_dir.exists():
+        for p in sorted(custom_dir.iterdir()):
+            if not p.is_file() or p.suffix.lower() not in (".wav", ".mp3", ".flac", ".m4a"):
+                continue
+            if p.stem.startswith("bgm_"):
+                bgm_slots.append(p.stem)
+            else:
+                sfx_slots.append(p.stem)
+    return {
+        "custom_bgm_count": len(bgm_slots),
+        "custom_bgm": bgm_slots,
+        "custom_sfx_count": len(sfx_slots),
+        "custom_sfx": sfx_slots,
+    }
 
 
 def resolve_bgm_plan(
@@ -2382,10 +2402,10 @@ def render_mixed_audio(
         sfx_peak = float(np.max(np.abs(sfx_bus)))
         mix += sfx_bus
 
-    # 3. 温柔总线峰值安全保护（不再像旧版强压到 -7dB 破坏动态）
+    # 3. 温柔总线 True Peak 安全保护（锁定在 -1.1 dBFS 内，为 AAC 编码瞬态过冲留出余量，杜绝 0.0 dB 削波）
     peak = float(np.max(np.abs(mix)))
-    if peak > 0.90:
-        knee = 0.86
+    if peak > 0.86:
+        knee = 0.82
         mag = np.abs(mix)
         excess = np.maximum(0.0, mag - knee)
         limited = knee + 0.06 * np.tanh(excess / 0.06)

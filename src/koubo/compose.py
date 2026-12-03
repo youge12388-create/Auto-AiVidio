@@ -19,10 +19,13 @@ from .config import (
     DEFAULT_HEIGHT,
     DEFAULT_WIDTH,
     SLOTS,
+    SLOTS_PORTRAIT,
     STAGE_HTML_PATH,
     TOP_BAR_HEIGHT,
+    resolve_canvas_size,
     resolve_ffmpeg_binaries,
 )
+from .face import load_project_face
 from .graphics import render_graphics_frames
 from .media import MediaClipTrack
 from .probe import probe_video
@@ -51,10 +54,15 @@ def _lerp(a: float, b: float, k: float) -> float:
 def _resolve_slot_center(slot: Any, canvas_w: int, canvas_h: int) -> tuple[float, float]:
     if isinstance(slot, (list, tuple)) and len(slot) == 2:
         return float(slot[0]), float(slot[1])
-    if isinstance(slot, str) and slot in SLOTS:
-        cx, cy = SLOTS[slot]
-        return float(cx), float(cy)
-    return float(canvas_w) * 0.2, float(canvas_h) * 0.72
+    is_portrait = canvas_h > canvas_w
+    if isinstance(slot, str):
+        if is_portrait and slot in SLOTS_PORTRAIT:
+            cx, cy = SLOTS_PORTRAIT[slot]
+            return float(cx) * (canvas_w / 1080.0), float(cy) * (canvas_h / 1920.0)
+        if (not is_portrait) and slot in SLOTS:
+            cx, cy = SLOTS[slot]
+            return float(cx) * (canvas_w / 1920.0), float(cy) * (canvas_h / 1080.0)
+    return float(canvas_w) * (0.25 if is_portrait else 0.2), float(canvas_h) * (0.70 if is_portrait else 0.72)
 
 
 def _cover_crop_rect(
@@ -133,16 +141,17 @@ def _compute_kf_state(
 ) -> dict[str, Any]:
     """计算单个 person 关键帧对应的目标框、圆角、源裁切矩形与权重。"""
     mode = kf.get("mode", "pip")
+    is_portrait = canvas_h > canvas_w
     zoom = _clamp(float(kf.get("zoom", 1.0)), 1.0, 1.5)
     face_cx = float(face.get("cx", 0.5))
     face_cy = float(face.get("cy", 0.4))
     face_size = float(face.get("size", 0.55))
 
     if mode == "hidden":
-        h = float(kf.get("height", 790.0))
+        h = float(kf.get("height", 790.0 if not is_portrait else 960.0))
         w = h * (src_w / max(1, src_h))
         return {
-            "box": (130.0, 118.0, w, h),
+            "box": ((canvas_w - w) * 0.5 if is_portrait else 130.0, 118.0, w, h),
             "radius": 28.0,
             "crop": (0.0, 0.0, float(src_w), float(src_h)),
             "pip_weight": 0.0,
@@ -153,16 +162,24 @@ def _compute_kf_state(
 
     if mode == "full":
         if kf.get("layout") == "card":
-            h = float(kf.get("height", 790.0))
-            w = h * (src_w / max(1, src_h))
-            align = kf.get("align", "left")
-            if align == "center":
-                x = (canvas_w - w) / 2.0
-            elif align == "right":
-                x = float(canvas_w) - w - float(kf.get("margin_x", 130.0))
+            if is_portrait:
+                default_h = min(float(canvas_h - topbar_h - 420), float(canvas_w * 0.84) * (src_h / max(1, src_w)))
+                h = float(kf.get("height", max(520.0, default_h)))
+                w = min(float(canvas_w - 96), h * (src_w / max(1, src_h)))
+                h = w * (src_h / max(1, src_w))
+                x = float(kf.get("x", (canvas_w - w) / 2.0))
+                y = float(kf.get("y", topbar_h + 72.0))
             else:
-                x = float(kf.get("x", 130.0))
-            y = float(kf.get("y", 118.0))
+                h = float(kf.get("height", 790.0))
+                w = h * (src_w / max(1, src_h))
+                align = kf.get("align", "left")
+                if align == "center":
+                    x = (canvas_w - w) / 2.0
+                elif align == "right":
+                    x = float(canvas_w) - w - float(kf.get("margin_x", 130.0))
+                else:
+                    x = float(kf.get("x", 130.0))
+                y = float(kf.get("y", 118.0))
             crop = _apply_zoom_to_crop((0.0, 0.0, float(src_w), float(src_h)), zoom, src_w, src_h, face)
             return {
                 "box": (x, y, w, h),
@@ -217,10 +234,16 @@ def _compute_kf_state(
         }
 
     if mode == "panel":
-        w = float(kf.get("width", 356.0))
-        h = min(float(canvas_h - topbar_h - 180), w * (src_h / max(1, src_w)))
-        x = float(kf.get("x", 60.0))
-        y = float(kf.get("y", max(float(topbar_h + 24), 96.0)))
+        if is_portrait:
+            w = float(kf.get("width", 280.0))
+            h = min(410.0, w * (src_h / max(1, src_w)))
+            x = float(kf.get("x", 48.0))
+            y = float(kf.get("y", max(float(topbar_h + 28), 110.0)))
+        else:
+            w = float(kf.get("width", 356.0))
+            h = min(float(canvas_h - topbar_h - 180), w * (src_h / max(1, src_w)))
+            x = float(kf.get("x", 60.0))
+            y = float(kf.get("y", max(float(topbar_h + 24), 96.0)))
         radius = float(kf.get("radius", 28.0))
 
         cw_s = float(src_w)
@@ -288,10 +311,11 @@ def _build_person_timeline(
     canvas_w: int,
     canvas_h: int,
     topbar_h: int = TOP_BAR_HEIGHT,
+    face_override: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     raw_kfs = storyboard.get("person") or [{"t": 0.0, "mode": "full"}]
     kfs = sorted(raw_kfs, key=lambda item: float(item.get("t", 0.0)))
-    face = (storyboard.get("meta") or {}).get("face") or {"cx": 0.5, "cy": 0.4, "size": 0.55}
+    face = face_override or (storyboard.get("meta") or {}).get("face") or {"cx": 0.5, "cy": 0.4, "size": 0.55}
 
     resolved: list[dict[str, Any]] = []
     prev_mode = "full"
@@ -486,14 +510,36 @@ class _SubtitleRenderer:
     ) -> None:
         self.canvas_w = canvas_w
         self.canvas_h = canvas_h
+        self.is_portrait = canvas_h > canvas_w
         self.style = style if style in ("pill", "cinema") else "pill"
-        self.font_size = 41 if self.style == "pill" else 43
+        if self.is_portrait:
+            self.font_size = 44 if self.style == "pill" else 46
+        else:
+            self.font_size = 41 if self.style == "pill" else 43
         if Path(font_path).is_file():
             self.font = ImageFont.truetype(font_path, self.font_size)
         else:
             self.font = ImageFont.load_default()
         self._last_text: str | None = None
         self._last_patch: tuple[int, int, np.ndarray, np.ndarray] | None = None
+
+    def _wrap_text(self, dd: ImageDraw.ImageDraw, text: str) -> str:
+        """在竖屏或窄画幅下防止超宽裁切：超过安全宽时智能对半折行。"""
+        max_w = int(self.canvas_w - (150 if self.is_portrait else 180))
+        bbox = dd.textbbox((0, 0), text, font=self.font)
+        if (bbox[2] - bbox[0]) <= max_w or len(text) <= 8 or "\n" in text:
+            return text
+        mid = len(text) // 2
+        best_pos = mid
+        for delta in range(0, min(5, mid)):
+            for cand in (mid - delta, mid + delta):
+                if 1 <= cand < len(text) - 1 and text[cand] in " ，,、：:；;":
+                    best_pos = cand + 1
+                    break
+            else:
+                continue
+            break
+        return (text[:best_pos].strip() + "\n" + text[best_pos:].strip()).strip()
 
     def render_overlay(self, frame: np.ndarray, text: str | None) -> None:
         if not text:
@@ -502,9 +548,13 @@ class _SubtitleRenderer:
         if text != self._last_text or self._last_patch is None:
             dummy = Image.new("RGBA", (10, 10))
             dd = ImageDraw.Draw(dummy)
-            bbox = dd.textbbox((0, 0), text, font=self.font)
-            tw = bbox[2] - bbox[0]
-            th = bbox[3] - bbox[1]
+            render_text = self._wrap_text(dd, text)
+            if "\n" in render_text:
+                bbox = dd.multiline_textbbox((0, 0), render_text, font=self.font, spacing=10, align="center")
+            else:
+                bbox = dd.textbbox((0, 0), render_text, font=self.font)
+            tw = int(round(bbox[2] - bbox[0]))
+            th = int(round(bbox[3] - bbox[1]))
 
             if self.style == "cinema":
                 pad_x = 48
@@ -531,15 +581,27 @@ class _SubtitleRenderer:
                 draw = ImageDraw.Draw(img)
                 tx = pad_x - bbox[0]
                 ty = pad_y - bbox[1]
-                draw.text(
-                    (tx, ty),
-                    text,
-                    font=self.font,
-                    fill=(250, 250, 250, 255),
-                    stroke_width=2,
-                    stroke_fill=(8, 9, 12, 220),
-                )
-                bottom_margin = 44
+                if "\n" in render_text:
+                    draw.multiline_text(
+                        (tx, ty),
+                        render_text,
+                        font=self.font,
+                        fill=(250, 250, 250, 255),
+                        spacing=10,
+                        align="center",
+                        stroke_width=2,
+                        stroke_fill=(8, 9, 12, 220),
+                    )
+                else:
+                    draw.text(
+                        (tx, ty),
+                        render_text,
+                        font=self.font,
+                        fill=(250, 250, 250, 255),
+                        stroke_width=2,
+                        stroke_fill=(8, 9, 12, 220),
+                    )
+                bottom_margin = 310 if self.is_portrait else 44
             else:
                 pad_x = 30
                 pad_y = 15
@@ -571,8 +633,11 @@ class _SubtitleRenderer:
                 )
                 tx = sh_pad + pad_x - bbox[0]
                 ty = sh_pad + pad_y - bbox[1]
-                draw.text((tx, ty), text, font=self.font, fill=(250, 250, 252, 255))
-                bottom_margin = 42
+                if "\n" in render_text:
+                    draw.multiline_text((tx, ty), render_text, font=self.font, fill=(250, 250, 252, 255), spacing=10, align="center")
+                else:
+                    draw.text((tx, ty), render_text, font=self.font, fill=(250, 250, 252, 255))
+                bottom_margin = 310 if self.is_portrait else 42
 
             rgba = np.array(img, dtype=np.uint8)
             bgr = rgba[:, :, [2, 1, 0]].astype(np.float32)
@@ -895,21 +960,20 @@ def export_stills(
     storyboard, subtitles, cut_path = _load_project_inputs(proj)
 
     meta = storyboard.get("meta") or {}
-    cw = int(meta.get("width", DEFAULT_WIDTH))
-    ch = int(meta.get("height", DEFAULT_HEIGHT))
+    cw, ch, _ = resolve_canvas_size(meta)
     fps = int(meta.get("fps", DEFAULT_FPS))
     aesthetic = str(meta.get("aesthetic", "saas_violet")).strip().lower()
     default_tb = 0 if (aesthetic == "cinema_atelier" or meta.get("chrome") == "none") else TOP_BAR_HEIGHT
     topbar_h = int(meta.get("topbar_height", default_tb))
     sub_style = str(meta.get("subtitle_style") or ("cinema" if aesthetic == "cinema_atelier" else "pill")).lower()
-    face = meta.get("face") or {"cx": 0.5, "cy": 0.4, "size": 0.55}
+    face = load_project_face(proj, storyboard)
     stage_html_path = _resolve_stage_html(proj, storyboard)
     info = probe_video(cut_path)
     src_w, src_h = info["width"], info["height"]
     duration = info["duration"]
 
     valid_times = [round(_clamp(t, 0.0, max(0.0, duration - 0.04)), 3) for t in times]
-    timeline = _build_person_timeline(storyboard, src_w, src_h, cw, ch, topbar_h=topbar_h)
+    timeline = _build_person_timeline(storyboard, src_w, src_h, cw, ch, topbar_h=topbar_h, face_override=face)
     mask_cache = _MaskCache()
     sub_renderer = _SubtitleRenderer(cw, ch, style=sub_style)
     media_track = MediaClipTrack(
@@ -1089,11 +1153,10 @@ def export_clean_stage_video(
     storyboard, _, cut_path = _load_project_inputs(proj)
 
     meta = storyboard.get("meta") or {}
-    cw = int(meta.get("width", DEFAULT_WIDTH))
-    ch = int(meta.get("height", DEFAULT_HEIGHT))
+    cw, ch, _ = resolve_canvas_size(meta)
     fps = int(meta.get("fps", DEFAULT_FPS))
     topbar_h = int(meta.get("topbar_height", TOP_BAR_HEIGHT))
-    face = meta.get("face") or {"cx": 0.5, "cy": 0.4, "size": 0.55}
+    face = load_project_face(proj, storyboard)
     stage_html_path = _resolve_stage_html(proj, storyboard)
 
     info = probe_video(cut_path)
@@ -1101,7 +1164,7 @@ def export_clean_stage_video(
     duration = info["duration"]
     total_frames = max(1, int(round(duration * fps)))
     times = [i / fps for i in range(total_frames)]
-    timeline = _build_person_timeline(storyboard, src_w, src_h, cw, ch, topbar_h=topbar_h)
+    timeline = _build_person_timeline(storyboard, src_w, src_h, cw, ch, topbar_h=topbar_h, face_override=face)
     media_track = MediaClipTrack(
         proj,
         storyboard,
@@ -1189,14 +1252,13 @@ def render_final_video(
     storyboard, subtitles, cut_path = _load_project_inputs(proj)
 
     meta = storyboard.get("meta") or {}
-    cw = int(meta.get("width", DEFAULT_WIDTH))
-    ch = int(meta.get("height", DEFAULT_HEIGHT))
+    cw, ch, _ = resolve_canvas_size(meta)
     fps = int(meta.get("fps", DEFAULT_FPS))
     aesthetic = str(meta.get("aesthetic", "saas_violet")).strip().lower()
     default_tb = 0 if (aesthetic == "cinema_atelier" or meta.get("chrome") == "none") else TOP_BAR_HEIGHT
     topbar_h = int(meta.get("topbar_height", default_tb))
     sub_style = str(meta.get("subtitle_style") or ("cinema" if aesthetic == "cinema_atelier" else "pill")).lower()
-    face = meta.get("face") or {"cx": 0.5, "cy": 0.4, "size": 0.55}
+    face = load_project_face(proj, storyboard)
     stage_html_path = _resolve_stage_html(proj, storyboard)
 
     info = probe_video(cut_path)
@@ -1205,7 +1267,7 @@ def render_final_video(
     total_frames = max(1, int(round(duration * fps)))
     times = [i / fps for i in range(total_frames)]
 
-    timeline = _build_person_timeline(storyboard, src_w, src_h, cw, ch, topbar_h=topbar_h)
+    timeline = _build_person_timeline(storyboard, src_w, src_h, cw, ch, topbar_h=topbar_h, face_override=face)
     mask_cache = _MaskCache()
     sub_renderer = _SubtitleRenderer(cw, ch, style=sub_style)
     media_track = MediaClipTrack(
