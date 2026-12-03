@@ -246,8 +246,35 @@ def normalize_media_clips(
 
         fade_in = min(float(item.get("fade_in", 0.18)), clip_dur * 0.4)
         fade_out = min(float(item.get("fade_out", 0.18)), clip_dur * 0.4)
-        default_dim = 0.58 if layout == "bg_dim" else 0.0
+        default_dim = 0.68 if layout == "bg_dim" else 0.0
+        default_blur = 16.0 if layout == "bg_dim" else 0.0
+        default_desat = 0.34 if layout == "bg_dim" else 0.0
         default_radius = 22 if layout in ("overlay", "right_panel") else 0
+
+        crop_pct_raw = item.get("crop_pct")
+        if isinstance(crop_pct_raw, (list, tuple)) and len(crop_pct_raw) == 4:
+            ct, cb, cl, cr = [_clamp(float(v), 0.0, 0.42) for v in crop_pct_raw]
+            if ct + cb >= 0.85:
+                ct, cb = 0.0, 0.0
+            if cl + cr >= 0.85:
+                cl, cr = 0.0, 0.0
+            crop_pct = (round(ct, 4), round(cb, 4), round(cl, 4), round(cr, 4))
+        else:
+            crop_pct = (0.0, 0.0, 0.0, 0.0)
+
+        frame_style = str(item.get("frame", "none")).strip().lower()
+        if frame_style not in ("none", "saas_window", "saas_window_dark"):
+            frame_style = "none"
+
+        raw_source = str(item.get("source", "")).strip().lower()
+        if raw_source not in ("own", "stock", "receipt", "ai"):
+            low_src = src_raw.replace("\\", "/").lower()
+            if media_type == "receipt" or "/receipts/" in low_src:
+                raw_source = "receipt"
+            elif "/own/" in low_src or "own_" in low_src or "_live" in low_src:
+                raw_source = "own"
+            else:
+                raw_source = "stock"
 
         entry: dict[str, Any] = {
             **item,
@@ -255,6 +282,7 @@ def normalize_media_clips(
             "src_raw": src_raw,
             "src_path": src_path,
             "media_type": media_type,
+            "source_origin": raw_source,
             "actual_kind": actual_kind,
             "declared_media_type": declared_type or media_type,
             "layout": layout,
@@ -270,11 +298,17 @@ def normalize_media_clips(
             "ken_burns_rate": round(_clamp(kb_rate_raw, 0.0, MAX_KEN_BURNS_RATE), 5),
             "ken_burns_focus": kb_focus,
             "fit": str(item.get("fit", "cover")).lower(),
+            "crop_pct": crop_pct,
+            "frame": frame_style,
+            "window_title": str(item.get("window_title", "")).strip(),
+            "status_badge": str(item.get("status_badge", "")).strip(),
             "overlay_side": str(item.get("overlay_side", default_side)).lower()
             if str(item.get("overlay_side", "auto")).lower() in ("left", "right")
             else default_side,
             "overlay_width_ratio": _clamp(float(item.get("overlay_width_ratio", 0.46)), 0.34, 0.56),
             "dim": _clamp(float(item.get("dim", default_dim)), 0.0, 0.92),
+            "blur_sigma": _clamp(float(item.get("blur_sigma", item.get("blur", default_blur))), 0.0, 48.0),
+            "desaturate": _clamp(float(item.get("desaturate", default_desat)), 0.0, 0.85),
             "vignette": bool(item.get("vignette", layout == "bg_dim")),
             "radius": max(0, int(item.get("radius", default_radius))),
             "keep_topbar": bool(item.get("keep_topbar", True)),
@@ -382,9 +416,111 @@ def _clip_cache_signature(clip: dict[str, Any], fps: int) -> str:
         "duration": clip["duration"],
         "loop": clip["loop"],
         "box": clip["box"],
+        "crop_pct": clip.get("crop_pct", (0.0, 0.0, 0.0, 0.0)),
+        "frame": clip.get("frame", "none"),
         "fps": fps,
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
+def _saas_window_bar_height(frame_style: str, total_h: int) -> int:
+    if frame_style in ("saas_window", "saas_window_dark") and total_h >= 240:
+        return 46
+    return 0
+
+
+_WINDOW_BAR_CACHE: dict[tuple[int, int, str, str, str], np.ndarray] = {}
+
+
+def _get_saas_window_bar(
+    tw: int,
+    bar_h: int,
+    frame_style: str,
+    window_title: str,
+    status_badge: str,
+) -> np.ndarray:
+    """缓存高定 macOS SaaS 窗口顶栏图像，避免逐帧反复加载字体与重绘。"""
+    key = (tw, bar_h, frame_style, window_title, status_badge)
+    cached = _WINDOW_BAR_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    is_dark = frame_style == "saas_window_dark"
+    bar_rgb = (24, 26, 34) if is_dark else (248, 249, 252)
+    sep_rgb = (44, 48, 60) if is_dark else (228, 231, 238)
+    title_rgb = (196, 202, 214) if is_dark else (92, 98, 112)
+
+    bar_im = Image.new("RGB", (tw, bar_h), bar_rgb)
+    draw = ImageDraw.Draw(bar_im)
+    draw.line([(0, bar_h - 1), (tw, bar_h - 1)], fill=sep_rgb, width=1)
+
+    dot_cy = bar_h // 2
+    for idx, col in enumerate(((255, 95, 86), (255, 189, 46), (39, 201, 63))):
+        cx = 24 + idx * 20
+        draw.ellipse([cx - 6, dot_cy - 6, cx + 6, dot_cy + 6], fill=col)
+
+    try:
+        font_title = ImageFont.truetype(str(DEFAULT_FONT_PATH), 18)
+        font_badge = ImageFont.truetype(str(DEFAULT_FONT_PATH), 15)
+    except Exception:
+        font_title = ImageFont.load_default()
+        font_badge = ImageFont.load_default()
+
+    if window_title:
+        tb = draw.textbbox((0, 0), window_title, font=font_title)
+        text_w = tb[2] - tb[0]
+        text_h = tb[3] - tb[1]
+        tx = max(92, (tw - text_w) // 2)
+        ty = (bar_h - text_h) // 2 - 2
+        draw.text((tx, ty), window_title, fill=title_rgb, font=font_title)
+
+    if status_badge:
+        sb = draw.textbbox((0, 0), status_badge, font=font_badge)
+        sw = sb[2] - sb[0]
+        sh = sb[3] - sb[1]
+        pw = sw + 34
+        ph = 28
+        px1 = tw - 18
+        px0 = max(100, px1 - pw)
+        py0 = (bar_h - ph) // 2
+        pill_bg = (255, 255, 255) if is_dark else (20, 21, 27)
+        pill_fg = (20, 21, 27) if is_dark else (255, 255, 255)
+        draw.rounded_rectangle([px0, py0, px1, py0 + ph], radius=14, fill=pill_bg)
+        gx = px0 + 13
+        gy = py0 + ph // 2
+        draw.ellipse([gx - 4, gy - 4, gx + 4, gy + 4], fill=(52, 211, 153))
+        draw.text((px0 + 23, py0 + (ph - sh) // 2 - 2), status_badge, fill=pill_fg, font=font_badge)
+
+    bar_bgr = np.array(bar_im, dtype=np.uint8)[:, :, ::-1].copy()
+    if len(_WINDOW_BAR_CACHE) > 32:
+        _WINDOW_BAR_CACHE.clear()
+    _WINDOW_BAR_CACHE[key] = bar_bgr
+    return bar_bgr
+
+
+def _apply_saas_window_frame(
+    content_bgr: np.ndarray,
+    tw: int,
+    th: int,
+    frame_style: str,
+    window_title: str = "",
+    status_badge: str = "",
+) -> np.ndarray:
+    """为自有实机录屏/证据图套上高定 macOS SaaS 窗口顶栏（带缓存，零逐帧字体绘制开销）。"""
+    bar_h = _saas_window_bar_height(frame_style, th)
+    if bar_h <= 0:
+        return content_bgr
+    body_h = max(16, th - bar_h)
+    if content_bgr.shape[1] != tw or content_bgr.shape[0] != body_h:
+        body_bgr = cv2.resize(content_bgr, (tw, body_h), interpolation=cv2.INTER_LINEAR)
+    else:
+        body_bgr = content_bgr
+
+    bar_bgr = _get_saas_window_bar(tw, bar_h, frame_style, window_title, status_badge)
+    out = np.empty((th, tw, 3), dtype=np.uint8)
+    out[:bar_h] = bar_bgr
+    out[bar_h:] = body_bgr
+    return out
 
 
 def prepare_broll_video_clip(
@@ -408,16 +544,26 @@ def prepare_broll_video_clip(
 
     ffmpeg_bin, _ = resolve_ffmpeg_binaries()
     _, _, tw, th = clip["box"]
+    bar_h = _saas_window_bar_height(str(clip.get("frame", "none")), th)
+    target_h = max(16, th - bar_h)
     # H.264 yuv420p 要求宽高为偶数
     enc_w = max(2, tw - (tw % 2))
-    enc_h = max(2, th - (th % 2))
+    enc_h = max(2, target_h - (target_h % 2))
     trim_start = float(clip["trim_start"])
     dur = float(clip["duration"])
     src_dur = float(clip["src_duration"])
     need_loop = bool(clip["loop"]) and (src_dur <= 0.1 or (src_dur - trim_start) < dur - 0.05)
 
+    ct, cb, cl, cr = clip.get("crop_pct", (0.0, 0.0, 0.0, 0.0))
+    crop_prefix = ""
+    if ct > 0.001 or cb > 0.001 or cl > 0.001 or cr > 0.001:
+        w_ratio = max(0.1, 1.0 - cl - cr)
+        h_ratio = max(0.1, 1.0 - ct - cb)
+        crop_prefix = f"crop=iw*{w_ratio:.4f}:ih*{h_ratio:.4f}:iw*{cl:.4f}:ih*{ct:.4f},"
+
     vf = (
         f"fps={fps},"
+        f"{crop_prefix}"
         f"scale={enc_w}:{enc_h}:force_original_aspect_ratio=increase:flags=lanczos,"
         f"crop={enc_w}:{enc_h},setsar=1"
     )
@@ -450,16 +596,41 @@ def prepare_broll_video_clip(
     return out_mp4
 
 
-def _apply_dim_and_vignette(frame_bgr: np.ndarray, dim: float, vignette: bool) -> np.ndarray:
-    if dim <= 0.005 and not vignette:
+def _apply_dim_and_vignette(
+    frame_bgr: np.ndarray,
+    dim: float,
+    vignette: bool,
+    blur_sigma: float = 0.0,
+    desaturate: float = 0.0,
+) -> np.ndarray:
+    if dim <= 0.005 and not vignette and blur_sigma <= 0.2 and desaturate <= 0.01:
         return frame_bgr
-    out = frame_bgr.astype(np.float32) * (1.0 - _clamp(dim, 0.0, 0.92))
+    work = frame_bgr
+    h, w = work.shape[:2]
+    # 电影级大光圈奶油景深柔焦（降采样高速高斯滤波，消除实拍锐边与前景图表打架）
+    if blur_sigma > 0.25 and w >= 32 and h >= 32:
+        down = 6
+        sw, sh = max(8, w // down), max(8, h // down)
+        small = cv2.resize(work, (sw, sh), interpolation=cv2.INTER_AREA)
+        sig_s = max(0.6, blur_sigma / down)
+        small = cv2.GaussianBlur(small, (0, 0), sig_s)
+        work = cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR)
+
+    out = work.astype(np.float32)
+    # 适度收敛背景花哨饱和度，守护全片 60-30-10 单强调色纯净度
+    if desaturate > 0.01:
+        luma = (0.114 * out[:, :, 0] + 0.587 * out[:, :, 1] + 0.299 * out[:, :, 2])[:, :, None]
+        ds = _clamp(desaturate, 0.0, 0.85)
+        out = out * (1.0 - ds) + luma * ds
+
+    if dim > 0.005:
+        out *= (1.0 - _clamp(dim, 0.0, 0.92))
+
     if vignette:
-        h, w = out.shape[:2]
         yy = np.linspace(-1.0, 1.0, h, dtype=np.float32)[:, None]
         xx = np.linspace(-1.0, 1.0, w, dtype=np.float32)[None, :]
         dist2 = xx * xx + yy * yy
-        vig = np.clip(1.0 - 0.32 * dist2, 0.52, 1.0)[:, :, None]
+        vig = np.clip(1.0 - 0.36 * dist2, 0.44, 1.0)[:, :, None]
         out *= vig
     return np.clip(out, 0, 255).astype(np.uint8)
 
@@ -563,10 +734,27 @@ def composite_media_clip(
 
     ch, cw = canvas.shape[:2]
     x, y, tw, th = clip["box"]
-    if clip_bgr.shape[1] != tw or clip_bgr.shape[0] != th:
+    frame_style = str(clip.get("frame", "none"))
+    bar_h = _saas_window_bar_height(frame_style, th)
+    if bar_h > 0:
+        clip_bgr = _apply_saas_window_frame(
+            clip_bgr,
+            tw,
+            th,
+            frame_style=frame_style,
+            window_title=str(clip.get("window_title", "")),
+            status_badge=str(clip.get("status_badge", "")),
+        )
+    elif clip_bgr.shape[1] != tw or clip_bgr.shape[0] != th:
         clip_bgr = cv2.resize(clip_bgr, (tw, th), interpolation=cv2.INTER_LANCZOS4)
 
-    img = _apply_dim_and_vignette(clip_bgr, clip["dim"], clip["vignette"])
+    img = _apply_dim_and_vignette(
+        clip_bgr,
+        clip["dim"],
+        clip["vignette"],
+        blur_sigma=float(clip.get("blur_sigma", 0.0)),
+        desaturate=float(clip.get("desaturate", 0.0)),
+    )
     if clip["caption"]:
         img = _draw_caption_badge(img, clip["caption"])
 
@@ -587,45 +775,95 @@ def composite_media_clip(
             canvas[y0:y1, x0:x1] = np.clip(out, 0, 255).astype(np.uint8)
         return
 
-    border_px = 3 if clip["layout"] in ("overlay", "right_panel") else 0
+    border_px = 2 if clip["layout"] in ("overlay", "right_panel") else 0
     pad = border_px + 2
     fill_mask, stroke_mask = mask_cache.get(tw, th, radius, border_px=border_px)
     mh, mw = fill_mask.shape
     px0 = x - pad
     py0 = y - pad
 
-    # 柔和悬浮阴影
+    # 双层柔和弥散悬浮阴影（仅操作底边与侧边外溢带，避免对整块窗口内部做无意义的 float32 乘法）
     if clip["layout"] in ("overlay", "right_panel"):
-        sx0 = px0 + 8
-        sy0 = py0 + 14
-        dx0, dy0 = max(0, sx0), max(0, sy0)
-        dx1, dy1 = min(cw, sx0 + mw), min(ch, sy0 + mh)
-        if dx1 > dx0 and dy1 > dy0:
-            mx0, my0 = dx0 - sx0, dy0 - sy0
-            mx1, my1 = mx0 + (dx1 - dx0), my0 + (dy1 - dy0)
-            sh_a = fill_mask[my0:my1, mx0:mx1, None] * (0.28 * alpha_w)
-            roi_s = canvas[dy0:dy1, dx0:dx1].astype(np.float32)
-            canvas[dy0:dy1, dx0:dx1] = np.clip(roi_s * (1.0 - sh_a), 0, 255).astype(np.uint8)
-
-    padded = np.zeros((mh, mw, 3), dtype=np.float32)
-    padded[pad : pad + th, pad : pad + tw] = img.astype(np.float32)
+        for off_x, off_y, strength in ((0, 20, 0.16), (0, 8, 0.18)):
+            sx0 = px0 + off_x
+            sy0 = py0 + off_y
+            dx0, dy0 = max(0, sx0), max(0, sy0)
+            dx1, dy1 = min(cw, sx0 + mw), min(ch, sy0 + mh)
+            if dx1 > dx0 and dy1 > dy0:
+                # 若不透明卡片完全盖住内部，只暗化底部露出的阴影条（加速 ~10x）
+                if alpha_w >= 0.995 and off_x == 0 and off_y > 0:
+                    strip_y0 = max(dy0, y + th - radius - 4)
+                    if dy1 > strip_y0:
+                        mx0, my0 = dx0 - sx0, strip_y0 - sy0
+                        mx1, my1 = mx0 + (dx1 - dx0), my0 + (dy1 - strip_y0)
+                        sh_a = fill_mask[my0:my1, mx0:mx1, None] * strength
+                        roi_s = canvas[strip_y0:dy1, dx0:dx1].astype(np.float32)
+                        canvas[strip_y0:dy1, dx0:dx1] = (roi_s * (1.0 - sh_a)).astype(np.uint8)
+                else:
+                    mx0, my0 = dx0 - sx0, dy0 - sy0
+                    mx1, my1 = mx0 + (dx1 - dx0), my0 + (dy1 - dy0)
+                    sh_a = fill_mask[my0:my1, mx0:mx1, None] * (strength * alpha_w)
+                    roi_s = canvas[dy0:dy1, dx0:dx1].astype(np.float32)
+                    canvas[dy0:dy1, dx0:dx1] = (roi_s * (1.0 - sh_a)).astype(np.uint8)
 
     dx0, dy0 = max(0, px0), max(0, py0)
     dx1, dy1 = min(cw, px0 + mw), min(ch, py0 + mh)
     if dx1 <= dx0 or dy1 <= dy0:
         return
 
+    # 极速不透明路径（95%+ 的视频实录帧）：内部矩形直接零拷贝贴入，仅对四周圆角/细边带做浮点抗锯齿混合
+    if alpha_w >= 0.995 and x >= 0 and y >= 0 and x + tw <= cw and y + th <= ch and tw > radius * 2 + 12 and th > radius * 2 + 12:
+        band = radius + pad + 4
+        is_dark_bg = float(np.mean(canvas[dy0 : min(dy1, dy0 + 16), dx0 : min(dx1, dx0 + 32)])) < 115.0
+        bcol = np.array([250.0, 250.0, 252.0] if is_dark_bg else [24.0, 26.0, 32.0], dtype=np.float32)
+
+        # 1. 中心大片不透明区域零浮点极速拷贝
+        ix0, iy0 = x + band - pad, y + band - pad
+        ix1, iy1 = x + tw - (band - pad), y + th - (band - pad)
+        canvas[iy0:iy1, ix0:ix1] = img[iy0 - y : iy1 - y, ix0 - x : ix1 - x]
+
+        # 2. 仅对四条薄边带做圆角+细描边抗锯齿混合（像素量缩减 ~85%）
+        def _blend_strip(sy0_: int, sy1_: int, sx0_: int, sx1_: int) -> None:
+            if sy1_ <= sy0_ or sx1_ <= sx0_:
+                return
+            lmx0, lmy0 = sx0_ - px0, sy0_ - py0
+            lmx1, lmy1 = sx1_ - px0, sy1_ - py0
+            af_s = fill_mask[lmy0:lmy1, lmx0:lmx1, None]
+            roi_s = canvas[sy0_:sy1_, sx0_:sx1_].astype(np.float32)
+            # 映射回 img 的有效子块
+            fg_s = np.zeros_like(roi_s)
+            fx0 = max(sx0_, x)
+            fy0 = max(sy0_, y)
+            fx1 = min(sx1_, x + tw)
+            fy1 = min(sy1_, y + th)
+            if fx1 > fx0 and fy1 > fy0:
+                fg_s[fy0 - sy0_ : fy1 - sy0_, fx0 - sx0_ : fx1 - sx0_] = img[fy0 - y : fy1 - y, fx0 - x : fx1 - x]
+            out_s = roi_s * (1.0 - af_s) + fg_s * af_s
+            if border_px > 0:
+                as_s = stroke_mask[lmy0:lmy1, lmx0:lmx1, None] * 0.28
+                out_s = out_s * (1.0 - as_s) + bcol * as_s
+            canvas[sy0_:sy1_, sx0_:sx1_] = np.clip(out_s, 0, 255).astype(np.uint8)
+
+        _blend_strip(dy0, iy0, dx0, dx1)  # 顶边带
+        _blend_strip(iy1, dy1, dx0, dx1)  # 底边带
+        _blend_strip(iy0, iy1, dx0, ix0)  # 左边带
+        _blend_strip(iy0, iy1, ix1, dx1)  # 右边带
+        return
+
+    padded = np.zeros((mh, mw, 3), dtype=np.float32)
+    padded[pad : pad + th, pad : pad + tw] = img.astype(np.float32)
+
     mx0, my0 = dx0 - px0, dy0 - py0
     mx1, my1 = mx0 + (dx1 - dx0), my0 + (dy1 - dy0)
     af = fill_mask[my0:my1, mx0:mx1, None] * alpha_w
-    as_ = stroke_mask[my0:my1, mx0:mx1, None] * (0.55 * alpha_w)
+    as_ = stroke_mask[my0:my1, mx0:mx1, None] * (0.28 * alpha_w)
 
     roi = canvas[dy0:dy1, dx0:dx1].astype(np.float32)
     fg = padded[my0:my1, mx0:mx1]
     out = roi * (1.0 - af) + fg * af
     if border_px > 0:
         is_dark_bg = float(np.mean(roi)) < 115.0
-        bcol = np.array([245.0, 235.0, 225.0] if is_dark_bg else [42.0, 46.0, 56.0], dtype=np.float32)
+        bcol = np.array([250.0, 250.0, 252.0] if is_dark_bg else [24.0, 26.0, 32.0], dtype=np.float32)
         out = out * (1.0 - as_) + bcol * as_
     canvas[dy0:dy1, dx0:dx1] = np.clip(out, 0, 255).astype(np.uint8)
 
@@ -751,10 +989,20 @@ class MediaClipTrack:
                 frame_bgr = self._read_video_frame(clip, elapsed, sequential=sequential)
             else:
                 pil_im = self._get_pil(clip)
+                ct, cb, cl, cr = clip.get("crop_pct", (0.0, 0.0, 0.0, 0.0))
+                if ct > 0.001 or cb > 0.001 or cl > 0.001 or cr > 0.001:
+                    iw, ih = pil_im.size
+                    pil_im = pil_im.crop((
+                        int(round(iw * cl)),
+                        int(round(ih * ct)),
+                        int(round(iw * (1.0 - cr))),
+                        int(round(ih * (1.0 - cb))),
+                    ))
+                bar_h = _saas_window_bar_height(str(clip.get("frame", "none")), th)
                 frame_bgr = render_photo_subpixel(
                     pil_im,
                     tw,
-                    th,
+                    max(16, th - bar_h),
                     elapsed_sec=elapsed,
                     rate_per_sec=clip["ken_burns_rate"],
                     focus=clip["ken_burns_focus"],

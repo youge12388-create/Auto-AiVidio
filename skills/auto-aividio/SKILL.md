@@ -65,18 +65,19 @@ description: >-
 - 检查 `cut_report.json` 确认无误切人声；
 - **必须查看 `frame_mid.jpg`**，目视估算人脸构图参数 `meta.face: {cx, cy, size}`。
 
-### Step 2：逐字稿精校与 4 类路由素材筹备
+### Step 2：逐字稿精校与内容驱动多源海量素材扩召回
 - 通读 `subtitles.json`，规划 `storyboard.json` 的 `subtitle_overrides` 修正全部 ASR 同音错别字（单条建议 ≤ 15 汉字）；
-- 按 4 类语义路由拉取真实视频、实景图与网页证据：
+- **优先运行 `match` 按视频内容全自动拆解槽位并跨多源并发拉取海量真视频、高清图与 2× DPI 权威百科证据**（自动沉淀合格素材至 `assets/broll_library/`，越用越多）：
 ```bash
-<PY> make_video.py stock projects/<name> --query "modern office workspace" --kind video --count 3
-<PY> make_video.py capture projects/<name> --url "https://example.com" --name evidence_page
+<PY> make_video.py match projects/<name> --pacing rich
+<PY> make_video.py stock projects/<name> --query "modern office workspace" --kind video --count 4 --aggregate --promote
+<PY> make_video.py capture projects/<name> --topic "人工智能"
 ```
 - 逐张/逐段审阅下载素材并打分（1–5 分），剔除有水印、低清或主题不符的文件。
 
-### Step 3：定制专属舞台与三层混合分镜
-编写 `projects/<name>/stage.html`（匹配本片题材与色温的专属动效舞台）和 `projects/<name>/storyboard.json`，完整配置：
-- `meta`（含 `brand`、`stage_html`、`face`、`overlay_side`、可选 `typo_blacklist`）；
+### Step 3：定制高定审美舞台与高密度三层混合分镜
+遵循 `docs/aesthetic-bible.md`（60-30-10 单强调色收束、无界页眉、奶油柔焦实拍底纹、4.5:1 巨物字体极差），参考 `content_match_plan.json` 及 `<PY> make_video.py catalog --verbose` 列出的 **45 套内置动态特效原语**与 **36 类微音效**，编写 `projects/<name>/stage.html`（或直接启用内置 45 套原语）和 `projects/<name>/storyboard.json`：
+- `meta`（含 `aesthetic`：`"editorial_mono"` 白金研报风 | `"wallstreet_gold"` 百万财经黑金风 | `"cinema_atelier"` 曜石电影无框风 | `"cyber_prism"`、`brand`、`face`、`overlay_side`）；
 - `audio`（多段 `bgm_segments`、`sfx_volume: 0.22`、`voice_denoise: "auto"` 与贴合台词关键动作的精准 `sfx_cues`）；
 - `person`（交替使用 `full(layout="card")` + 重音 `zoom: 1.12~1.15`、`panel` 左侧竖屏主讲舱、`hidden`）；
 - `media_clips`（`full` / `overlay` / `right_panel` / `bg_dim`，关键切入可加 `lead_sec: 0.2` 提前 6 帧入画）；
@@ -111,6 +112,7 @@ description: >-
 
 ## 3. 深入参考文档
 
-- 导演编排法则与 10 大叙事镜头原语：`docs/director-playbook.md`
+- 导演编排法则与 16 大叙事/3D 空间镜头原语：`docs/director-playbook.md`
+- 6 大高阶 3D 与滚动聚合组件交互式预览画廊：`templates/showcase_3d.html`
 - 引擎核心架构与 CLI 全量参数：`README.md`
 - 本地共享空镜素材池规范：`assets/broll_library/README.md`

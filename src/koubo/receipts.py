@@ -11,6 +11,8 @@ import datetime as dt
 import hashlib
 import json
 import re
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -144,3 +146,67 @@ def capture_web_receipt(
     )
     record["manifest"] = str(manifest_path)
     return record
+
+
+def resolve_wiki_topic_url(topic: str, prefer_lang: str = "zh") -> dict[str, str] | None:
+    """免 Key 检索中文/英文维基百科词条 URL，用于口播概念/实体的真实权威页面实拍。"""
+    clean = topic.strip()
+    if not clean:
+        return None
+    ua = {"User-Agent": "AutoAiVidio/3.0 (https://github.com/local/auto-aividio)"}
+    langs = [prefer_lang, "en" if prefer_lang == "zh" else "zh"]
+    for lang in langs:
+        q = urllib.parse.urlencode(
+            {
+                "action": "query",
+                "format": "json",
+                "list": "search",
+                "srsearch": clean,
+                "srlimit": "3",
+            }
+        )
+        api_url = f"https://{lang}.wikipedia.org/w/api.php?{q}"
+        try:
+            req = urllib.request.Request(api_url, headers=ua)
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            hits = ((data.get("query") or {}).get("search") or [])
+            if hits:
+                title = str(hits[0].get("title") or "").strip()
+                if title:
+                    encoded = urllib.parse.quote(title.replace(" ", "_"))
+                    page_url = (
+                        f"https://zh.wikipedia.org/zh-cn/{encoded}"
+                        if lang == "zh"
+                        else f"https://en.wikipedia.org/wiki/{encoded}"
+                    )
+                    return {"title": title, "url": page_url, "lang": lang}
+        except Exception:
+            continue
+    return None
+
+
+def capture_topic_receipt(
+    project_dir: str | Path,
+    topic: str,
+    name: str | None = None,
+    prefer_lang: str = "zh",
+    viewport_w: int = 1280,
+    viewport_h: int = 760,
+    scale_factor: float = 2.0,
+) -> dict[str, Any]:
+    """根据口播内容中的概念/品牌/实体词自动检索百科词条并输出 2× DPI 高亮证据截图。"""
+    resolved = resolve_wiki_topic_url(topic, prefer_lang=prefer_lang)
+    if not resolved:
+        raise RuntimeError(f"未能为主题词 {topic!r} 匹配到公开百科词条页面")
+    stem = name or f"topic_{_safe_stem(topic)}"
+    return capture_web_receipt(
+        project_dir=project_dir,
+        url=resolved["url"],
+        name=stem,
+        viewport_w=viewport_w,
+        viewport_h=viewport_h,
+        scale_factor=scale_factor,
+        highlight_selector="#mw-content-text .mw-parser-output > p:not(.mw-empty-elt)",
+        wait_ms=900,
+    )

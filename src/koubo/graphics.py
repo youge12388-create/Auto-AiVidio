@@ -1,7 +1,10 @@
-"""使用 Playwright 调用本机 Chrome 逐帧渲染动态图形模板（支持按需透明背景叠层）。"""
+"""使用 Playwright 调用本机 Chrome 逐帧渲染动态图形模板（支持多进程并行分片、精准静态帧缓存与按需透明背景叠层）。"""
 
 from __future__ import annotations
 
+import atexit
+import concurrent.futures
+import os
 import time
 from collections.abc import Iterator, Sequence
 from pathlib import Path
@@ -29,62 +32,168 @@ html.koubo-bg-transparent .bg-photo {
 }
 """
 
+# 进程级常驻 Playwright 句柄（仅多进程 worker 内复用，避免反复启停 Chrome）
+_WORKER_STATE: dict[str, Any] = {}
+
+
+def _cleanup_worker_browser() -> None:
+    browser = _WORKER_STATE.pop("browser", None)
+    pw = _WORKER_STATE.pop("pw", None)
+    _WORKER_STATE.clear()
+    try:
+        if browser is not None:
+            browser.close()
+    except Exception:
+        pass
+    try:
+        if pw is not None:
+            pw.stop()
+    except Exception:
+        pass
+
+
+def _init_worker_browser(
+    html_uri: str,
+    sb_payload: dict[str, Any],
+    width: int,
+    height: int,
+    has_transparent: bool,
+) -> None:
+    atexit.register(_cleanup_worker_browser)
+    pw = sync_playwright().start()
+    browser = pw.chromium.launch(
+        channel="chrome",
+        headless=True,
+        args=["--disable-gpu-sandbox", "--allow-file-access-from-files"],
+    )
+    page = browser.new_page(
+        viewport={"width": width, "height": height},
+        device_scale_factor=1,
+    )
+    page.goto(html_uri, wait_until="load")
+    page.evaluate("() => document.fonts.ready")
+    if has_transparent:
+        page.add_style_tag(content=_TRANSPARENT_CSS)
+    page.evaluate("sb => window.loadStoryboard(sb)", sb_payload)
+    page.evaluate(
+        """() => Promise.all(Array.from(document.images).map(img =>
+            img.complete ? Promise.resolve() : new Promise(r => { img.onload = img.onerror = r; })
+        ))"""
+    )
+    _WORKER_STATE["pw"] = pw
+    _WORKER_STATE["browser"] = browser
+    _WORKER_STATE["page"] = page
+    _WORKER_STATE["alpha_mode"] = False
+
 
 def _collect_animated_intervals(
     storyboard: dict[str, Any],
     transparent_intervals: Sequence[tuple[float, float]] | None = None,
 ) -> list[tuple[float, float]]:
-    """收集存在连续帧间动画变化的时间区间，用于静态帧缓存判断。"""
+    """收集存在连续帧间动画变化的时间区间，用于精准静态帧缓存判断。"""
     intervals: list[tuple[float, float]] = []
+    aes = str((storyboard.get("meta") or {}).get("aesthetic", "saas_violet")).strip().lower()
+    is_legacy = aes == "legacy"
 
     for ch in storyboard.get("chapters", []):
         st = float(ch.get("start", 0.0))
-        intervals.append((st - 0.1, st + 0.45))
+        intervals.append((st - 0.08, st + 0.36))
 
     for kf in storyboard.get("person", []):
         t = float(kf.get("t", 0.0))
         dur = float(kf.get("dur", 0.55))
-        intervals.append((t - 0.1, t + dur + 0.2))
+        intervals.append((t - 0.08, t + dur + 0.16))
 
     for sw in storyboard.get("theme_switches", []):
         t = float(sw.get("t", 0.0))
         dur = float(sw.get("dur", 0.6))
-        intervals.append((t - 0.1, t + dur + 0.2))
+        intervals.append((t - 0.08, t + dur + 0.16))
 
     for a, b in transparent_intervals or []:
-        intervals.append((a - 0.15, a + 0.25))
-        intervals.append((b - 0.25, b + 0.15))
+        intervals.append((a - 0.10, a + 0.22))
+        intervals.append((b - 0.22, b + 0.10))
 
-    always_anim_tpls = {
+    # 真正存在连续逐帧位移/粒子/波形/旋转的组件才标记全段逐帧渲染
+    continuous_anim_tpls = {
         "pipeline",
         "chapter_bumper",
         "browser_agent",
         "speed_race",
         "counter_equation",
         "radar_to_sheet",
+        "orbit_3d_ring",
+        "scroll_converge",
+        "stage_wall_3d",
+        "particle_converge",
+        "deck_shuffle_3d",
+        "beam_hub_matrix",
+        "kinetic_typo_stomp",
+        "paper_balance_scale",
+        "sticker_relay_handoff",
+        "masonry_media_collage",
+        "spotlight_x_ray",
+        "console_hud_telemetry",
+        "terminal_code_matrix",
+        "highlighter_doc_extract",
+        "phone_mockup_reels",
+        "danmaku_barrage_storm",
+        "before_after_wipe",
+        "glitch_cyber_alert",
+        "stamp_verdict_seal",
+        "funnel_conversion",
+        "radar_pentagon_chart",
+        "bar_race_leaderboard",
+        "timeline_evolution",
+        "mindmap_burst",
+        "magazine_editorial_split",
+        "atelier_title_plate",
+    }
+
+    # SaaS 高定/研报卡片类：精确标注入场、内部元素生长与离场窗，中间稳定展示期直接命中 0ms 静态缓存
+    saas_settled_tpls = {
+        "saas_hero_metric": 1.05,
+        "saas_compare_flow": 1.15,
+        "saas_receipt_verdict": 1.45,
+        "saas_sidebar_showcase": 0.95,
+        "saas_curve_flow": 1.60,
+        "saas_window_stage": 1.35,
+        "editorial_stat_sheet": 1.45,
+        "cinema_stage_chart": 1.95,
+        "floating_wing_badges": 1.35,
     }
 
     for sc in storyboard.get("scenes", []):
         st = float(sc.get("start", 0.0))
         ed = float(sc.get("end", 0.0))
-        intervals.append((st - 0.1, st + 0.65))
-        intervals.append((ed - 0.35, ed + 0.1))
-
-        tpl = sc.get("template", "")
+        tpl = str(sc.get("template", ""))
         data = sc.get("data") or {}
-        if tpl in always_anim_tpls or sc.get("theme") == "dark" or sc.get("animated") is True:
+
+        if tpl in continuous_anim_tpls or sc.get("animated") is True or (is_legacy and sc.get("theme") == "dark"):
             intervals.append((st, ed))
             continue
+
+        enter_span = saas_settled_tpls.get(tpl, 0.72)
+        intervals.append((st - 0.06, min(ed, st + enter_span)))
+        intervals.append((max(st, ed - 0.30), ed + 0.06))
+
+        # 若 saas_sidebar_showcase 自动均分切换 tab，为每次切换点预留重绘窗
+        if tpl == "saas_sidebar_showcase" and not data.get("active_at"):
+            tabs = data.get("tabs") or []
+            if len(tabs) > 1 and ed > st:
+                seg = (ed - st) / len(tabs)
+                for k in range(1, len(tabs)):
+                    sw_t = st + k * seg
+                    intervals.append((sw_t - 0.05, sw_t + 0.12))
 
         for key in ("reveal_at", "active_at", "anim_at", "beats", "setup_at", "strike_at", "rows_at", "clicks"):
             val = data.get(key)
             if isinstance(val, list):
                 for rt in val:
                     r = float(rt)
-                    intervals.append((r - 0.12, r + 0.6))
+                    intervals.append((r - 0.08, r + 0.56))
         if data.get("punch_at") is not None:
             p = float(data["punch_at"])
-            intervals.append((p - 0.1, p + 0.60))
+            intervals.append((p - 0.08, p + 0.56))
 
     return intervals
 
@@ -96,12 +205,126 @@ def _in_intervals(t: float, intervals: Sequence[tuple[float, float]]) -> bool:
     return False
 
 
+def _state_signature(storyboard: dict[str, Any], t: float) -> tuple[Any, ...]:
+    """生成当前时间点激活场景与章节的结构签名，确保静态帧绝不跨场景误复用。"""
+    active_scenes = tuple(
+        (idx, sc.get("template", ""))
+        for idx, sc in enumerate(storyboard.get("scenes", []))
+        if float(sc.get("start", 0.0)) <= t <= float(sc.get("end", 0.0))
+    )
+    ch_idx = 0
+    for idx, ch in enumerate(storyboard.get("chapters", [])):
+        if t >= float(ch.get("start", 0.0)):
+            ch_idx = idx
+    return (ch_idx, active_scenes)
+
+
+def _render_chunk_worker(
+    payload: tuple[
+        list[float],
+        list[tuple[float, float]],
+        list[tuple[float, float]],
+        dict[str, Any],
+        bool,
+        bool,
+    ],
+) -> tuple[list[tuple[bool, bytes | None]], int, int, int]:
+    """多进程 worker 内执行连续分片截帧，返回紧凑压缩字节流列表及统计信息。"""
+    chunk_times, anim_intervals, trans_iv, storyboard, use_cache, is_legacy = payload
+    page = _WORKER_STATE["page"]
+    cur_alpha = bool(_WORKER_STATE.get("alpha_mode", False))
+
+    results: list[tuple[bool, bytes | None]] = []
+    cached_sig: tuple[Any, ...] | None = None
+    cached_sec = -1
+    cached_was_static = False
+    cached_alpha = False
+    has_prev = False
+
+    render_count = 0
+    cache_hits = 0
+    alpha_renders = 0
+
+    for t in chunk_times:
+        sec = int(t)
+        want_alpha = bool(trans_iv) and _in_intervals(t, trans_iv)
+        is_static = use_cache and (not _in_intervals(t, anim_intervals))
+        sig = _state_signature(storyboard, t) if is_static else None
+
+        if (
+            is_static
+            and has_prev
+            and cached_was_static
+            and want_alpha == cached_alpha
+            and sig == cached_sig
+            and ((not is_legacy) or sec == cached_sec)
+        ):
+            cache_hits += 1
+            results.append((want_alpha, None))
+            continue
+
+        if want_alpha != cur_alpha:
+            page.evaluate(
+                "v => document.documentElement.classList.toggle('koubo-bg-transparent', v)",
+                want_alpha,
+            )
+            cur_alpha = want_alpha
+
+        page.evaluate("t => window.renderAt(t)", float(t))
+        if want_alpha:
+            raw_bytes = page.screenshot(type="png", omit_background=True)
+            alpha_renders += 1
+        else:
+            raw_bytes = page.screenshot(type="jpeg", quality=91)
+
+        render_count += 1
+        has_prev = True
+        cached_sig = sig
+        cached_sec = sec
+        cached_was_static = is_static
+        cached_alpha = want_alpha
+        results.append((want_alpha, raw_bytes))
+
+    _WORKER_STATE["alpha_mode"] = cur_alpha
+    return results, render_count, cache_hits, alpha_renders
+
+
+def _decode_encoded_frame(raw_bytes: bytes, want_alpha: bool, t_hint: float) -> np.ndarray:
+    arr = np.frombuffer(raw_bytes, dtype=np.uint8)
+    if want_alpha:
+        frame = cv2.imdecode(arr, cv2.IMREAD_UNCHANGED)
+        if frame is None:
+            raise RuntimeError(f"Chrome 透明 PNG 截图解码失败 (t={t_hint:.3f})")
+        if frame.ndim == 3 and frame.shape[2] == 3:
+            alpha_ch = np.full((frame.shape[0], frame.shape[1], 1), 255, dtype=np.uint8)
+            frame = np.concatenate([frame, alpha_ch], axis=2)
+        return frame
+    frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    if frame is None:
+        raise RuntimeError(f"Chrome 截图解码失败 (t={t_hint:.3f})")
+    return frame
+
+
+def _resolve_worker_count(total_frames: int, workers: int | None) -> int:
+    if total_frames < 90:
+        return 1
+    if workers is not None:
+        return max(1, min(8, int(workers)))
+    env_val = os.environ.get("KOUBO_RENDER_WORKERS", "").strip()
+    if env_val.isdigit():
+        return max(1, min(8, int(env_val)))
+    cpu = os.cpu_count() or 2
+    return max(1, min(4, cpu // 3))
+
+
 def render_graphics_frames(
     storyboard: dict[str, Any],
     times: Sequence[float],
     use_cache: bool = True,
     stage_html_path: Path | None = None,
     transparent_intervals: Sequence[tuple[float, float]] | None = None,
+    base_dir: Path | None = None,
+    workers: int | None = None,
 ) -> Iterator[np.ndarray]:
     """按时间点列表依次生成 1920x1080 图形帧（常规段为 BGR，透明叠层段为 BGRA）。"""
     html_path = (
@@ -112,95 +335,130 @@ def render_graphics_frames(
     if not html_path.is_file():
         raise FileNotFoundError(f"找不到模板文件: {html_path}")
 
-    meta = storyboard.get("meta") or {}
+    meta = dict(storyboard.get("meta") or {})
+    if base_dir is not None and not meta.get("base_uri"):
+        meta["base_uri"] = base_dir.resolve().as_uri()
+    sb_payload = dict(storyboard)
+    sb_payload["meta"] = meta
     width = int(meta.get("width", DEFAULT_WIDTH))
     height = int(meta.get("height", DEFAULT_HEIGHT))
+    aes = str(meta.get("aesthetic", "saas_violet")).strip().lower()
+    is_legacy = aes == "legacy"
 
     trans_iv = list(transparent_intervals or [])
     anim_intervals = _collect_animated_intervals(storyboard, trans_iv) if use_cache else []
-
-    cached_frame: np.ndarray | None = None
-    cached_sec: int = -1
-    cached_was_static = False
-    cached_alpha = False
-    cur_alpha_mode = False
+    times_list = [float(x) for x in times]
+    total_req = len(times_list)
+    n_workers = _resolve_worker_count(total_req, workers)
 
     render_count = 0
     cache_hits = 0
     alpha_renders = 0
     t_start = time.perf_counter()
 
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(
-            channel="chrome",
-            headless=True,
-            args=["--disable-gpu-sandbox", "--allow-file-access-from-files"],
-        )
-        try:
-            page = browser.new_page(
-                viewport={"width": width, "height": height},
-                device_scale_factor=1,
+    if n_workers > 1:
+        # 切分为适中连续分片，兼顾并行负载均衡与块内静态缓存命中率
+        chunk_size = max(45, min(90, (total_req + n_workers * 3 - 1) // (n_workers * 3)))
+        chunks = [times_list[i : i + chunk_size] for i in range(0, total_req, chunk_size)]
+        html_uri = html_path.as_uri()
+        with concurrent.futures.ProcessPoolExecutor(
+            max_workers=n_workers,
+            initializer=_init_worker_browser,
+            initargs=(html_uri, sb_payload, width, height, bool(trans_iv)),
+        ) as pool:
+            futs = [
+                pool.submit(
+                    _render_chunk_worker,
+                    (ch, anim_intervals, trans_iv, storyboard, use_cache, is_legacy),
+                )
+                for ch in chunks
+            ]
+            for ch_times, fut in zip(chunks, futs):
+                encoded_list, rc, chits, arend = fut.result()
+                render_count += rc
+                cache_hits += chits
+                alpha_renders += arend
+                last_decoded: np.ndarray | None = None
+                for t_val, (want_alpha, raw_bytes) in zip(ch_times, encoded_list):
+                    if raw_bytes is None and last_decoded is not None:
+                        yield last_decoded
+                    else:
+                        assert raw_bytes is not None
+                        frame = _decode_encoded_frame(raw_bytes, want_alpha, t_val)
+                        last_decoded = frame
+                        yield frame
+    else:
+        cached_frame: np.ndarray | None = None
+        cached_sig: tuple[Any, ...] | None = None
+        cached_sec: int = -1
+        cached_was_static = False
+        cached_alpha = False
+        cur_alpha_mode = False
+
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(
+                channel="chrome",
+                headless=True,
+                args=["--disable-gpu-sandbox", "--allow-file-access-from-files"],
             )
-            page.goto(html_path.as_uri(), wait_until="load")
-            page.evaluate("() => document.fonts.ready")
-            if trans_iv:
-                page.add_style_tag(content=_TRANSPARENT_CSS)
-            page.evaluate("sb => window.loadStoryboard(sb)", storyboard)
-            page.evaluate(
-                """() => Promise.all(Array.from(document.images).map(img =>
-                    img.complete ? Promise.resolve() : new Promise(r => { img.onload = img.onerror = r; })
-                ))"""
-            )
+            try:
+                page = browser.new_page(
+                    viewport={"width": width, "height": height},
+                    device_scale_factor=1,
+                )
+                page.goto(html_path.as_uri(), wait_until="load")
+                page.evaluate("() => document.fonts.ready")
+                if trans_iv:
+                    page.add_style_tag(content=_TRANSPARENT_CSS)
+                page.evaluate("sb => window.loadStoryboard(sb)", sb_payload)
+                page.evaluate(
+                    """() => Promise.all(Array.from(document.images).map(img =>
+                        img.complete ? Promise.resolve() : new Promise(r => { img.onload = img.onerror = r; })
+                    ))"""
+                )
 
-            for t in times:
-                sec = int(t)
-                want_alpha = bool(trans_iv) and _in_intervals(t, trans_iv)
-                is_static = use_cache and (not _in_intervals(t, anim_intervals))
+                for t in times_list:
+                    sec = int(t)
+                    want_alpha = bool(trans_iv) and _in_intervals(t, trans_iv)
+                    is_static = use_cache and (not _in_intervals(t, anim_intervals))
+                    sig = _state_signature(storyboard, t) if is_static else None
 
-                if (
-                    is_static
-                    and cached_frame is not None
-                    and cached_was_static
-                    and sec == cached_sec
-                    and want_alpha == cached_alpha
-                ):
-                    cache_hits += 1
-                    yield cached_frame
-                    continue
+                    if (
+                        is_static
+                        and cached_frame is not None
+                        and cached_was_static
+                        and want_alpha == cached_alpha
+                        and sig == cached_sig
+                        and ((not is_legacy) or sec == cached_sec)
+                    ):
+                        cache_hits += 1
+                        yield cached_frame
+                        continue
 
-                if want_alpha != cur_alpha_mode:
-                    page.evaluate(
-                        "v => document.documentElement.classList.toggle('koubo-bg-transparent', v)",
-                        want_alpha,
-                    )
-                    cur_alpha_mode = want_alpha
+                    if want_alpha != cur_alpha_mode:
+                        page.evaluate(
+                            "v => document.documentElement.classList.toggle('koubo-bg-transparent', v)",
+                            want_alpha,
+                        )
+                        cur_alpha_mode = want_alpha
 
-                page.evaluate("t => window.renderAt(t)", float(t))
-                if want_alpha:
-                    png_bytes = page.screenshot(type="png", omit_background=True)
-                    arr = np.frombuffer(png_bytes, dtype=np.uint8)
-                    frame = cv2.imdecode(arr, cv2.IMREAD_UNCHANGED)
-                    if frame is None:
-                        raise RuntimeError(f"Chrome 透明 PNG 截图解码失败 (t={t:.3f})")
-                    if frame.ndim == 3 and frame.shape[2] == 3:
-                        alpha_ch = np.full((frame.shape[0], frame.shape[1], 1), 255, dtype=np.uint8)
-                        frame = np.concatenate([frame, alpha_ch], axis=2)
-                    alpha_renders += 1
-                else:
-                    jpg_bytes = page.screenshot(type="jpeg", quality=92)
-                    arr = np.frombuffer(jpg_bytes, dtype=np.uint8)
-                    frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-                    if frame is None:
-                        raise RuntimeError(f"Chrome 截图解码失败 (t={t:.3f})")
+                    page.evaluate("t => window.renderAt(t)", float(t))
+                    if want_alpha:
+                        raw_bytes = page.screenshot(type="png", omit_background=True)
+                        alpha_renders += 1
+                    else:
+                        raw_bytes = page.screenshot(type="jpeg", quality=91)
+                    frame = _decode_encoded_frame(raw_bytes, want_alpha, t)
 
-                render_count += 1
-                cached_frame = frame
-                cached_sec = sec
-                cached_was_static = is_static
-                cached_alpha = want_alpha
-                yield frame
-        finally:
-            browser.close()
+                    render_count += 1
+                    cached_frame = frame
+                    cached_sig = sig
+                    cached_sec = sec
+                    cached_was_static = is_static
+                    cached_alpha = want_alpha
+                    yield frame
+            finally:
+                browser.close()
 
     elapsed = time.perf_counter() - t_start
     total = render_count + cache_hits
@@ -208,6 +466,6 @@ def render_graphics_frames(
         eff_fps = total / max(elapsed, 1e-6)
         extra = f"，透明叠层 {alpha_renders} 帧" if alpha_renders else ""
         print(
-            f"[graphics] 总请求 {total} 帧（实际截图 {render_count} 帧，缓存命中 {cache_hits} 帧{extra}），"
+            f"[graphics] 总请求 {total} 帧（{n_workers} 路并行，实际截图 {render_count} 帧，缓存命中 {cache_hits} 帧{extra}），"
             f"耗时 {elapsed:.2f}s，等效 {eff_fps:.1f} fps"
         )

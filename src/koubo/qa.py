@@ -157,6 +157,45 @@ def _sample_frame_luma(path: Path, duration: float) -> dict[str, float]:
     return out
 
 
+def _audit_visual_aesthetics(path: Path) -> dict[str, Any]:
+    """流式快速审计成片光学连贯性与高定色彩克制度（闪帧、单点亮度突刺、平均饱和度与霓虹杂色占比）。"""
+    cap = cv2.VideoCapture(str(path))
+    lumas: list[float] = []
+    sats: list[float] = []
+    neon_ratios: list[float] = []
+    f_idx = 0
+    stride = 6  # 30fps 下每 0.2s 采样一次，兼顾毫秒级耗时与闪帧捕捉
+    while True:
+        if not cap.grab():
+            break
+        if f_idx % stride == 0:
+            ok, fr = cap.retrieve()
+            if ok and fr is not None:
+                small = cv2.resize(fr, (160, 90), interpolation=cv2.INTER_AREA)
+                hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+                s_ch = hsv[:, :, 1]
+                v_ch = hsv[:, :, 2]
+                lumas.append(float(np.mean(v_ch)))
+                sats.append(float(np.mean(s_ch)))
+                neon_ratios.append(float(np.mean((s_ch > 220) & (v_ch > 215))))
+        f_idx += 1
+    cap.release()
+
+    flash_spikes = 0
+    for i in range(1, len(lumas) - 1):
+        d_prev = lumas[i] - lumas[i - 1]
+        d_next = lumas[i] - lumas[i + 1]
+        if (d_prev > 92.0 and d_next > 92.0) or (d_prev < -92.0 and d_next < -92.0):
+            flash_spikes += 1
+
+    return {
+        "sampled_frames": len(lumas),
+        "flash_spikes": flash_spikes,
+        "mean_saturation": round(float(np.mean(sats)), 1) if sats else 0.0,
+        "neon_pixel_ratio": round(float(np.mean(neon_ratios)), 4) if neon_ratios else 0.0,
+    }
+
+
 def _collect_referenced_broll_paths(proj: Path, storyboard: dict[str, Any]) -> list[Path]:
     found: list[Path] = []
 
@@ -232,6 +271,7 @@ def compute_visual_mix_metrics(
     cnt_photo_receipt = 0
     cnt_pure_code = 0
     cnt_receipt = 0
+    cnt_own_media = 0
     cnt_person_presence = 0
 
     for i in range(n_samples):
@@ -248,6 +288,9 @@ def compute_visual_mix_metrics(
         )
         if has_receipt:
             cnt_receipt += 1
+
+        if any(c.get("source_origin") == "own" for c in active):
+            cnt_own_media += 1
 
         has_full_video = any(c["layout"] == "full" and c["actual_kind"] == "video" for c in active)
         has_full_photo = any(c["layout"] == "full" and c["actual_kind"] == "photo" for c in active)
@@ -273,6 +316,7 @@ def compute_visual_mix_metrics(
         "pure_code_ratio": pure_code_r,
         "real_visual_ratio": round(max(0.0, 1.0 - pure_code_r), 3),
         "receipt_ratio": round(cnt_receipt * inv, 3),
+        "own_media_ratio": round(cnt_own_media * inv, 3),
         "person_presence_ratio": round(cnt_person_presence * inv, 3),
     }
 
@@ -360,7 +404,7 @@ def run_qa_audit(
         top_tpl, top_cnt = tpl_counts.most_common(1)[0]
         top_ratio = top_cnt / len(tpls)
         metrics["top_template_ratio"] = round(top_ratio, 3)
-        if len(tpls) >= 6 and top_ratio > 0.34 and top_tpl not in ("chapter_bumper", "person_callout", "wing_cards"):
+        if len(tpls) >= 6 and top_ratio > 0.34 and top_tpl not in ("chapter_bumper", "person_callout", "wing_cards", "floating_wing_badges"):
             checks.append(_check_item(
                 "template_dominance",
                 "anti_template",
@@ -465,17 +509,24 @@ def run_qa_audit(
     else:
         checks.append(_check_item("ken_burns_speed", "broll", "pass", "静态配图亚像素推镜速度均在 2.0%/s 安全上限内"))
 
-    # 网页证据截图占比硬上限 (<= 60%)
-    if visual_mix["receipt_ratio"] > 0.60:
+    # 外部网页截图占比硬上限（克制用图：<= 22% 最佳实践，> 35% 阻断防大面积网页刷屏）
+    if visual_mix["receipt_ratio"] > 0.35:
         checks.append(_check_item(
             "receipt_ratio_cap",
             "broll",
             "fail",
-            f"真实网页截图（receipt）占全片 {visual_mix['receipt_ratio']:.0%}，超过 60% 上限",
-            "平衡真实视频空镜、真人出镜与网页证据比例",
+            f"外部网页截图（receipt）占全片 {visual_mix['receipt_ratio']:.0%}，超过 35% 上限（易拉低高级观感）",
+            "优先使用自有实拍素材与高定 SaaS 动效组件，仅在必要举证处少量点缀官网/网页截图",
+        ))
+    elif visual_mix["receipt_ratio"] > 0.22:
+        checks.append(_check_item(
+            "receipt_ratio_cap",
+            "broll",
+            "warn",
+            f"外部网页截图占全片 {visual_mix['receipt_ratio']:.0%}（建议控制在 22% 以内，避免满屏小字）",
         ))
     else:
-        checks.append(_check_item("receipt_ratio_cap", "broll", "pass", f"网页证据占比合规（{visual_mix['receipt_ratio']:.0%} <= 60%）"))
+        checks.append(_check_item("receipt_ratio_cap", "broll", "pass", f"外部网页截图克制合规（{visual_mix['receipt_ratio']:.0%} <= 22%）"))
 
     # 空镜时长与防静止尾帧检查
     freeze_tail = []
@@ -550,16 +601,61 @@ def run_qa_audit(
     else:
         checks.append(_check_item("theme_contrast", "rhythm", "pass", f"具备多色温/氛围切换: {sorted(themes)}"))
 
+    spatial_anim_tpls = {
+        "saas_hero_metric",
+        "saas_compare_flow",
+        "saas_receipt_verdict",
+        "saas_sidebar_showcase",
+        "saas_curve_flow",
+        "saas_window_stage",
+        "editorial_stat_sheet",
+        "cinema_stage_chart",
+        "atelier_title_plate",
+        "orbit_3d_ring",
+        "scroll_converge",
+        "stage_wall_3d",
+        "particle_converge",
+        "deck_shuffle_3d",
+        "beam_hub_matrix",
+        "floating_wing_badges",
+        "kinetic_typo_stomp",
+        "paper_balance_scale",
+        "sticker_relay_handoff",
+        "masonry_media_collage",
+        "spotlight_x_ray",
+        "console_hud_telemetry",
+        "terminal_code_matrix",
+        "highlighter_doc_extract",
+        "phone_mockup_reels",
+        "danmaku_barrage_storm",
+        "before_after_wipe",
+        "glitch_cyber_alert",
+        "stamp_verdict_seal",
+        "funnel_conversion",
+        "radar_pentagon_chart",
+        "bar_race_leaderboard",
+        "timeline_evolution",
+        "mindmap_burst",
+        "magazine_editorial_split",
+    }
     static_long: list[str] = []
     for idx, sc in enumerate(scenes):
         st = float(sc.get("start", 0.0))
         ed = float(sc.get("end", 0.0))
         dur_sc = ed - st
         data = sc.get("data") or {}
+        tpl_name = str(sc.get("template", ""))
         covered_by_media = any(c["start"] < ed - 0.2 and c["end"] > st + 0.2 for c in norm_clips)
-        has_beats = bool(sc.get("animated")) or covered_by_media or any(
-            isinstance(data.get(k), list) and len(data.get(k)) >= 2
-            for k in ("beats", "reveal_at", "active_at", "anim_at", "clicks", "rows_at", "setup_at")
+        has_beats = (
+            bool(sc.get("animated"))
+            or tpl_name in spatial_anim_tpls
+            or covered_by_media
+            or data.get("converge_at") is not None
+            or data.get("focus_at") is not None
+            or any(
+                isinstance(data.get(k), list) and len(data.get(k)) >= 2
+                for k in ("beats", "reveal_at", "active_at", "anim_at", "clicks", "rows_at", "setup_at", "flip_at", "focus_at")
+            )
         )
         if dur_sc > 9.0 and not has_beats:
             static_long.append(f"scene {idx} ({sc.get('template')} {st:.1f}-{ed:.1f}s, {dur_sc:.1f}s)")
@@ -659,7 +755,14 @@ def run_qa_audit(
     else:
         checks.append(_check_item("bgm_enabled", "audio", "pass", f"已适配 {len(bgm_plan)} 段背景音乐: {[b['style'] for b in bgm_plan]}"))
 
-    max_allowed_density = 30.0 if duration < 25.0 else 24.0
+    audio_cfg_qa = storyboard.get("audio") or {}
+    pacing_qa = str(audio_cfg_qa.get("sfx_policy") or meta.get("pacing") or "curated").lower().strip()
+    if pacing_qa in ("ultra", "max"):
+        max_allowed_density = 85.0
+    elif pacing_qa == "rich":
+        max_allowed_density = 48.0
+    else:
+        max_allowed_density = 30.0 if duration < 25.0 else 24.0
     if sfx_per_min < 3.0 and duration >= 20.0:
         checks.append(_check_item("sfx_density", "audio", "warn", f"动效音效偏稀疏 ({sfx_per_min:.1f} 次/分钟)，可在关键语义转折点适度点睛"))
     elif sfx_per_min > max_allowed_density:
@@ -772,6 +875,35 @@ def run_qa_audit(
                 checks.append(_check_item("frame_luma", "render", "fail", f"抽检到异常死黑或全白崩坏帧: {', '.join(bad_frames)}"))
             else:
                 checks.append(_check_item("frame_luma", "render", "pass", f"全片 6 节点帧解码与亮度正常: {luma_map}"))
+
+            aes_stats = _audit_visual_aesthetics(final_mp4)
+            metrics["aesthetic_audit"] = aes_stats
+            if aes_stats["flash_spikes"] > 0:
+                checks.append(_check_item(
+                    "flash_glitches",
+                    "aesthetic",
+                    "warn",
+                    f"检测到 {aes_stats['flash_spikes']} 处瞬时亮度暴冲闪帧",
+                    "参照 docs/aesthetic-bible.md 禁用全屏闪白与突兀明暗跳切，改用平滑柔焦过渡",
+                ))
+            else:
+                checks.append(_check_item("flash_glitches", "aesthetic", "pass", "光学连贯性健康：闪帧 = 0，无刺眼亮度突刺"))
+
+            if aes_stats["mean_saturation"] > 105.0 or aes_stats["neon_pixel_ratio"] > 0.16:
+                checks.append(_check_item(
+                    "color_restraint",
+                    "aesthetic",
+                    "warn",
+                    f"画面色彩饱和度偏高（mean_sat={aes_stats['mean_saturation']}/255，高饱和像素={aes_stats['neon_pixel_ratio']:.1%}）",
+                    "启用 meta.aesthetic ('editorial_mono' / 'wallstreet_gold' / 'cinema_atelier') 遵循 60-30-10 单强调色收束定律",
+                ))
+            else:
+                checks.append(_check_item(
+                    "color_restraint",
+                    "aesthetic",
+                    "pass",
+                    f"高定色彩克制达标（平均饱和度 {aes_stats['mean_saturation']}/255，高饱和占比 {aes_stats['neon_pixel_ratio']:.1%}）",
+                ))
 
         if not stage_mp4.is_file():
             checks.append(_check_item("stage_clean_exists", "render", "fail", f"缺少纯净舞台底轨: {stage_mp4}"))

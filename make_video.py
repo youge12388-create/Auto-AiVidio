@@ -19,11 +19,12 @@ from koubo.compose import export_stills, render_final_video  # noqa: E402
 from koubo.config import resolve_ffmpeg_binaries  # noqa: E402
 from koubo.jianying import export_jianying_draft  # noqa: E402
 from koubo.ledger import build_footage_ledger  # noqa: E402
+from koubo.matcher import get_engine_capabilities, match_project_assets  # noqa: E402
 from koubo.probe import probe_video  # noqa: E402
 from koubo.qa import generate_contact_sheet, run_qa_audit  # noqa: E402
-from koubo.receipts import capture_web_receipt  # noqa: E402
+from koubo.receipts import capture_topic_receipt, capture_web_receipt  # noqa: E402
 from koubo.silence import cut_silences  # noqa: E402
-from koubo.stock import fetch_public_clip_ytdlp, fetch_stock_assets  # noqa: E402
+from koubo.stock import fetch_public_clip_ytdlp, fetch_stock_assets, seed_local_library_from_workspace  # noqa: E402
 
 
 def _extract_mid_frame(video_path: Path, out_jpg: Path, duration: float) -> None:
@@ -159,13 +160,15 @@ def cmd_stock(args: argparse.Namespace) -> None:
     if not args.query:
         raise ValueError("请提供 --query 关键词，或使用 --ytdlp-url 指定公开视频源")
 
-    print(f"[stock] 检索 {args.kind} B-roll 素材: {args.query!r} ...")
+    print(f"[stock] 检索 {args.kind} B-roll 素材: {args.query!r} (aggregate={args.aggregate}, promote={args.promote}) ...")
     res = fetch_stock_assets(
         proj,
         query=args.query,
         kind=args.kind,
         count=args.count,
         provider=args.provider,
+        aggregate=args.aggregate,
+        auto_promote=args.promote,
     )
     print(f"[stock] 已获取 {res['count']} 份候选素材 (来源: {res['provider']}) -> {res['dir']}")
     for c in res["candidates"]:
@@ -176,25 +179,94 @@ def cmd_stock(args: argparse.Namespace) -> None:
 
 def cmd_capture(args: argparse.Namespace) -> None:
     proj = Path(args.project).resolve()
-    print(f"[capture] 2× DPI 实拍网页证据: {args.url}")
-    res = capture_web_receipt(
-        proj,
-        url=args.url,
-        name=args.name,
-        viewport_w=args.width,
-        viewport_h=args.height,
-        scale_factor=args.scale,
-        selector=args.selector,
-        highlight_selector=args.highlight,
-        scroll_y=args.scroll_y,
-        full_page=args.full_page,
-        wait_ms=args.wait_ms,
-    )
+    if args.topic:
+        print(f"[capture] 按口播主题词自动检索百科并 2× DPI 实拍: {args.topic!r}")
+        res = capture_topic_receipt(
+            proj,
+            topic=args.topic,
+            name=args.name if args.name != "receipt" else None,
+            viewport_w=args.width,
+            viewport_h=args.height,
+            scale_factor=args.scale,
+        )
+    else:
+        if not args.url:
+            raise ValueError("请提供 --url 目标网址，或提供 --topic 主题词自动检索实拍")
+        print(f"[capture] 2× DPI 实拍网页证据: {args.url}")
+        res = capture_web_receipt(
+            proj,
+            url=args.url,
+            name=args.name,
+            viewport_w=args.width,
+            viewport_h=args.height,
+            scale_factor=args.scale,
+            selector=args.selector,
+            highlight_selector=args.highlight,
+            scroll_y=args.scroll_y,
+            full_page=args.full_page,
+            wait_ms=args.wait_ms,
+        )
     print(
         f"[capture] 实拍完成 -> {res['file']} ({res['width']}x{res['height']} @ {res['device_scale_factor']}x)\n"
         f"          页面标题: {res['title']}\n"
         f"          清单路径: {res['manifest']}"
     )
+
+
+def cmd_match(args: argparse.Namespace) -> None:
+    proj = Path(args.project).resolve()
+    mode_tag = "自有素材优先" if not args.external_stock else "跨多源外网扩召回"
+    print(f"[match] 按视频内容语义拆解与素材组件匹配 ({mode_tag}, pacing={args.pacing})...")
+    plan = match_project_assets(
+        proj,
+        pacing=args.pacing,
+        per_query_count=args.per_query,
+        max_video_themes=args.max_video_themes,
+        max_image_themes=args.max_image_themes,
+        with_receipts=args.with_receipts,
+        max_receipts=args.max_receipts,
+        auto_promote=not args.no_promote,
+        text_override=args.text,
+        own_dir=args.own_dir,
+        own_first=not args.external_stock,
+        external_stock=args.external_stock,
+    )
+    s = plan["summary"]
+    print(
+        f"[match] 内容匹配完成!\n"
+        f"        视觉槽位数: {s['slots_count']} 镜 | 规划不重样特效: {s['distinct_effects_planned']} 种 | 自有素材: {s.get('own_assets_count', 0)} 份\n"
+        f"        就绪视频: {s['unique_videos_fetched']} 段 | 就绪图片: {s['unique_images_fetched']} 张 | "
+        f"网页截图: {s['receipts_captured']} 张 (合计 {s['total_unique_assets_ready']} 份)\n"
+        f"        全局共享池累计沉淀: {s['local_library_total_after_promote']} 份素材\n"
+        f"        排期方案文件: {plan['plan_path']}"
+    )
+
+
+def cmd_catalog(args: argparse.Namespace) -> None:
+    if args.seed:
+        seeded = seed_local_library_from_workspace()
+        print(f"[catalog] 已从工作区历史项目入库共享池: 视频 {seeded['videos']} 段, 图片 {seeded['images']} 张")
+    caps = get_engine_capabilities()
+    print(
+        f"=== Auto-AiVidio 全量特效与多源素材能力清单 ===\n"
+        f"  • 通用动态舞台特效原语: {caps['stage_effects_count']} 套\n"
+        f"  • 内置拟真与科技微音效: {caps['sfx_count']} 类 (+ custom 覆盖)\n"
+        f"  • 情绪背景音乐 BGM 曲库: {len(caps['bgm_styles'])} 套 ({', '.join(caps['bgm_styles'])})\n"
+        f"  • 就绪视频检索源: {', '.join(caps['providers_ready']['video'])}\n"
+        f"  • 就绪图片检索源: {', '.join(caps['providers_ready']['image'])}\n"
+        f"  • 全局共享池库存: 共 {caps['local_library']['total']} 份 "
+        f"(视频 {caps['local_library']['videos']} / 图片 {caps['local_library']['images']})\n"
+        f"  • 可选剪辑密度档位:"
+    )
+    for k, desc in caps["pacing_modes"].items():
+        print(f"      - {k}: {desc}")
+    if args.verbose:
+        print(f"\n[{len(caps['stage_effects'])} 套舞台特效列表]")
+        for item in caps["stage_effects"]:
+            print(f"  - {item['id']:26s} [{item['category']}] {item['title']}")
+        print(f"\n[{len(caps['sfx_catalog'])} 类内置音效列表]")
+        for item in caps["sfx_catalog"]:
+            print(f"  - {item['id']:20s} [{item['group']}] {item['desc']}")
 
 
 def cmd_ledger(args: argparse.Namespace) -> None:
@@ -288,15 +360,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_stock.add_argument("--query", default="", help="检索关键词（建议英文以获更高命中率；或配合 --ytdlp-url 作输出名）")
     p_stock.add_argument("--kind", default="image", choices=["image", "video", "sfx"], help="素材类型")
     p_stock.add_argument("--count", type=int, default=4, help="下载候选数，默认 4")
-    p_stock.add_argument("--provider", default=None, help="强制指定来源（local/pexels/pixabay/openverse/wikimedia/freesound）")
+    p_stock.add_argument("--provider", default=None, help="强制指定来源（local/pexels/pixabay/openverse/wikimedia/nasa/archive/freesound）")
+    p_stock.add_argument("--aggregate", action="store_true", help="跨多个可用源并发聚合拉满候选数量")
+    p_stock.add_argument("--promote", action="store_true", help="将拉取到的合格外部素材自动去重入库至全局共享池 assets/broll_library")
     p_stock.add_argument("--ytdlp-url", default=None, help="可选：使用本机 yt-dlp 拉取公开视频源")
     p_stock.add_argument("--start-sec", type=float, default=None, help="配合 --ytdlp-url 指定起始秒数")
     p_stock.add_argument("--end-sec", type=float, default=None, help="配合 --ytdlp-url 指定结束秒数")
     p_stock.set_defaults(func=cmd_stock)
 
-    p_cap = sub.add_parser("capture", help="使用 Playwright 按 2× DPI 实拍真实网页证据（Receipts）")
+    p_cap = sub.add_parser("capture", help="使用 Playwright 按 2× DPI 实拍真实网页证据（支持直接给 URL 或给主题词自动查百科）")
     p_cap.add_argument("project", help="项目目录，如 projects/my_video")
-    p_cap.add_argument("--url", required=True, help="目标网页 URL（支持 http(s):// 或 file://）")
+    p_cap.add_argument("--url", default="", help="目标网页 URL（支持 http(s):// 或 file://）")
+    p_cap.add_argument("--topic", default="", help="可选：免 URL 直接按口播概念/实体词自动检索百科词条并高亮实拍")
     p_cap.add_argument("--name", default="receipt", help="输出文件名（不含后缀）")
     p_cap.add_argument("--selector", default=None, help="可选：精准截取指定 CSS 选择器元素")
     p_cap.add_argument("--highlight", default=None, help="可选：高亮框选页面内关键段落/数字的 CSS 选择器")
@@ -307,6 +382,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_cap.add_argument("--full-page", action="store_true", help="截取整个长网页（可用于后续多镜裁切）")
     p_cap.add_argument("--wait-ms", type=int, default=1200, help="页面渲染稳定等待毫秒数，默认 1200")
     p_cap.set_defaults(func=cmd_capture)
+
+    p_match = sub.add_parser("match", help="按逐字稿内容语义优先匹配自有素材与 51 套高定 SaaS 组件（默认克制外部截图与网抓空镜）")
+    p_match.add_argument("project", help="项目目录，如 projects/my_video")
+    p_match.add_argument("--own-dir", default=None, help="可选：导入自有实拍/录屏素材所在文件夹（自动排除出镜口播原片）")
+    p_match.add_argument("--pacing", default="rich", choices=["rich", "ultra", "curated"], help="剪辑与特效密度档位：rich=丰沛快节奏，ultra=极致拉满")
+    p_match.add_argument("--external-stock", action="store_true", help="按需开启外网免费素材库并发补充（默认关闭，坚持自有素材优先）")
+    p_match.add_argument("--with-receipts", action="store_true", help="按需少量实拍网页证据（默认关闭，防止维基百科整页截图刷屏）")
+    p_match.add_argument("--per-query", type=int, default=3, help="每组语义关键词拉取的候选数，默认 3")
+    p_match.add_argument("--max-video-themes", type=int, default=4, help="单片最多并发检索的视频语义主题组数，默认 4")
+    p_match.add_argument("--max-image-themes", type=int, default=4, help="单片最多并发检索的图片语义主题组数，默认 4")
+    p_match.add_argument("--max-receipts", type=int, default=1, help="按需网页证据上限，默认 1")
+    p_match.add_argument("--no-promote", action="store_true", help="跳过自动沉淀至全局共享素材池")
+    p_match.add_argument("--text", default=None, help="可选：在尚未运行 prep 时直接传入一段口播文案做匹配测试")
+    p_match.set_defaults(func=cmd_match)
+
+    p_cat = sub.add_parser("catalog", help="查看全量 51 套舞台特效、36 类微音效、多源渠道与共享池库存")
+    p_cat.add_argument("--seed", action="store_true", help="顺便将工作区历史项目中的实拍素材沉淀入库至 assets/broll_library")
+    p_cat.add_argument("--verbose", action="store_true", help="打印全部特效与音效明细表")
+    p_cat.set_defaults(func=cmd_catalog)
 
     p_ledger = sub.add_parser("ledger", help="生成/校验素材防复用台账 footage-ledger.json")
     p_ledger.add_argument("project", help="项目目录，如 projects/my_video")

@@ -18,18 +18,37 @@ SAMPLE_RATE = 48000
 # 音效语义优先级（冲突裁剪与舒适密度筛选时高优先保留）
 _SFX_PRIORITY: dict[str, int] = {
     "riser_hit": 9,
+    "bass_drop": 9,
+    "stamp_slam": 9,
     "bumper_hit": 8,
     "camera_shutter": 8,
+    "shutter_burst": 8,
     "strike_slash": 7,
+    "glitch_spark": 7,
     "paper_rustle": 7,
+    "marker_swipe": 7,
     "cash_chime": 6,
+    "coin_cascade": 6,
+    "success_chord": 6,
     "highlight_chime": 6,
+    "magic_shimmer": 6,
     "warm_swell": 6,
+    "heartbeat_pulse": 6,
     "scan_ping": 5,
+    "laser_zap": 5,
+    "digital_telemetry": 5,
+    "keyboard_burst": 5,
+    "glass_ting": 5,
+    "error_buzz": 5,
     "msg_pop": 5,
+    "bubble_pop": 4,
+    "page_flip": 4,
+    "whip_pan": 4,
     "swoosh_reverse": 4,
     "whoosh_cut": 4,
     "soft_thud": 4,
+    "clock_tick": 4,
+    "pen_click": 3,
     "ui_click": 3,
     "wood_tap": 3,
     "pop_card": 2,
@@ -41,18 +60,37 @@ _SFX_ROLE_SCALE: dict[str, float] = {
     "wood_tap": 0.72,
     "pop_card": 0.70,
     "ui_click": 0.65,
+    "pen_click": 0.68,
     "tick_roll": 0.62,
+    "clock_tick": 0.66,
     "msg_pop": 0.74,
+    "bubble_pop": 0.72,
     "soft_thud": 0.84,
     "paper_rustle": 0.85,
+    "page_flip": 0.80,
+    "marker_swipe": 0.82,
     "whoosh_cut": 0.78,
     "swoosh_reverse": 0.80,
+    "whip_pan": 0.82,
     "scan_ping": 0.76,
+    "digital_telemetry": 0.70,
+    "laser_zap": 0.76,
+    "glitch_spark": 0.80,
+    "keyboard_burst": 0.72,
     "warm_swell": 0.82,
+    "magic_shimmer": 0.80,
+    "glass_ting": 0.76,
     "camera_shutter": 0.90,
+    "shutter_burst": 0.88,
     "strike_slash": 0.88,
+    "stamp_slam": 0.94,
+    "bass_drop": 0.92,
+    "heartbeat_pulse": 0.86,
     "highlight_chime": 0.82,
     "cash_chime": 0.84,
+    "coin_cascade": 0.86,
+    "success_chord": 0.86,
+    "error_buzz": 0.82,
     "bumper_hit": 0.96,
     "riser_hit": 0.92,
 }
@@ -63,13 +101,24 @@ _PITCH_VARIATION_ALLOWED = {
     "pop_card",
     "soft_thud",
     "ui_click",
+    "pen_click",
     "tick_roll",
+    "clock_tick",
     "msg_pop",
+    "bubble_pop",
     "whoosh_cut",
     "swoosh_reverse",
+    "whip_pan",
     "paper_rustle",
+    "page_flip",
+    "marker_swipe",
     "camera_shutter",
+    "shutter_burst",
     "strike_slash",
+    "stamp_slam",
+    "keyboard_burst",
+    "laser_zap",
+    "glitch_spark",
 }
 
 BGM_STYLE_MAP: dict[str, str] = {
@@ -937,6 +986,238 @@ def _synth_warm_swell(sr: int = SAMPLE_RATE) -> np.ndarray:
     return _calibrate_sfx(stereo, sr, target_rms=0.15, max_peak=0.52, lowpass_hz=1600.0, room_mix=0.24)
 
 
+def _synth_keyboard_burst(sr: int = SAMPLE_RATE) -> np.ndarray:
+    dur = 0.34
+    n = int(round(dur * sr))
+    rng = np.random.default_rng(301)
+    l = np.zeros(n, dtype=np.float64)
+    r = np.zeros(n, dtype=np.float64)
+    for idx, onset in enumerate((0.0, 0.075, 0.145, 0.22)):
+        i0 = int(onset * sr)
+        ln = min(int(0.055 * sr), n - i0)
+        tt = np.arange(ln, dtype=np.float64) / sr
+        click = np.exp(-tt * 95.0) * (0.7 * np.sin(2.0 * np.pi * (1850 + idx * 190) * tt) + 0.45 * rng.normal(0, 1, ln))
+        pan = -0.15 + 0.10 * idx
+        l[i0 : i0 + ln] += click * (1.0 - pan)
+        r[i0 : i0 + ln] += click * (1.0 + pan)
+    return _calibrate_sfx(np.column_stack([l, r]), sr, target_rms=0.15, max_peak=0.58, lowpass_hz=5800.0, room_mix=0.08)
+
+
+def _synth_stamp_slam(sr: int = SAMPLE_RATE) -> np.ndarray:
+    dur = 0.42
+    n = int(round(dur * sr))
+    t = np.arange(n, dtype=np.float64) / sr
+    rng = np.random.default_rng(302)
+    f_sweep = 145.0 * np.exp(-t * 9.0) + 46.0
+    body = np.exp(-t * 11.5) * np.sin(2.0 * np.pi * np.cumsum(f_sweep) / sr)
+    slap = np.exp(-t * 48.0) * rng.normal(0, 0.7, n)
+    sig = 0.78 * body + 0.35 * slap
+    return _calibrate_sfx(np.column_stack([sig, sig * 0.96]), sr, target_rms=0.22, max_peak=0.72, lowpass_hz=3200.0, room_mix=0.18)
+
+
+def _synth_laser_zap(sr: int = SAMPLE_RATE) -> np.ndarray:
+    dur = 0.24
+    n = int(round(dur * sr))
+    t = np.arange(n, dtype=np.float64) / sr
+    freq = 1650.0 * np.exp(-t * 14.0) + 220.0
+    phase = 2.0 * np.pi * np.cumsum(freq) / sr
+    env = np.exp(-t * 13.0)
+    l = env * np.sin(phase)
+    r = env * np.sin(phase + 0.35)
+    return _calibrate_sfx(np.column_stack([l, r]), sr, target_rms=0.16, max_peak=0.58, lowpass_hz=5200.0, room_mix=0.12)
+
+
+def _synth_glitch_spark(sr: int = SAMPLE_RATE) -> np.ndarray:
+    dur = 0.26
+    n = int(round(dur * sr))
+    t = np.arange(n, dtype=np.float64) / sr
+    rng = np.random.default_rng(304)
+    gate = (np.sin(2.0 * np.pi * 34.0 * t) > -0.15).astype(np.float64)
+    buzz = gate * np.exp(-t * 8.5) * (0.55 * np.sign(np.sin(2.0 * np.pi * 420.0 * t)) + 0.45 * rng.normal(0, 0.6, n))
+    return _calibrate_sfx(np.column_stack([buzz, np.roll(buzz, 18)]), sr, target_rms=0.15, max_peak=0.58, lowpass_hz=4800.0, room_mix=0.06)
+
+
+def _synth_page_flip(sr: int = SAMPLE_RATE) -> np.ndarray:
+    dur = 0.25
+    n = int(round(dur * sr))
+    t = np.arange(n, dtype=np.float64) / sr
+    rng = np.random.default_rng(305)
+    env = np.sin(np.pi * np.clip(t / dur, 0, 1)) ** 1.8
+    swish = env * rng.normal(0, 1.0, n)
+    l = swish * np.linspace(1.1, 0.7, n)
+    r = swish * np.linspace(0.7, 1.1, n)
+    return _calibrate_sfx(np.column_stack([l, r]), sr, target_rms=0.15, max_peak=0.55, lowpass_hz=5400.0, room_mix=0.10)
+
+
+def _synth_marker_swipe(sr: int = SAMPLE_RATE) -> np.ndarray:
+    dur = 0.32
+    n = int(round(dur * sr))
+    t = np.arange(n, dtype=np.float64) / sr
+    rng = np.random.default_rng(306)
+    env = np.sin(np.pi * (t / dur)) ** 1.2
+    felt = env * (0.7 * rng.normal(0, 0.8, n) + 0.3 * np.sin(2.0 * np.pi * (680.0 + 260.0 * t) * t))
+    return _calibrate_sfx(np.column_stack([felt * 1.05, felt * 0.95]), sr, target_rms=0.14, max_peak=0.52, lowpass_hz=4200.0, room_mix=0.08)
+
+
+def _synth_glass_ting(sr: int = SAMPLE_RATE) -> np.ndarray:
+    dur = 0.46
+    n = int(round(dur * sr))
+    t = np.arange(n, dtype=np.float64) / sr
+    sig = np.exp(-t * 9.5) * (0.65 * np.sin(2.0 * np.pi * 2093.0 * t) + 0.35 * np.sin(2.0 * np.pi * 3136.0 * t))
+    return _calibrate_sfx(np.column_stack([sig, np.roll(sig, 12) * 0.96]), sr, target_rms=0.14, max_peak=0.54, lowpass_hz=6400.0, room_mix=0.22)
+
+
+def _synth_bass_drop(sr: int = SAMPLE_RATE) -> np.ndarray:
+    dur = 0.58
+    n = int(round(dur * sr))
+    t = np.arange(n, dtype=np.float64) / sr
+    freq = 132.0 * np.exp(-t * 4.2) + 38.0
+    phase = 2.0 * np.pi * np.cumsum(freq) / sr
+    sig = np.exp(-t * 4.8) * np.tanh(1.5 * np.sin(phase))
+    return _calibrate_sfx(np.column_stack([sig, sig]), sr, target_rms=0.22, max_peak=0.70, lowpass_hz=900.0, room_mix=0.14)
+
+
+def _synth_clock_tick(sr: int = SAMPLE_RATE) -> np.ndarray:
+    dur = 0.26
+    n = int(round(dur * sr))
+    l = np.zeros(n, dtype=np.float64)
+    r = np.zeros(n, dtype=np.float64)
+    for idx, onset in enumerate((0.0, 0.13)):
+        i0 = int(onset * sr)
+        ln = min(int(0.045 * sr), n - i0)
+        tt = np.arange(ln, dtype=np.float64) / sr
+        f = 1480.0 if idx == 0 else 1180.0
+        tk = np.exp(-tt * 120.0) * np.sin(2.0 * np.pi * f * tt)
+        l[i0 : i0 + ln] += tk * (1.05 if idx == 0 else 0.9)
+        r[i0 : i0 + ln] += tk * (0.9 if idx == 0 else 1.05)
+    return _calibrate_sfx(np.column_stack([l, r]), sr, target_rms=0.14, max_peak=0.54, lowpass_hz=5000.0, room_mix=0.06)
+
+
+def _synth_success_chord(sr: int = SAMPLE_RATE) -> np.ndarray:
+    dur = 0.55
+    n = int(round(dur * sr))
+    t = np.arange(n, dtype=np.float64) / sr
+    env = np.minimum(1.0, t / 0.02) * np.exp(-t * 5.8)
+    l = env * (0.42 * np.sin(2.0 * np.pi * 523.25 * t) + 0.34 * np.sin(2.0 * np.pi * 659.25 * t) + 0.28 * np.sin(2.0 * np.pi * 783.99 * t))
+    r = env * (0.42 * np.sin(2.0 * np.pi * 524.0 * t) + 0.34 * np.sin(2.0 * np.pi * 658.5 * t) + 0.28 * np.sin(2.0 * np.pi * 1046.5 * t))
+    return _calibrate_sfx(np.column_stack([l, r]), sr, target_rms=0.17, max_peak=0.60, lowpass_hz=5200.0, room_mix=0.22)
+
+
+def _synth_error_buzz(sr: int = SAMPLE_RATE) -> np.ndarray:
+    dur = 0.30
+    n = int(round(dur * sr))
+    t = np.arange(n, dtype=np.float64) / sr
+    env = np.exp(-t * 8.0) * ((t < 0.12) | (t > 0.15)).astype(np.float64)
+    sig = env * np.tanh(2.2 * (0.6 * np.sin(2.0 * np.pi * 155.0 * t) + 0.4 * np.sin(2.0 * np.pi * 164.0 * t)))
+    return _calibrate_sfx(np.column_stack([sig, sig * 0.95]), sr, target_rms=0.17, max_peak=0.58, lowpass_hz=1800.0, room_mix=0.10)
+
+
+def _synth_bubble_pop(sr: int = SAMPLE_RATE) -> np.ndarray:
+    dur = 0.18
+    n = int(round(dur * sr))
+    t = np.arange(n, dtype=np.float64) / sr
+    freq = 360.0 + 780.0 * np.clip(t / 0.09, 0, 1) ** 1.5
+    phase = 2.0 * np.pi * np.cumsum(freq) / sr
+    sig = np.exp(-t * 22.0) * np.sin(phase)
+    return _calibrate_sfx(np.column_stack([sig, np.roll(sig, 8)]), sr, target_rms=0.15, max_peak=0.56, lowpass_hz=4500.0, room_mix=0.10)
+
+
+def _synth_whip_pan(sr: int = SAMPLE_RATE) -> np.ndarray:
+    dur = 0.22
+    n = int(round(dur * sr))
+    t = np.arange(n, dtype=np.float64) / sr
+    rng = np.random.default_rng(313)
+    env = np.sin(np.pi * (t / dur)) ** 2.2
+    sweep = env * (0.65 * rng.normal(0, 1, n) + 0.35 * np.sin(2.0 * np.pi * (240.0 + 900.0 * (t / dur)) * t))
+    l = sweep * np.linspace(1.2, 0.4, n)
+    r = sweep * np.linspace(0.4, 1.2, n)
+    return _calibrate_sfx(np.column_stack([l, r]), sr, target_rms=0.16, max_peak=0.60, lowpass_hz=4600.0, room_mix=0.12)
+
+
+def _synth_digital_telemetry(sr: int = SAMPLE_RATE) -> np.ndarray:
+    dur = 0.28
+    n = int(round(dur * sr))
+    l = np.zeros(n, dtype=np.float64)
+    r = np.zeros(n, dtype=np.float64)
+    notes = (1174.66, 1396.91, 1760.0, 1567.98)
+    for idx, f in enumerate(notes):
+        i0 = int(idx * 0.058 * sr)
+        ln = min(int(0.05 * sr), n - i0)
+        tt = np.arange(ln, dtype=np.float64) / sr
+        pip = np.exp(-tt * 65.0) * np.sin(2.0 * np.pi * f * tt)
+        l[i0 : i0 + ln] += pip * (1.0 if idx % 2 == 0 else 0.75)
+        r[i0 : i0 + ln] += pip * (0.75 if idx % 2 == 0 else 1.0)
+    return _calibrate_sfx(np.column_stack([l, r]), sr, target_rms=0.13, max_peak=0.50, lowpass_hz=5600.0, room_mix=0.12)
+
+
+def _synth_coin_cascade(sr: int = SAMPLE_RATE) -> np.ndarray:
+    dur = 0.48
+    n = int(round(dur * sr))
+    l = np.zeros(n, dtype=np.float64)
+    r = np.zeros(n, dtype=np.float64)
+    freqs = (2349.3, 2637.0, 3136.0, 3520.0)
+    for idx, f in enumerate(freqs):
+        i0 = int(idx * 0.065 * sr)
+        ln = n - i0
+        tt = np.arange(ln, dtype=np.float64) / sr
+        ding = np.exp(-tt * 12.0) * (0.7 * np.sin(2.0 * np.pi * f * tt) + 0.3 * np.sin(2.0 * np.pi * f * 1.5 * tt))
+        l[i0:] += ding * (0.85 + 0.08 * (idx % 2))
+        r[i0:] += ding * (0.95 - 0.08 * (idx % 2))
+    return _calibrate_sfx(np.column_stack([l, r]), sr, target_rms=0.16, max_peak=0.58, lowpass_hz=6800.0, room_mix=0.18)
+
+
+def _synth_pen_click(sr: int = SAMPLE_RATE) -> np.ndarray:
+    dur = 0.14
+    n = int(round(dur * sr))
+    t = np.arange(n, dtype=np.float64) / sr
+    c1 = np.exp(-t * 150.0) * np.sin(2.0 * np.pi * 2400.0 * t)
+    t2 = np.maximum(0.0, t - 0.045)
+    c2 = (t >= 0.045) * np.exp(-t2 * 130.0) * np.sin(2.0 * np.pi * 1920.0 * t2)
+    sig = c1 + 0.75 * c2
+    return _calibrate_sfx(np.column_stack([sig, sig * 0.94]), sr, target_rms=0.14, max_peak=0.55, lowpass_hz=6200.0, room_mix=0.06)
+
+
+def _synth_shutter_burst(sr: int = SAMPLE_RATE) -> np.ndarray:
+    single = _synth_camera_shutter(sr)
+    dur = 0.44
+    n = int(round(dur * sr))
+    out = np.zeros((n, 2), dtype=np.float32)
+    for idx, onset in enumerate((0.0, 0.13, 0.26)):
+        i0 = int(onset * sr)
+        ln = min(len(single), n - i0)
+        out[i0 : i0 + ln] += single[:ln] * (0.85 if idx > 0 else 1.0)
+    return np.clip(out, -0.75, 0.75).astype(np.float32)
+
+
+def _synth_magic_shimmer(sr: int = SAMPLE_RATE) -> np.ndarray:
+    dur = 0.56
+    n = int(round(dur * sr))
+    t = np.arange(n, dtype=np.float64) / sr
+    env = np.sin(np.pi * (t / dur)) ** 1.3
+    freqs = (1046.5, 1318.5, 1568.0, 2093.0, 2637.0)
+    l = np.zeros(n, dtype=np.float64)
+    r = np.zeros(n, dtype=np.float64)
+    for i, f in enumerate(freqs):
+        mod = 0.5 + 0.5 * np.sin(2.0 * np.pi * (6.0 + i * 1.7) * t + i)
+        tone = env * mod * np.sin(2.0 * np.pi * f * t) / len(freqs)
+        l += tone * (1.1 if i % 2 == 0 else 0.8)
+        r += tone * (0.8 if i % 2 == 0 else 1.1)
+    return _calibrate_sfx(np.column_stack([l, r]), sr, target_rms=0.15, max_peak=0.54, lowpass_hz=6800.0, room_mix=0.26)
+
+
+def _synth_heartbeat_pulse(sr: int = SAMPLE_RATE) -> np.ndarray:
+    dur = 0.52
+    n = int(round(dur * sr))
+    l = np.zeros(n, dtype=np.float64)
+    for onset, amp in ((0.0, 1.0), (0.19, 0.72)):
+        i0 = int(onset * sr)
+        ln = min(int(0.16 * sr), n - i0)
+        tt = np.arange(ln, dtype=np.float64) / sr
+        thump = amp * np.exp(-tt * 22.0) * np.sin(2.0 * np.pi * (72.0 - 18.0 * tt / 0.16) * tt)
+        l[i0 : i0 + ln] += thump
+    return _calibrate_sfx(np.column_stack([l, l]), sr, target_rms=0.20, max_peak=0.66, lowpass_hz=420.0, room_mix=0.14)
+
+
 def _apply_vocal_pocket_eq(stereo: np.ndarray, sr: int = SAMPLE_RATE) -> np.ndarray:
     """对 BGM 总线做人声频段挖槽（350Hz -3dB、1600Hz -4.5dB、>7.5kHz 轻高切），保持暖底不打架。"""
     n = len(stereo)
@@ -1028,6 +1309,25 @@ def ensure_default_audio_assets(
         "cash_chime": _synth_cash_chime,
         "scan_ping": _synth_scan_ping,
         "warm_swell": _synth_warm_swell,
+        "keyboard_burst": _synth_keyboard_burst,
+        "stamp_slam": _synth_stamp_slam,
+        "laser_zap": _synth_laser_zap,
+        "glitch_spark": _synth_glitch_spark,
+        "page_flip": _synth_page_flip,
+        "marker_swipe": _synth_marker_swipe,
+        "glass_ting": _synth_glass_ting,
+        "bass_drop": _synth_bass_drop,
+        "clock_tick": _synth_clock_tick,
+        "success_chord": _synth_success_chord,
+        "error_buzz": _synth_error_buzz,
+        "bubble_pop": _synth_bubble_pop,
+        "whip_pan": _synth_whip_pan,
+        "digital_telemetry": _synth_digital_telemetry,
+        "coin_cascade": _synth_coin_cascade,
+        "pen_click": _synth_pen_click,
+        "shutter_burst": _synth_shutter_burst,
+        "magic_shimmer": _synth_magic_shimmer,
+        "heartbeat_pulse": _synth_heartbeat_pulse,
     }
     paths: dict[str, Path] = {}
     for name, fn in builders.items():
@@ -1489,7 +1789,16 @@ def build_sfx_events(
     if not bool(audio_cfg.get("sfx_enabled", True)):
         return []
 
-    policy = str(audio_cfg.get("sfx_policy", "curated")).lower().strip()
+    meta_pacing = str((storyboard.get("meta") or {}).get("pacing", "")).lower().strip()
+    raw_policy = str(audio_cfg.get("sfx_policy", "")).lower().strip()
+    if raw_policy:
+        policy = "ultra" if raw_policy == "max" else raw_policy
+    elif meta_pacing in ("rich", "ultra", "max"):
+        policy = "ultra" if meta_pacing == "max" else meta_pacing
+    else:
+        policy = "curated"
+    is_rich = policy in ("rich", "ultra")
+    is_ultra = policy == "ultra"
     master_sfx = _normalize_sfx_master_volume(audio_cfg)
     if master_sfx <= 0.001:
         return []
@@ -1563,39 +1872,78 @@ def build_sfx_events(
         elif layout == "right_panel":
             snd = "paper_rustle" if mood == "warm_story" else "soft_thud"
             push(st, snd, 0.72, f"media_{m_idx}_right_panel", priority_bonus=1)
+        elif is_rich and layout == "overlay":
+            push(st, "glass_ting", 0.70, f"media_{m_idx}_photo_overlay", priority_bonus=1)
+        elif is_ultra and layout == "bg_dim":
+            push(st, "swoosh_reverse", 0.68, f"media_{m_idx}_bg_dim")
 
-    # 3. 人像机位切换（克制原则：Punch Zoom 静默、普通切回真人静默，仅大幅版式切换轻过渡）
+    # 3. 人像机位切换（curated 克制留白；rich 大机位快甩；ultra 连同重音 Punch Zoom 均赋予轻巧律动）
     person_kfs = sorted(storyboard.get("person") or [], key=lambda x: float(x.get("t", 0.0)))
     last_cam_sfx_t = -99.0
     cam_alt = 0
+    cam_cd = 1.6 if is_ultra else (3.6 if is_rich else 8.5)
     for i, kf in enumerate(person_kfs):
         if i == 0:
             continue
         t = float(kf.get("t", 0.0))
         prev_mode = str(person_kfs[i - 1].get("mode", "full"))
         cur_mode = str(kf.get("mode", "full"))
+        cur_zoom = float(kf.get("zoom", 1.0))
+        prev_zoom = float(person_kfs[i - 1].get("zoom", 1.0))
         if policy != "legacy":
-            # 同模式微推镜（Punch Zoom）绝对不加风声
             if cur_mode == prev_mode:
+                if is_ultra and cur_zoom > prev_zoom + 0.05 and t - last_cam_sfx_t >= 1.8 and not _near_explicit(t, 0.5):
+                    push(t, "whip_pan", 0.68, f"person_punch_zoom_{i}", cooldown_sec=1.6)
+                    last_cam_sfx_t = t
                 continue
-            # 切回真人露脸自然说话，不需要强行“咻”一声抢嘴
-            if cur_mode == "full":
+            if cur_mode == "full" and not is_ultra:
                 continue
-            if t - last_cam_sfx_t < 8.5 or _near_explicit(t, 0.85):
+            if t - last_cam_sfx_t < cam_cd or _near_explicit(t, 0.65):
                 continue
             mood = _mood_at_time(bgm_plan, t)
-            snd = "warm_swell" if mood == "warm_story" else ("whoosh_cut" if cam_alt % 2 == 0 else "swoosh_reverse")
-            push(t, snd, 0.72, f"person_{prev_mode}_to_{cur_mode}", cooldown_sec=8.0)
+            snd = "warm_swell" if mood == "warm_story" else ("whip_pan" if is_rich and cam_alt % 2 == 0 else ("whoosh_cut" if cam_alt % 2 == 0 else "swoosh_reverse"))
+            push(t, snd, 0.72, f"person_{prev_mode}_to_{cur_mode}", cooldown_sec=cam_cd)
             last_cam_sfx_t = t
             cam_alt += 1
         else:
             push(t, "whoosh_cut", 0.78, f"person_{cur_mode}")
 
-    # 4. 叙事场景与内容关键转折（情绪适配 + 材质多样化 + 绝不给每个节奏点机械刷屏）
+    # 4. 叙事场景与内容关键转折（支持 42 套视觉模板专属材质音色映射）
     scenes = storyboard.get("scenes") or []
     last_scene_enter_t = -99.0
-    enter_cycle = ("wood_tap", "soft_thud", "swoosh_reverse")
+    enter_cycle = ("wood_tap", "soft_thud", "swoosh_reverse", "glass_ting", "page_flip", "pen_click")
     enter_cycle_idx = 0
+    enter_gap_min = 0.75 if is_ultra else (2.0 if is_rich else 6.0)
+
+    tpl_enter_map: dict[str, str] = {
+        "quote": "highlight_chime",
+        "browser_agent": "scan_ping",
+        "radar_to_sheet": "scan_ping",
+        "body_sim": "scan_ping",
+        "orbit_3d_ring": "scan_ping",
+        "beam_hub_matrix": "laser_zap",
+        "deck_shuffle_3d": "page_flip",
+        "floating_wing_badges": "glass_ting",
+        "kinetic_typo_stomp": "bass_drop",
+        "paper_balance_scale": "soft_thud",
+        "sticker_relay_handoff": "bubble_pop",
+        "masonry_media_collage": "shutter_burst",
+        "spotlight_x_ray": "magic_shimmer",
+        "console_hud_telemetry": "digital_telemetry",
+        "terminal_code_matrix": "keyboard_burst",
+        "highlighter_doc_extract": "marker_swipe",
+        "phone_mockup_reels": "ui_click",
+        "danmaku_barrage_storm": "bubble_pop",
+        "before_after_wipe": "whip_pan",
+        "glitch_cyber_alert": "glitch_spark",
+        "stamp_verdict_seal": "paper_rustle",
+        "funnel_conversion": "coin_cascade",
+        "radar_pentagon_chart": "digital_telemetry",
+        "bar_race_leaderboard": "clock_tick",
+        "timeline_evolution": "pen_click",
+        "mindmap_burst": "laser_zap",
+        "magazine_editorial_split": "page_flip",
+    }
 
     for idx, sc in enumerate(scenes):
         st = float(sc.get("start", 0.0))
@@ -1609,24 +1957,25 @@ def build_sfx_events(
             last_scene_enter_t = st
             continue
 
-        # 4a. 场景入场（精选而非逢幕必响）
+        # 4a. 场景入场
         custom_sfx = sc.get("sfx")
-        if custom_sfx != "none" and not _near_explicit(st, 0.7):
+        if custom_sfx != "none" and not _near_explicit(st, 0.55 if is_rich else 0.7):
             chosen_enter: str | None = None
             if isinstance(custom_sfx, str) and custom_sfx in assets:
-                if policy == "legacy":
-                    chosen_enter = custom_sfx
+                if policy == "legacy" or is_rich:
+                    chosen_enter = _adapt_sfx_to_mood(custom_sfx, mood, tpl)
                 elif custom_sfx in ("scan_ping", "camera_shutter", "paper_rustle", "highlight_chime", "cash_chime", "riser_hit", "strike_slash"):
                     chosen_enter = _adapt_sfx_to_mood(custom_sfx, mood, tpl)
                 elif st - last_scene_enter_t >= 5.0 and tpl not in ("chat_battle", "social_feed_sim", "letter_ui"):
                     chosen_enter = _adapt_sfx_to_mood(custom_sfx, mood, tpl)
-            elif tpl == "quote":
-                chosen_enter = "warm_swell" if mood == "warm_story" else "highlight_chime"
-            elif tpl in ("browser_agent", "radar_to_sheet", "body_sim"):
-                chosen_enter = "scan_ping"
+            elif tpl in tpl_enter_map:
+                if tpl == "quote" and mood == "warm_story":
+                    chosen_enter = "warm_swell"
+                else:
+                    chosen_enter = _adapt_sfx_to_mood(tpl_enter_map[tpl], mood, tpl)
             elif policy == "legacy" and tpl != "person_callout":
                 chosen_enter = "pop_card"
-            elif st - last_scene_enter_t >= 6.0 and tpl not in ("person_callout", "chat_battle", "social_feed_sim", "letter_ui", "cutaway_hold"):
+            elif st - last_scene_enter_t >= enter_gap_min and (is_ultra or tpl not in ("person_callout", "chat_battle", "social_feed_sim", "letter_ui", "cutaway_hold")):
                 cand = enter_cycle[enter_cycle_idx % len(enter_cycle)]
                 enter_cycle_idx += 1
                 chosen_enter = _adapt_sfx_to_mood(cand, mood, tpl)
@@ -1704,6 +2053,71 @@ def build_sfx_events(
                 push(float(data["snap_at"]), "camera_shutter", 0.92, f"scene_{idx}_body_snap", priority_bonus=2)
             has_semantic_inside = True
 
+        elif tpl == "orbit_3d_ring":
+            focus_t = float(data["focus_at"]) if data.get("focus_at") is not None else (st + (ed - st) * 0.56)
+            if st + 0.35 <= focus_t <= ed - 0.2 and not _near_explicit(focus_t, 0.6):
+                push(focus_t, "highlight_chime", 0.80, f"scene_{idx}_orbit_focus", priority_bonus=1)
+                has_semantic_inside = True
+
+        elif tpl == "scroll_converge":
+            conv_t = float(data["converge_at"]) if data.get("converge_at") is not None else (st + (ed - st) * 0.50)
+            if st + 0.45 <= conv_t <= ed - 0.25 and not _near_explicit(conv_t, 0.6):
+                push(max(st + 0.1, conv_t - 0.26), "swoosh_reverse", 0.72, f"scene_{idx}_conv_suck")
+                push(conv_t, "riser_hit", 0.86, f"scene_{idx}_conv_hit", priority_bonus=2)
+                has_semantic_inside = True
+
+        elif tpl == "stage_wall_3d":
+            f_beats = [float(x) for x in (data.get("focus_at") or data.get("beats") or []) if st + 0.3 <= float(x) <= ed - 0.2]
+            if f_beats and not _near_explicit(f_beats[0], 0.6):
+                push(f_beats[0], "soft_thud", 0.80, f"scene_{idx}_wall3d_focus", priority_bonus=1)
+                has_semantic_inside = True
+
+        elif tpl == "particle_converge":
+            conv_t = float(data["converge_at"]) if data.get("converge_at") is not None else (st + (ed - st) * 0.52)
+            if st + 0.4 <= conv_t <= ed - 0.25 and not _near_explicit(conv_t, 0.6):
+                push(conv_t, "riser_hit", 0.86, f"scene_{idx}_particle_lock", priority_bonus=2)
+                has_semantic_inside = True
+
+        elif tpl == "deck_shuffle_3d":
+            flips = [float(x) for x in (data.get("flip_at") or data.get("beats") or []) if st + 0.35 <= float(x) <= ed - 0.2]
+            if flips:
+                push(flips[0], "wood_tap", 0.74, f"scene_{idx}_deck_flip_first")
+                if len(flips) >= 2 and flips[-1] - flips[0] >= 1.1:
+                    push(flips[-1], "highlight_chime", 0.84, f"scene_{idx}_deck_flip_ace", priority_bonus=1)
+                has_semantic_inside = True
+
+        elif tpl == "beam_hub_matrix":
+            b_pts = [float(x) for x in (data.get("beats") or []) if st + 0.4 <= float(x) <= ed - 0.2]
+            if b_pts and not _near_explicit(b_pts[-1], 0.6):
+                push(b_pts[-1], "highlight_chime", 0.82, f"scene_{idx}_beam_done", priority_bonus=1)
+                has_semantic_inside = True
+
+        elif tpl == "stamp_verdict_seal":
+            st_at = float(data["stamp_at"]) if data.get("stamp_at") is not None else (st + 0.45)
+            if st_at <= ed - 0.15 and not _near_explicit(st_at, 0.5):
+                push(st_at, "stamp_slam", 0.92, f"scene_{idx}_stamp_slam", priority_bonus=3)
+                has_semantic_inside = True
+
+        elif tpl == "danmaku_barrage_storm":
+            p_at = float(data["punch_at"]) if data.get("punch_at") is not None else (st + (ed - st) * 0.52)
+            if p_at <= ed - 0.15 and not _near_explicit(p_at, 0.5):
+                push(p_at, "riser_hit", 0.90, f"scene_{idx}_danmaku_break", priority_bonus=2)
+                has_semantic_inside = True
+
+        elif tpl == "highlighter_doc_extract":
+            sw_at = st + 0.40
+            if sw_at <= ed - 0.2 and not _near_explicit(sw_at, 0.5):
+                push(sw_at, "marker_swipe", 0.82, f"scene_{idx}_doc_swipe", priority_bonus=1)
+                has_semantic_inside = True
+
+        elif tpl in ("kinetic_typo_stomp", "floating_wing_badges"):
+            b_pts = [float(x) for x in (data.get("beats") or []) if st + 0.25 <= float(x) <= ed - 0.15]
+            accent_pool = ("glass_ting", "wood_tap", "soft_thud", "highlight_chime") if tpl == "floating_wing_badges" else ("soft_thud", "whip_pan", "bass_drop", "highlight_chime")
+            limit_n = len(b_pts) if is_ultra else (min(3, len(b_pts)) if is_rich else min(1, len(b_pts)))
+            for k, bp in enumerate(b_pts[:limit_n]):
+                push(bp, accent_pool[k % len(accent_pool)], 0.78, f"scene_{idx}_{tpl}_{k}", priority_bonus=1)
+                has_semantic_inside = True
+
         else:
             # 通用/定制模板：优先识别语义时间点（strike / snap / letter / seal / roll）
             for k_name in ("strike_at", "strike1_at", "strike2_at"):
@@ -1712,13 +2126,13 @@ def build_sfx_events(
                     push(float(v), "strike_slash", 0.88, f"scene_{idx}_{k_name}", priority_bonus=2, cooldown_sec=1.4)
                     has_semantic_inside = True
             if isinstance(data.get("seal_at"), (int, float)) and not _near_explicit(float(data["seal_at"]), 0.5):
-                push(float(data["seal_at"]), "soft_thud", 0.84, f"scene_{idx}_seal", priority_bonus=1)
+                push(float(data["seal_at"]), "stamp_slam", 0.88, f"scene_{idx}_seal", priority_bonus=1)
                 has_semantic_inside = True
             if isinstance(data.get("roll_at"), (int, float)) and not _near_explicit(float(data["roll_at"]), 0.5):
                 push(float(data["roll_at"]), "tick_roll", 0.70, f"scene_{idx}_roll")
                 has_semantic_inside = True
 
-            # 常规 beats/reveal_at/active_at/anim_at：克制精选，绝不逐个狂轰
+            # 常规 beats/reveal_at/active_at/anim_at：支持 curated / rich / ultra 三档密度
             if policy == "legacy":
                 step_sfx = str(sc.get("step_sfx", "wood_tap"))
                 if step_sfx not in assets:
@@ -1732,32 +2146,40 @@ def build_sfx_events(
                                 push(r, step_sfx, 0.72, f"scene_{idx}_{key}_{k}")
             else:
                 scene_has_explicit = any(st <= et <= ed for et in explicit_times)
-                if not has_semantic_inside and not scene_has_explicit and mood != "warm_story":
+                if (is_rich or (not has_semantic_inside and not scene_has_explicit)) and mood != "warm_story":
                     raw_points: list[float] = []
                     for key in ("beats", "reveal_at", "active_at", "anim_at"):
                         vals = data.get(key)
                         if isinstance(vals, list) and vals:
-                            raw_points = [float(v) for v in vals if st + 0.35 <= float(v) <= ed - 0.25]
+                            raw_points = [float(v) for v in vals if st + 0.28 <= float(v) <= ed - 0.20]
                             if raw_points:
                                 break
                     if raw_points:
-                        # 仅精选 1 个代表转折点（长镜头 >8s 最多 2 个），并避开同音复读
-                        picked = [raw_points[0]]
-                        if (ed - st) >= 8.5 and len(raw_points) >= 3 and (raw_points[-1] - raw_points[0]) >= 3.2:
-                            picked.append(raw_points[-1])
+                        if is_ultra:
+                            picked = raw_points[:6]
+                        elif is_rich:
+                            picked = raw_points[:3]
+                        else:
+                            picked = [raw_points[0]]
+                            if (ed - st) >= 8.5 and len(raw_points) >= 3 and (raw_points[-1] - raw_points[0]) >= 3.2:
+                                picked.append(raw_points[-1])
+                        rich_palette = ("wood_tap", "glass_ting", "pen_click", "bubble_pop", "page_flip", "highlight_chime")
                         raw_step = str(sc.get("step_sfx", "wood_tap"))
                         for p_i, pt in enumerate(picked):
-                            cand = raw_step if raw_step in assets else "wood_tap"
-                            if p_i == len(picked) - 1 and len(picked) > 1 and cand in ("wood_tap", "pop_card", "tick_roll"):
-                                cand = "soft_thud" if mood == "cinematic_epic" else "highlight_chime"
+                            if is_rich:
+                                cand = rich_palette[(idx + p_i) % len(rich_palette)]
+                            else:
+                                cand = raw_step if raw_step in assets else "wood_tap"
+                                if p_i == len(picked) - 1 and len(picked) > 1 and cand in ("wood_tap", "pop_card", "tick_roll"):
+                                    cand = "soft_thud" if mood == "cinematic_epic" else "highlight_chime"
                             adapted = _adapt_sfx_to_mood(cand, mood, tpl)
                             if adapted:
                                 push(pt, adapted, 0.72, f"scene_{idx}_accent_{p_i}")
 
-    # 5. 防撞 + 同音冷却 + 舒适密度与多样性门控
-    min_gap = 0.20 if policy == "legacy" else 0.65
-    explicit_min_gap = 0.35
-    default_same_cooldown = 0.8 if policy == "legacy" else 4.5
+    # 5. 防撞 + 同音冷却 + 三档密度门控（curated / rich / ultra）
+    min_gap = 0.20 if policy == "legacy" else (0.24 if is_ultra else (0.38 if is_rich else 0.65))
+    explicit_min_gap = 0.22 if is_ultra else 0.35
+    default_same_cooldown = 0.8 if policy == "legacy" else (1.3 if is_ultra else (2.4 if is_rich else 4.5))
 
     # 高优先级优先占位
     candidates.sort(key=lambda item: (-item["priority"], item["time"]))
@@ -1774,17 +2196,18 @@ def build_sfx_events(
             continue
 
         # 同类音效防机械复读冷却（显式指定且带专用冷却的除外）
-        same_cd = item["cooldown_sec"] if item["cooldown_sec"] is not None else (2.0 if is_exp else default_same_cooldown)
+        same_cd = item["cooldown_sec"] if item["cooldown_sec"] is not None else (1.4 if is_exp else default_same_cooldown)
         if any(kept["name"] == name and abs(t - kept["time"]) < same_cd for kept in selected):
             continue
 
         selected.append(item)
 
-    # 6. 非 legacy 模式施加舒适节奏上限（约 <= 18 次/分钟，绝不裁剪显式 cues 与大章扉页）
+    # 6. 非 legacy 模式按档位施加节奏上限（curated: 18/min, rich: 45/min, ultra: 80/min）
     if policy != "legacy":
-        max_total = max(6, int(round(duration / 60.0 * 18.0)))
+        per_min_cap = 80.0 if is_ultra else (45.0 if is_rich else 18.0)
+        max_total = max(6, int(round(duration / 60.0 * per_min_cap)))
         if len(selected) > max_total:
-            must_keep = [e for e in selected if e["explicit"] or e["name"] in ("bumper_hit", "riser_hit", "camera_shutter")]
+            must_keep = [e for e in selected if e["explicit"] or e["name"] in ("bumper_hit", "riser_hit", "stamp_slam", "camera_shutter")]
             optional = [e for e in selected if e not in must_keep]
             optional.sort(key=lambda item: (-item["priority"], item["time"]))
             remain = max(0, max_total - len(must_keep))

@@ -103,8 +103,12 @@ Auto-AiVidio/
 ├── skills/auto-aividio/SKILL.md   # 标准跨 Agent Skill 定义
 ├── make_video.py                  # 统一命令行入口
 ├── AGENTS.md                      # 混合制生产铁律与 6 步 SOP
-├── docs/director-playbook.md      # 7 大导演法则与 10 大叙事镜头原语
-├── templates/stage.html           # 通用动态舞台基础模板
+├── docs/
+│   ├── aesthetic-bible.md         # 高阶视频审美圣经（7 大克制定律 + 4 大高定母版）
+│   └── director-playbook.md       # 7 大导演法则与叙事/3D 空间镜头原语
+├── templates/
+│   ├── stage.html                 # 高定动态舞台模板（45 套原语 + 4 大电影审美母版）
+│   └── showcase_3d.html           # 高定审美母版与 3D 原语交互式预览画廊
 ├── assets/broll_library/          # 本地共享免版权空镜素材池模板
 ├── src/koubo/
 │   ├── audio.py                   # v3 自适应降噪母带、5 套情绪 BGM、17 类拟真多材质微音效

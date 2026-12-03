@@ -394,6 +394,227 @@ class HybridEngineTest(unittest.TestCase):
         v_ref = float(np.percentile(np.abs(voice_arr[:, 0])[np.abs(voice_arr[:, 0]) > 0.015], 95))
         self.assertLess(report["sfx_peak_level"], v_ref * 0.78)
 
+    def test_six_spatial_3d_and_converge_components(self) -> None:
+        from koubo import graphics
+
+        card_img = self.proj / "assets" / "broll" / "card_shot.jpg"
+        _make_test_image(card_img, (40, 95, 160), w=640, h=360)
+
+        tpls = [
+            ("orbit_3d_ring", "dark", {"focus_at": 1.6, "cards": [{"tag": "A1", "title": "实景卡片", "image": "assets/broll/card_shot.jpg"}]}),
+            ("scroll_converge", "dark", {"converge_at": 3.5}),
+            ("stage_wall_3d", "light", {"focus_at": [5.4]}),
+            ("particle_converge", "dark", {"converge_at": 7.5, "target_num": 3567}),
+            ("deck_shuffle_3d", "dark", {"fan_at": 8.6, "flip_at": [9.1, 9.5]}),
+            ("beam_hub_matrix", "light", {"beats": [10.8, 11.4], "layout": "right"}),
+        ]
+        scenes = []
+        sample_times: list[float] = []
+        for idx, (tpl, theme, data) in enumerate(tpls):
+            st = idx * 2.0
+            ed = st + 2.0
+            scenes.append({"start": st, "end": ed, "template": tpl, "theme": theme, "data": data})
+            sample_times.extend([round(st + 0.5, 2), round(st + 1.3, 2)])
+
+        sb = {
+            "meta": {"width": 1920, "height": 1080, "fps": 30},
+            "scenes": scenes,
+        }
+        frames = list(
+            graphics.render_graphics_frames(
+                sb,
+                sample_times,
+                use_cache=True,
+                transparent_intervals=[(0.3, 1.6)],
+                base_dir=self.proj,
+            )
+        )
+        self.assertEqual(len(frames), 12)
+        # 第 0 幕处于透明叠层区间，应返回 BGRA 且同时包含透明背景像素与不透明前景像素
+        self.assertEqual(frames[0].shape, (1080, 1920, 4))
+        alpha_ch = frames[0][:, :, 3]
+        self.assertLess(int(np.min(alpha_ch)), 10)
+        self.assertGreater(int(np.max(alpha_ch)), 240)
+
+        # 每一款 3D / 聚合组件在相邻采样时刻都必须产生连续运动（即使 use_cache=True 且含 light 主题）
+        for i in range(6):
+            f_a = frames[i * 2][:, :, :3].astype(np.float32)
+            f_b = frames[i * 2 + 1][:, :, :3].astype(np.float32)
+            diff = float(np.mean(np.abs(f_b - f_a)))
+            self.assertGreater(diff, 0.25, f"{tpls[i][0]} 未产生连续帧间运动")
+
+        sfx_events = audio.build_sfx_events(sb, 12.0)
+        self.assertGreaterEqual(len(sfx_events), 4)
+        self.assertLessEqual(len(sfx_events), 16)
+
+    def test_v35_expanded_42_effects_36_sfx_and_content_matcher(self) -> None:
+        from koubo import graphics, matcher
+
+        # 1. 校验 36 类内置音效全部可生成且 rich / ultra 两档阶梯密度生效
+        assets = audio.ensure_default_audio_assets()
+        self.assertGreaterEqual(len(assets) - 5, 36)  # 扣除 5 首 BGM 后 >= 36 类 SFX
+
+        scenes = [
+            {"start": 0.0, "end": 3.0, "template": "floating_wing_badges", "theme": "dark", "data": {"beats": [0.5, 1.2, 2.0]}},
+            {"start": 3.0, "end": 6.0, "template": "kinetic_typo_stomp", "theme": "dark", "data": {"beats": [3.3, 4.0, 4.8]}},
+            {"start": 6.0, "end": 9.0, "template": "paper_balance_scale", "theme": "light", "data": {}},
+            {"start": 9.0, "end": 12.0, "template": "terminal_code_matrix", "theme": "dark", "data": {"beats": [9.6, 10.4, 11.2]}},
+            {"start": 12.0, "end": 15.0, "template": "stamp_verdict_seal", "theme": "light", "data": {"stamp_at": 12.6}},
+            {"start": 15.0, "end": 18.0, "template": "radar_pentagon_chart", "theme": "dark", "data": {"beats": [15.6, 16.4, 17.2]}},
+        ]
+        person = [
+            {"t": 0.0, "mode": "full", "layout": "card"},
+            {"t": 2.2, "mode": "full", "layout": "card", "zoom": 1.14},
+            {"t": 6.0, "mode": "panel"},
+            {"t": 12.0, "mode": "hidden"},
+        ]
+        ev_curated = audio.build_sfx_events({"meta": {"pacing": "curated"}, "person": person, "scenes": scenes}, 18.0)
+        ev_rich = audio.build_sfx_events({"meta": {"pacing": "rich"}, "person": person, "scenes": scenes}, 18.0)
+        ev_ultra = audio.build_sfx_events({"meta": {"pacing": "ultra"}, "person": person, "scenes": scenes}, 18.0)
+        self.assertGreater(len(ev_rich), len(ev_curated))
+        self.assertGreaterEqual(len(ev_ultra), len(ev_rich))
+
+        # 2. 抽检新增的 20 套舞台特效渲染无异常且具备帧间动态
+        new_tpls = [
+            "floating_wing_badges", "kinetic_typo_stomp", "paper_balance_scale", "sticker_relay_handoff",
+            "masonry_media_collage", "spotlight_x_ray", "console_hud_telemetry", "terminal_code_matrix",
+            "highlighter_doc_extract", "phone_mockup_reels", "danmaku_barrage_storm", "before_after_wipe",
+            "glitch_cyber_alert", "stamp_verdict_seal", "funnel_conversion", "radar_pentagon_chart",
+            "bar_race_leaderboard", "timeline_evolution", "mindmap_burst", "magazine_editorial_split",
+        ]
+        fx_scenes = [
+            {"start": i * 2.0, "end": (i + 1) * 2.0, "template": name, "theme": "light" if i % 3 == 1 else "dark", "data": {}}
+            for i, name in enumerate(new_tpls)
+        ]
+        sample_ts: list[float] = []
+        for i in range(len(new_tpls)):
+            sample_ts.extend([round(i * 2.0 + 0.35, 2), round(i * 2.0 + 1.25, 2)])
+        frames = list(graphics.render_graphics_frames({"meta": {"width": 1920, "height": 1080}, "scenes": fx_scenes}, sample_ts, use_cache=True, base_dir=self.proj))
+        self.assertEqual(len(frames), len(new_tpls) * 2)
+        for i, name in enumerate(new_tpls):
+            diff = float(np.mean(np.abs(frames[i * 2 + 1].astype(np.float32) - frames[i * 2].astype(np.float32))))
+            self.assertGreater(diff, 0.08, f"新增特效 {name} 未检测到帧间动态")
+
+        # 3. 校验内容语义槽位拆解与不重样特效推荐
+        subs = [
+            {"start": 0.0, "end": 2.4, "text": "很多人以为做口播视频只能靠十几个死板模板"},
+            {"start": 2.4, "end": 5.2, "text": "其实接入AI多源并发检索后效率直接提升10倍"},
+            {"start": 5.2, "end": 8.4, "text": "第一步自动解析程序员代码与浏览器网页证据"},
+            {"start": 8.4, "end": 11.6, "text": "第二步为小红书和抖音匹配海量高清实拍画面"},
+            {"start": 11.6, "end": 15.0, "text": "最后总结一句话：内容驱动才是高完播率核心"},
+        ]
+        slots_rich = matcher.analyze_content_slots(subs, pacing="rich")
+        slots_ultra = matcher.analyze_content_slots(subs, pacing="ultra")
+        self.assertGreaterEqual(len(slots_ultra), len(slots_rich))
+        rec_tpls = [s["recommended_effect"]["template"] for s in slots_ultra]
+        for j in range(1, len(rec_tpls)):
+            self.assertNotEqual(rec_tpls[j], rec_tpls[j - 1])
+
+    def test_v4_aesthetic_profiles_bokeh_bg_and_qa_audit(self) -> None:
+        from koubo import graphics, matcher
+
+        self.assertGreaterEqual(len(matcher.STAGE_EFFECT_CATALOG), 45)
+
+        # 1. 验证 bg_dim 奶油柔焦与去饱和处理正常生效
+        sharp_img = np.zeros((360, 640, 3), dtype=np.uint8)
+        cv2.rectangle(sharp_img, (180, 80), (460, 280), (0, 255, 255), -1)  # 高饱和硬边色块
+        bokeh_out = media._apply_dim_and_vignette(sharp_img, dim=0.68, vignette=True, blur_sigma=16.0, desaturate=0.35)
+        self.assertEqual(bokeh_out.shape, sharp_img.shape)
+        # 硬边跳变经奶油柔焦后梯度显著平滑，且饱和度被温和收敛
+        edge_raw = float(np.max(np.abs(np.diff(sharp_img.astype(np.float32), axis=1))))
+        edge_bokeh = float(np.max(np.abs(np.diff(bokeh_out.astype(np.float32), axis=1))))
+        self.assertLess(edge_bokeh, edge_raw * 0.25)
+
+        # 2. 验证三大高定母版与新增 3 套百万播放级旗舰原语渲染正常且低饱和克制
+        profiles = [
+            ("editorial_mono", "editorial_stat_sheet", "light"),
+            ("wallstreet_gold", "cinema_stage_chart", "dark"),
+            ("cinema_atelier", "atelier_title_plate", "dark"),
+        ]
+        for aes, tpl, thm in profiles:
+            sb = {
+                "meta": {"width": 1920, "height": 1080, "aesthetic": aes},
+                "chapters": [{"name": "01 成本", "start": 0.0}, {"name": "02 图表", "start": 0.1}],
+                "scenes": [{"start": 0.0, "end": 3.0, "template": tpl, "theme": thm, "data": {}}],
+            }
+            f_pair = list(graphics.render_graphics_frames(sb, [0.35, 1.55], use_cache=True, base_dir=self.proj))
+            self.assertEqual(len(f_pair), 2)
+            diff = float(np.mean(np.abs(f_pair[1].astype(np.float32) - f_pair[0].astype(np.float32))))
+            self.assertGreater(diff, 0.12, f"{aes}/{tpl} 未产生平滑动态演进")
+            hsv = cv2.cvtColor(f_pair[1], cv2.COLOR_BGR2HSV)
+            self.assertLess(float(np.mean(hsv[:, :, 1])), 75.0, f"{aes}/{tpl} 违反低饱和克制审美定律")
+
+        # 3. 验证 pill 与 cinema 双模高定字幕及 QA 光学审美审计
+        canvas = np.full((1080, 1920, 3), 24, dtype=np.uint8)
+        compose._SubtitleRenderer(1920, 1080, style="pill").render_overlay(canvas, "高定无描边深邃胶囊字幕")
+        compose._SubtitleRenderer(1920, 1080, style="cinema").render_overlay(canvas, "无框电影级柔光暗托字幕")
+        self.assertGreater(int(np.max(canvas)), 220)
+
+        vid_ok = self.proj / "clean_aes.mp4"
+        _make_test_video(vid_ok, dur=2.0, w=640, h=360, with_audio=False)
+        audit = qa._audit_visual_aesthetics(vid_ok)
+        self.assertEqual(audit["flash_spikes"], 0)
+        self.assertGreater(audit["sampled_frames"], 5)
+
+    def test_v5_saas_violet_own_first_and_window_frame(self) -> None:
+        from koubo import graphics, matcher
+
+        # 1. 全量组件目录已扩充至 >= 51 套，覆盖 6 套标杆白紫 SaaS 高定原语
+        self.assertGreaterEqual(len(matcher.STAGE_EFFECT_CATALOG), 51)
+        ids = {x["id"] for x in matcher.STAGE_EFFECT_CATALOG}
+        saas_tpls = [
+            "saas_hero_metric",
+            "saas_compare_flow",
+            "saas_receipt_verdict",
+            "saas_sidebar_showcase",
+            "saas_curve_flow",
+            "saas_window_stage",
+        ]
+        for tpl in saas_tpls:
+            self.assertIn(tpl, ids)
+
+        # 2. 验证 6 套白紫 SaaS 模板在 saas_violet 母版下全部平滑演进且低饱和克制
+        for tpl in saas_tpls:
+            thm = "dark" if tpl in ("saas_sidebar_showcase", "saas_window_stage") else "light"
+            sb = {
+                "meta": {"width": 1920, "height": 1080, "aesthetic": "saas_violet", "brand": "MUSE AI", "status_pill": "24H 实测"},
+                "chapters": [{"name": "01 引入", "start": 0.0}],
+                "scenes": [{"start": 0.0, "end": 3.0, "template": tpl, "theme": thm, "data": {
+                    "tabs": [{"no": "01", "title": "实机接入", "cards": [{"stat": "24H", "caption": "自动运行", "tag": "LIVE"}]}],
+                    "rows": [{"no": "01", "label": "BOSS 自动投递", "sub": "全流程", "value": "已跑通"}],
+                    "logs": [{"text": "01 接管 Chrome", "status": "✓ 已连接"}],
+                }}],
+            }
+            frames = list(graphics.render_graphics_frames(sb, [0.25, 1.35], use_cache=True, base_dir=self.proj))
+            self.assertEqual(len(frames), 2)
+            hsv = cv2.cvtColor(frames[1], cv2.COLOR_BGR2HSV).astype(np.float32)
+            # 感知彩度 (S * V / 255)，避免极低亮度炭黑底 (V≈20) 的 HSV 除法放大失真
+            chroma = float(np.mean(hsv[:, :, 1] * (hsv[:, :, 2] / 255.0)))
+            self.assertLess(chroma, 35.0, f"saas_violet/{tpl} 感知彩度超标 ({chroma:.1f})")
+
+        # 3. 验证 saas_window 窗口顶栏缓存合成与自有素材优先匹配（零默认外网爬虫）
+        raw_frame = np.full((600, 1000, 3), 60, dtype=np.uint8)
+        framed = media._apply_saas_window_frame(
+            raw_frame, 1000, 646, frame_style="saas_window", window_title="Chrome · 实机演示", status_badge="LIVE"
+        )
+        self.assertEqual(framed.shape, (646, 1000, 3))
+        self.assertGreater(float(np.mean(framed[:44])), 210.0)  # 浅色 macOS 顶栏正常绘制
+
+        own_src = self.proj / "own_src_dir"
+        own_src.mkdir(parents=True, exist_ok=True)
+        _make_test_video(own_src / "muse操作boss-1.mp4", dur=1.5, w=320, h=180, with_audio=False)
+        plan = matcher.match_project_assets(
+            self.proj,
+            own_dir=own_src,
+            own_first=True,
+            external_stock=False,
+            with_receipts=False,
+            text_override="我们用 Muse 全自动 BOSS 投递简历，整套自己跑完。",
+        )
+        self.assertEqual(plan["strategy"], "own_first_saas_hybrid")
+        self.assertEqual(plan["summary"]["own_assets_count"], 1)
+        self.assertEqual(plan["summary"]["receipts_captured"], 0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

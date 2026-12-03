@@ -1,4 +1,441 @@
 {
   "description": "本地共享无版权行业空镜素材池索引（可按需补充 tags 与 description 提升检索命中率）",
-  "assets": []
+  "assets": [
+    {
+      "file": "images/gym-luxury_266b68d4.jpg",
+      "sha256": "266b68d48b5585dd38c88c71fd3284ea210cbec882bb67584990cc08dd82c982",
+      "kind": "image",
+      "tags": [
+        "gym",
+        "luxury",
+        "与左侧",
+        "竖屏主讲舱黄",
+        "金配合"
+      ],
+      "description": "与左侧 9:16 竖屏主讲舱黄金配合",
+      "license": "unspecified",
+      "creator": "project_local",
+      "source": ""
+    },
+    {
+      "file": "images/body-after_66bea5fd.jpg",
+      "sha256": "66bea5fd3b6260f918968b267d01961e1edd17cce391a622111644a5caeee212",
+      "kind": "image",
+      "tags": [
+        "body",
+        "after"
+      ],
+      "description": "body after",
+      "license": "unspecified",
+      "creator": "project_local",
+      "source": ""
+    },
+    {
+      "file": "images/body-before_2aa9e1a5.jpg",
+      "sha256": "2aa9e1a5ba10d3a1297bc654d4ed571b15ebef040a8cbb22b9e7353a3b05f790",
+      "kind": "image",
+      "tags": [
+        "body",
+        "before"
+      ],
+      "description": "body before",
+      "license": "unspecified",
+      "creator": "project_local",
+      "source": ""
+    },
+    {
+      "file": "images/epic-commerce-bg_e0ef91e5.jpg",
+      "sha256": "e0ef91e524753edc5efb6961d77725a3466be591ae181b0298cc5cd1ac537e04",
+      "kind": "image",
+      "tags": [
+        "epic",
+        "commerce",
+        "bg"
+      ],
+      "description": "epic commerce bg",
+      "license": "unspecified",
+      "creator": "project_local",
+      "source": ""
+    },
+    {
+      "file": "images/warm-letter-bg_22fc3db0.jpg",
+      "sha256": "22fc3db08ce1c5f392dba0b382ac706d89ccbfc1c29109f421ae3e9ff326ac00",
+      "kind": "image",
+      "tags": [
+        "warm",
+        "letter",
+        "bg"
+      ],
+      "description": "warm letter bg",
+      "license": "unspecified",
+      "creator": "project_local",
+      "source": ""
+    },
+    {
+      "file": "videos/vid-browser-auto_685b5504.mp4",
+      "sha256": "685b5504a0d5ec4edb765e206a6905d2721cbf5307fe31a0c0d6897f18b05c2b",
+      "kind": "video",
+      "tags": [
+        "browser",
+        "auto",
+        "开源浏览器自",
+        "动化批量处理",
+        "录屏",
+        "对应云端与外",
+        "置浏览器打通"
+      ],
+      "description": "开源浏览器自动化批量处理录屏，对应云端与外置浏览器打通",
+      "license": "unspecified",
+      "creator": "project_local",
+      "source": ""
+    },
+    {
+      "file": "videos/vid-city-timelapse_e0bac33d.mp4",
+      "sha256": "e0bac33d7aa2ec8f1091f385812c277dbe0bb3837aac9c8eb72dd8e20b71b4e5",
+      "kind": "video",
+      "tags": [
+        "city",
+        "timelapse",
+        "城市夜景高速",
+        "车流延时作暗",
+        "化底纹",
+        "上叠透明",
+        "巨字翻滚"
+      ],
+      "description": "1080p 城市夜景高速车流延时作暗化底纹，上叠透明 -80%+ 巨字翻滚",
+      "license": "unspecified",
+      "creator": "project_local",
+      "source": ""
+    },
+    {
+      "file": "videos/vid-phone-automation_6d736ea3.mp4",
+      "sha256": "6d736ea36a94b770f57d0d2bd755c2cfe15c563e671e795cbdd91b40899fe995",
+      "kind": "video",
+      "tags": [
+        "phone",
+        "automation",
+        "机械臂",
+        "智能手机自动",
+        "化检测实拍",
+        "对应小红书与",
+        "抖音全自动运"
+      ],
+      "description": "机械臂+智能手机自动化检测实拍，对应小红书与抖音全自动运营",
+      "license": "unspecified",
+      "creator": "project_local",
+      "source": ""
+    },
+    {
+      "file": "videos/vid-rgb-keyboard_c0e52464.mp4",
+      "sha256": "c0e52464d37d1197b6f11788323b4eba1829d19289211643844e12d0878cd623",
+      "kind": "video",
+      "tags": [
+        "rgb",
+        "keyboard",
+        "RGB",
+        "机械键盘实拍",
+        "高光",
+        "呼应开场自动",
+        "化冲击感"
+      ],
+      "description": "1080p RGB 机械键盘实拍高光，呼应开场自动化冲击感",
+      "license": "unspecified",
+      "creator": "project_local",
+      "source": ""
+    },
+    {
+      "file": "videos/vid-speed-typing_6a150f8b.mp4",
+      "sha256": "6a150f8b2543f43a96a3beed47bbc5f6f00888a50b393c7bf9aa09b50e7877e9",
+      "kind": "video",
+      "tags": [
+        "speed",
+        "typing",
+        "真实人工键盘",
+        "打字实拍作暗",
+        "化动态底纹",
+        "上叠透明红线",
+        "破立卡片"
+      ],
+      "description": "真实人工键盘打字实拍作暗化动态底纹，上叠透明红线破立卡片",
+      "license": "unspecified",
+      "creator": "project_local",
+      "source": ""
+    },
+    {
+      "file": "images/openverse-1_1d5b7131.jpg",
+      "sha256": "1d5b7131ca8afd0c3bceb4fcbbc3ef28f6fe592f3c21e5d1559ac200f77c571f",
+      "kind": "image",
+      "tags": [
+        "smartphone social media app",
+        "很多人以为",
+        "做口播视频",
+        "只能套十几",
+        "个死板模板"
+      ],
+      "description": "smartphone social media app",
+      "license": "by-sa",
+      "creator": "Image Genie",
+      "source": "https://www.flickr.com/photos/161176275@N05/40399643554"
+    },
+    {
+      "file": "images/openverse-2_e13d4a0e.jpg",
+      "sha256": "e13d4a0e415a9e2e1fd7591a95489c9903a7c0847c16fb68fae295157accb974",
+      "kind": "image",
+      "tags": [
+        "smartphone social media app",
+        "很多人以为",
+        "做口播视频",
+        "只能套十几",
+        "个死板模板"
+      ],
+      "description": "smartphone social media app",
+      "license": "by-sa",
+      "creator": "MattHurst",
+      "source": "https://www.flickr.com/photos/22937701@N00/8107134068"
+    },
+    {
+      "file": "images/openverse-1_e88f0974.jpg",
+      "sha256": "e88f0974d9cbba3f2ccf95d550c04575c7097b235037bf9faaf766f70cd5772a",
+      "kind": "image",
+      "tags": [
+        "artificial intelligence chip",
+        "其实接入",
+        "AI",
+        "智能体和代",
+        "码终端后",
+        "不仅能全自",
+        "动检索浏览"
+      ],
+      "description": "artificial intelligence chip",
+      "license": "by",
+      "creator": "jurvetson",
+      "source": "https://www.flickr.com/photos/44124348109@N01/4171280876"
+    },
+    {
+      "file": "images/openverse-2_f3e88242.jpg",
+      "sha256": "f3e88242e01b5d83b2dca3c6ee21f30cb1fe9df9f35d8454469267d72b70c872",
+      "kind": "image",
+      "tags": [
+        "artificial intelligence chip",
+        "其实接入",
+        "AI",
+        "智能体和代",
+        "码终端后",
+        "不仅能全自",
+        "动检索浏览"
+      ],
+      "description": "artificial intelligence chip",
+      "license": "by",
+      "creator": "jurvetson",
+      "source": "https://www.flickr.com/photos/44124348109@N01/48309135746"
+    },
+    {
+      "file": "videos/archive-vid-1-youtube-x5fcptr9hba_5ceb176e.mp4",
+      "sha256": "5ceb176e7b83599295c7d173b82ec21e702c673c91407e4f9da0cbca946e9455",
+      "kind": "video",
+      "tags": [
+        "smartphone scrolling social media",
+        "很多人以为",
+        "做口播视频",
+        "只能套十几",
+        "个死板模板"
+      ],
+      "description": "Discussing Jordan Peterson, Unrealistic Expectations & Intellectual Purity",
+      "license": "Internet Archive Public/CC",
+      "creator": "Computing Forever",
+      "source": "https://archive.org/details/youtube-X5FCPTR9HbA"
+    },
+    {
+      "file": "videos/archive-vid-2-youtube-m61fwj16bvs_1c76b692.mp4",
+      "sha256": "1c76b69294ea985f76b91652120198a7405bdf53c13c03968b6a03a2b80a12b6",
+      "kind": "video",
+      "tags": [
+        "smartphone scrolling social media",
+        "很多人以为",
+        "做口播视频",
+        "只能套十几",
+        "个死板模板"
+      ],
+      "description": "Downgrading: 6 Years Smartphone Free",
+      "license": "Internet Archive Public/CC",
+      "creator": "Computing Forever",
+      "source": "https://archive.org/details/youtube-m61FWj16Bvs"
+    },
+    {
+      "file": "videos/archive-vid-1-roguelikecelebration_b01234dd.mp4",
+      "sha256": "b01234dd9f2d5c6470d5d257103a1530e7bf16eb223edae89601a7a9d5c75e10",
+      "kind": "video",
+      "tags": [
+        "artificial intelligence server",
+        "其实接入",
+        "AI",
+        "智能体和代",
+        "码终端后",
+        "不仅能全自",
+        "动检索浏览"
+      ],
+      "description": "Roguelike Celebration 2020",
+      "license": "Internet Archive Public/CC",
+      "creator": "['Roguelike Celebration', 'Alexei Pepers', 'Noah Swartz', 'Lisa Brown', 'Tabitha",
+      "source": "https://archive.org/details/RoguelikeCelebration2020"
+    },
+    {
+      "file": "videos/wikimedia-vid-1_a0e3c4bd.mp4",
+      "sha256": "a0e3c4bd71ff534c75715cfb91e109926508ca2310985a8c8fb44ad19f32ead2",
+      "kind": "video",
+      "tags": [
+        "artificial intelligence server",
+        "futuristic technology data",
+        "其实接入",
+        "AI",
+        "智能体和代",
+        "码终端后",
+        "不仅能全自",
+        "动检索浏览"
+      ],
+      "description": "artificial intelligence server",
+      "license": "CC BY 3.0",
+      "creator": "<a rel=\"nofollow\" class=\"external text\" href=\"https://www.youtube.com/@federicop",
+      "source": "https://commons.wikimedia.org/wiki/File:Federico_Pistono_%E2%80%93_Star_Trek_and_Asimov,_How_Science_Fiction_Inspires_Innovation.webm"
+    },
+    {
+      "file": "images/openverse-1_2070ef1b.jpg",
+      "sha256": "2070ef1b1223a941d10fd090d73ce5788b4f7400dfcc0a16ad8be760e5f79f5e",
+      "kind": "image",
+      "tags": [
+        "web browser laptop screen",
+        "如果你只用",
+        "过豆包和",
+        "workbody",
+        "那这条视频",
+        "你一定要看"
+      ],
+      "description": "web browser laptop screen",
+      "license": "by",
+      "creator": "Johan Larsson",
+      "source": "https://www.flickr.com/photos/38305415@N00/3243533921"
+    },
+    {
+      "file": "images/openverse-2_2c5de465.jpg",
+      "sha256": "2c5de46529d5f26b0d229ae6f76889b1c36a652db3b3925e5dfabda3dc35b077",
+      "kind": "image",
+      "tags": [
+        "web browser laptop screen",
+        "如果你只用",
+        "过豆包和",
+        "workbody",
+        "那这条视频",
+        "你一定要看"
+      ],
+      "description": "web browser laptop screen",
+      "license": "by",
+      "creator": "wyzik",
+      "source": "https://www.flickr.com/photos/54876474@N00/29250542"
+    },
+    {
+      "file": "images/openverse-3_22b32667.jpg",
+      "sha256": "22b32667f7ab275e690e5af7a7f64f0fe5c98876d7059f285590b08670e69190",
+      "kind": "image",
+      "tags": [
+        "web browser laptop screen",
+        "如果你只用",
+        "过豆包和",
+        "workbody",
+        "那这条视频",
+        "你一定要看"
+      ],
+      "description": "web browser laptop screen",
+      "license": "by",
+      "creator": "justin",
+      "source": "https://www.flickr.com/photos/35034345586@N01/10236580284"
+    },
+    {
+      "file": "videos/wikimedia-vid-1_72083e9c.mp4",
+      "sha256": "72083e9c8bbb1b67d34a5df387bcbb95793aa44fff4e9dc29868c5937ee4de3e",
+      "kind": "video",
+      "tags": [
+        "using laptop browser",
+        "如果你只用",
+        "过豆包和",
+        "workbody",
+        "那这条视频",
+        "你一定要看"
+      ],
+      "description": "using laptop browser",
+      "license": "CC BY-SA 4.0",
+      "creator": "Wikimedia Foundation; full credits list available in the collapsed table below t",
+      "source": "https://commons.wikimedia.org/wiki/File:WP25Mireia.webm"
+    },
+    {
+      "file": "images/wikimedia-1_a64cad6c.png",
+      "sha256": "a64cad6c8f5eeb4199840e19b4dfb8d40ce72ee02e7a21efb32720b4faffa711",
+      "kind": "image",
+      "tags": [
+        "artificial intelligence chip",
+        "以前我们用",
+        "AI",
+        "顶多让它帮",
+        "你写个",
+        "文案啊"
+      ],
+      "description": "artificial intelligence chip",
+      "license": "CC BY-SA 4.0",
+      "creator": "<a href=\"//commons.wikimedia.org/w/index.php?title=User:Remyvn&amp;action=edit&a",
+      "source": "https://commons.wikimedia.org/wiki/File:AI_End-Scenario_1_Rogue_Malware_tamingtheaibeast.png"
+    },
+    {
+      "file": "images/wikimedia-1_c5170cdc.jpg",
+      "sha256": "c5170cdc166342bab53e82095d3a12223badf800679f6056b69fa95219f50f8e",
+      "kind": "image",
+      "tags": [
+        "smartphone social media app",
+        "全自动的",
+        "boss",
+        "投地简历",
+        "抖音全自动",
+        "work",
+        "甚至全自动"
+      ],
+      "description": "smartphone social media app",
+      "license": "CC BY-SA 4.0",
+      "creator": "<table style=\"margin: 1.5em auto; width:100%; color:var(--color-base,#202122); b",
+      "source": "https://commons.wikimedia.org/wiki/File:Berliner_Hauptbahnhof_in_3D_3.jpg"
+    },
+    {
+      "file": "videos/wikimedia-vid-1_b5608a91.mp4",
+      "sha256": "b5608a916b0b2cc5614c28f97ba28cf5ed7a3d606d538acf54f4e23a021b1567",
+      "kind": "video",
+      "tags": [
+        "smartphone scrolling social media",
+        "video editing studio",
+        "全自动的",
+        "boss",
+        "投地简历",
+        "抖音全自动",
+        "work",
+        "甚至全自动"
+      ],
+      "description": "smartphone scrolling social media",
+      "license": "CC BY 3.0",
+      "creator": "<a rel=\"nofollow\" class=\"external text\" href=\"https://www.youtube.com/@kindmusic",
+      "source": "https://commons.wikimedia.org/wiki/File:Dionne_Warwick_%26_Dolly_Parton_-_Peace_Like_A_River_(Official_Music_Video).webm"
+    },
+    {
+      "file": "videos/archive-vid-1-cptweets_12927ecd.mp4",
+      "sha256": "12927ecd983a7b92b371ca3a5caa221e90e3a477f3825e06983a26321363efea",
+      "kind": "video",
+      "tags": [
+        "using laptop browser",
+        "如果你只用",
+        "过豆包和",
+        "workbody",
+        "那这条视频",
+        "你一定要看"
+      ],
+      "description": "Club Penguin Tweets",
+      "license": "Internet Archive Public/CC",
+      "creator": "Internet Archive",
+      "source": "https://archive.org/details/CPTweets"
+    }
+  ]
 }

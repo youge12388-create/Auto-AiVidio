@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -19,6 +20,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
+
+from PIL import Image
 
 from .config import ASSETS_BROLL_LIBRARY_DIR, ROOT_DIR, resolve_ffmpeg_binaries
 from .probe import probe_video
@@ -562,10 +565,382 @@ def _fetch_freesound(
     return entries
 
 
+def _fetch_nasa(
+    query: str,
+    kind: str,
+    count: int,
+    out_dir: Path,
+    key: str = "",
+    min_width: int = _MIN_WIDTH,
+    raw_dir: Path | None = None,
+) -> list[dict[str, Any]]:
+    """免 Key 从 NASA Images & Video 官方开放库拉取公共领域高清视频或实拍图片。"""
+    if kind not in ("image", "video"):
+        return []
+    q = urllib.parse.urlencode({
+        "q": query,
+        "media_type": kind,
+        "page_size": max(count * 3, 8),
+    })
+    t_out = _TIMEOUT_VIDEO if kind == "video" else _TIMEOUT_IMAGE
+    data = _get_json(f"https://images-api.nasa.gov/search?{q}", timeout=t_out)
+    items = ((data.get("collection") or {}).get("items") or [])
+    cache_raw = raw_dir or (out_dir / "_raw")
+    if kind == "video":
+        cache_raw.mkdir(parents=True, exist_ok=True)
+
+    entries: list[dict[str, Any]] = []
+    for item in items:
+        if len(entries) >= count:
+            break
+        meta_list = item.get("data") or []
+        meta = meta_list[0] if meta_list else {}
+        nasa_id = _slug(str(meta.get("nasa_id") or f"item_{len(entries)+1}"))
+        title = str(meta.get("title") or "")
+        creator = str(meta.get("center") or meta.get("photographer") or "NASA")
+
+        if kind == "image":
+            links = item.get("links") or []
+            img_url = None
+            for lk in links:
+                href = str(lk.get("href") or "")
+                if href.lower().endswith((".jpg", ".jpeg", ".png")):
+                    img_url = href
+                    break
+            if not img_url:
+                continue
+            f = _download(img_url, out_dir, f"nasa_{len(entries) + 1}_{nasa_id[:24]}", default_ext=".jpg")
+            if not f:
+                continue
+            try:
+                with Image.open(f) as im:
+                    w, h = im.size
+            except Exception:
+                f.unlink(missing_ok=True)
+                continue
+            if w < 720 or h < 400:
+                f.unlink(missing_ok=True)
+                continue
+            entries.append({
+                "file": str(f),
+                "provider": "nasa",
+                "license": "Public Domain (NASA)",
+                "creator": creator,
+                "title": title,
+                "source": img_url,
+                "width": w,
+                "height": h,
+                "attribution_required": False,
+            })
+        else:
+            coll_href = str(item.get("href") or "")
+            if not coll_href.startswith("http"):
+                continue
+            try:
+                asset_urls = _get_json(coll_href, timeout=15)
+            except Exception:
+                continue
+            if not isinstance(asset_urls, list):
+                continue
+            mp4_candidates = [
+                str(u) for u in asset_urls
+                if isinstance(u, str) and u.lower().endswith(".mp4") and "captions" not in u.lower()
+            ]
+            if not mp4_candidates:
+                continue
+            # 优先挑 medium / mobile / preview 720p-1080p，避免上百 MB 原始母带超时
+            preferred = sorted(
+                mp4_candidates,
+                key=lambda u: (
+                    0 if "~medium.mp4" in u.lower() else (1 if "~large.mp4" in u.lower() else (2 if "~orig.mp4" not in u.lower() else 3)),
+                    len(u),
+                ),
+            )
+            chosen_mp4 = None
+            raw_file = None
+            for cand_url in preferred[:2]:
+                safe_url = urllib.parse.quote(cand_url, safe=":/?&=%~-._")
+                raw_file = _download(
+                    safe_url,
+                    cache_raw,
+                    f"nasa_raw_{len(entries) + 1}_{nasa_id[:20]}",
+                    default_ext=".mp4",
+                    timeout=_TIMEOUT_VIDEO,
+                    max_bytes=_MAX_VIDEO_BYTES,
+                )
+                if raw_file:
+                    chosen_mp4 = safe_url
+                    break
+            if not raw_file or not chosen_mp4:
+                continue
+            mp4_out = out_dir / f"nasa_vid_{len(entries) + 1}_{nasa_id[:20]}.mp4"
+            converted = _transcode_video_to_standard_mp4(raw_file, mp4_out, max_sec=18.0)
+            if not converted:
+                continue
+            try:
+                vinfo = probe_video(converted)
+                vw, vh, vdur = int(vinfo["width"]), int(vinfo["height"]), round(float(vinfo["duration"]), 2)
+            except Exception:
+                continue
+            if vw < 640 or vdur < 1.5:
+                converted.unlink(missing_ok=True)
+                continue
+            entries.append({
+                "file": str(converted),
+                "raw_file": str(raw_file),
+                "provider": "nasa",
+                "license": "Public Domain (NASA)",
+                "creator": creator,
+                "title": title,
+                "source": chosen_mp4,
+                "width": vw,
+                "height": vh,
+                "duration_sec": vdur,
+                "attribution_required": False,
+            })
+    return entries
+
+
+def _fetch_archive(
+    query: str,
+    kind: str,
+    count: int,
+    out_dir: Path,
+    key: str = "",
+    min_width: int = _MIN_WIDTH,
+    raw_dir: Path | None = None,
+) -> list[dict[str, Any]]:
+    """免 Key 从 Internet Archive 开放媒体库检索轻量实拍 MP4 视频并标准化静音转码。"""
+    if kind != "video":
+        return []
+    clean_q = re.sub(r"[^\w\s-]", " ", query).strip()
+    if not clean_q:
+        return []
+    adv_q = f"mediatype:(movies) AND format:(MPEG4) AND ({clean_q})"
+    params = urllib.parse.urlencode(
+        [
+            ("q", adv_q),
+            ("fl[]", "identifier"),
+            ("fl[]", "title"),
+            ("fl[]", "creator"),
+            ("fl[]", "licenseurl"),
+            ("sort[]", "downloads desc"),
+            ("rows", str(max(count * 4, 10))),
+            ("output", "json"),
+        ]
+    )
+    data = _get_json(f"https://archive.org/advancedsearch.php?{params}", timeout=20)
+    docs = ((data.get("response") or {}).get("docs") or [])
+    cache_raw = raw_dir or (out_dir / "_raw")
+    cache_raw.mkdir(parents=True, exist_ok=True)
+
+    entries: list[dict[str, Any]] = []
+    for doc in docs:
+        if len(entries) >= count:
+            break
+        ident = str(doc.get("identifier") or "").strip()
+        if not ident:
+            continue
+        try:
+            meta = _get_json(f"https://archive.org/metadata/{urllib.parse.quote(ident)}/files", timeout=15)
+        except Exception:
+            continue
+        files = meta.get("result") or []
+        best_file = None
+        for fobj in files:
+            name = str(fobj.get("name") or "")
+            if not name.lower().endswith(".mp4"):
+                continue
+            try:
+                sz = int(fobj.get("size") or 0)
+            except ValueError:
+                sz = 0
+            # 选择 800KB ~ 42MB 的轻量高清预览或短片，保证拉取速度
+            if 800_000 <= sz <= 42 * 1024 * 1024:
+                best_file = name
+                break
+        if not best_file:
+            continue
+        dl_url = f"https://archive.org/download/{urllib.parse.quote(ident)}/{urllib.parse.quote(best_file)}"
+        raw_file = _download(
+            dl_url,
+            cache_raw,
+            f"archive_raw_{len(entries) + 1}_{_slug(ident)[:20]}",
+            default_ext=".mp4",
+            timeout=_TIMEOUT_VIDEO,
+            max_bytes=_MAX_VIDEO_BYTES,
+        )
+        if not raw_file:
+            continue
+        mp4_out = out_dir / f"archive_vid_{len(entries) + 1}_{_slug(ident)[:20]}.mp4"
+        converted = _transcode_video_to_standard_mp4(raw_file, mp4_out, max_sec=18.0)
+        if not converted:
+            continue
+        try:
+            vinfo = probe_video(converted)
+            vw, vh, vdur = int(vinfo["width"]), int(vinfo["height"]), round(float(vinfo["duration"]), 2)
+        except Exception:
+            continue
+        if vw < 640 or vdur < 1.5:
+            converted.unlink(missing_ok=True)
+            continue
+        lic = str(doc.get("licenseurl") or "Internet Archive Public/CC")
+        entries.append({
+            "file": str(converted),
+            "raw_file": str(raw_file),
+            "provider": "archive",
+            "license": lic,
+            "creator": str(doc.get("creator") or "Internet Archive")[:80],
+            "title": str(doc.get("title") or ident)[:100],
+            "source": f"https://archive.org/details/{ident}",
+            "width": vw,
+            "height": vh,
+            "duration_sec": vdur,
+            "attribution_required": "publicdomain" not in lic.lower() and "/zero/" not in lic.lower(),
+        })
+    return entries
+
+
+def _sha256_path(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def promote_to_local_library(
+    file_path: str | Path,
+    tags: list[str] | None = None,
+    description: str = "",
+    license_name: str = "free-stock",
+    creator: str = "",
+    source: str = "",
+) -> dict[str, Any] | None:
+    """将验证合格的外部视频/图片按 SHA-256 去重自动沉淀进全局共享池 assets/broll_library/。"""
+    src = Path(file_path).resolve()
+    if not src.is_file():
+        return None
+    ext = src.suffix.lower()
+    if ext in _VIDEO_EXTS:
+        sub_folder = "videos"
+        try:
+            vinfo = probe_video(src)
+            if int(vinfo.get("width", 0)) < 640 or float(vinfo.get("duration", 0)) < 1.2:
+                return None
+        except Exception:
+            return None
+    elif ext in _IMAGE_EXTS:
+        sub_folder = "images"
+        try:
+            with Image.open(src) as im:
+                w, h = im.size
+            if w < 720 or h < 400:
+                return None
+        except Exception:
+            return None
+    else:
+        return None
+
+    ASSETS_BROLL_LIBRARY_DIR.mkdir(parents=True, exist_ok=True)
+    idx_file = ASSETS_BROLL_LIBRARY_DIR / "index.json"
+    idx_data: dict[str, Any] = {"version": 2, "assets": []}
+    if idx_file.is_file():
+        try:
+            loaded = json.loads(idx_file.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict) and isinstance(loaded.get("assets"), list):
+                idx_data = loaded
+            elif isinstance(loaded, list):
+                idx_data = {"version": 2, "assets": loaded}
+        except Exception:
+            pass
+
+    digest = _sha256_path(src)
+    clean_tags = [str(t).strip() for t in (tags or []) if str(t).strip()]
+    for existing in idx_data["assets"]:
+        if existing.get("sha256") == digest:
+            merged_tags = list(dict.fromkeys([*(existing.get("tags") or []), *clean_tags]))
+            existing["tags"] = merged_tags
+            idx_file.write_text(json.dumps(idx_data, ensure_ascii=False, indent=2), encoding="utf-8")
+            return existing
+
+    target_dir = ASSETS_BROLL_LIBRARY_DIR / sub_folder
+    target_dir.mkdir(parents=True, exist_ok=True)
+    safe_name = f"{_slug(src.stem)[:42]}_{digest[:8]}{ext}"
+    dst = target_dir / safe_name
+    if not dst.is_file():
+        shutil.copy2(src, dst)
+
+    rel_posix = dst.relative_to(ASSETS_BROLL_LIBRARY_DIR).as_posix()
+    rec = {
+        "file": rel_posix,
+        "sha256": digest,
+        "kind": "video" if sub_folder == "videos" else "image",
+        "tags": clean_tags,
+        "description": description,
+        "license": license_name,
+        "creator": creator,
+        "source": source,
+    }
+    idx_data["assets"].append(rec)
+    idx_file.write_text(json.dumps(idx_data, ensure_ascii=False, indent=2), encoding="utf-8")
+    return rec
+
+
+def seed_local_library_from_workspace() -> dict[str, int]:
+    """将仓库现有 projects/*/assets/broll/ 中的高分实拍视频与图片种子入库至共享素材池。"""
+    projects_root = ROOT_DIR / "projects"
+    added_vid = 0
+    added_img = 0
+    if not projects_root.is_dir():
+        return {"videos": 0, "images": 0}
+
+    for proj in sorted(projects_root.iterdir()):
+        if not proj.is_dir():
+            continue
+        ledger_map: dict[str, dict[str, Any]] = {}
+        lf = proj / "footage-ledger.json"
+        if lf.is_file():
+            try:
+                ld = json.loads(lf.read_text(encoding="utf-8"))
+                for a in ld.get("assets") or []:
+                    if a.get("path"):
+                        ledger_map[str(Path(a["path"]).resolve())] = a
+            except Exception:
+                pass
+        broll_dir = proj / "assets" / "broll"
+        if not broll_dir.is_dir():
+            continue
+        for media_file in sorted(broll_dir.rglob("*")):
+            if not media_file.is_file():
+                continue
+            ext = media_file.suffix.lower()
+            if ext not in (_VIDEO_EXTS | _IMAGE_EXTS):
+                continue
+            meta = ledger_map.get(str(media_file.resolve())) or {}
+            note = str(meta.get("review_note") or media_file.stem.replace("_", " "))
+            stem_words = [w for w in re.split(r"[_\-\s]+", media_file.stem) if w and w not in ("vid", "img", "broll")]
+            rec = promote_to_local_library(
+                media_file,
+                tags=[*stem_words, *re.findall(r"[\u4e00-\u9fff]{2,6}|[a-zA-Z]{3,}", note)[:8]],
+                description=note,
+                license_name=str(meta.get("license") or "workspace-seed"),
+                creator=str(meta.get("provider") or proj.name),
+            )
+            if rec:
+                if rec.get("kind") == "video":
+                    added_vid += 1
+                else:
+                    added_img += 1
+    return {"videos": added_vid, "images": added_img}
+
+
 _FETCHERS = {
     "local": _fetch_local_library,
     "openverse": _fetch_openverse,
     "wikimedia": _fetch_wikimedia,
+    "nasa": _fetch_nasa,
+    "archive": _fetch_archive,
     "pexels": _fetch_pexels,
     "pixabay": _fetch_pixabay,
     "freesound": _fetch_freesound,
@@ -574,18 +949,19 @@ _FETCHERS = {
 
 def available_providers(kind: str = "image", forced: str | None = None, include_local: bool = True) -> list[str]:
     order = {
-        "image": (["local"] if include_local else []) + ["pexels", "pixabay", "openverse", "wikimedia"],
-        "video": (["local"] if include_local else []) + ["pexels", "pixabay", "wikimedia"],
+        "image": (["local"] if include_local else []) + ["pexels", "pixabay", "openverse", "wikimedia", "nasa"],
+        "video": (["local"] if include_local else []) + ["pexels", "pixabay", "wikimedia", "nasa", "archive"],
         "sfx": (["local"] if include_local else []) + ["freesound"],
     }.get(kind, [])
     if forced:
         order = [forced] if forced in order else []
+    free_providers = {"openverse", "wikimedia", "nasa", "archive"}
     result: list[str] = []
     for p in order:
         if p == "local":
             if list_local_library_assets(kind=kind):
                 result.append(p)
-        elif p in ("openverse", "wikimedia") or bool(get_secret(f"{p.upper()}_API_KEY")):
+        elif p in free_providers or bool(get_secret(f"{p.upper()}_API_KEY")):
             result.append(p)
     return result
 
@@ -597,9 +973,13 @@ def fetch_stock_assets(
     count: int = 4,
     provider: str | None = None,
     min_width: int = _MIN_WIDTH,
-    max_external_failures: int = 2,
+    max_external_failures: int = 3,
+    aggregate: bool = False,
+    extra_queries: list[str] | None = None,
+    auto_promote: bool = False,
+    tags: list[str] | None = None,
 ) -> dict[str, Any]:
-    """拉取指定主题的 B-roll 候选素材并写入 manifest.json（带快速切换与 2 次失败熔断）。"""
+    """拉取指定主题的 B-roll 候选素材并写入 manifest.json（支持跨源聚合扩召回与自动入库共享池）。"""
     if kind not in ("image", "video", "sfx"):
         raise ValueError(f"不支持的素材类型 {kind!r}，可选: image / video / sfx")
     providers = available_providers(kind=kind, forced=provider)
@@ -610,51 +990,113 @@ def fetch_stock_assets(
         )
 
     proj = Path(project_dir).resolve()
-    out_dir = proj / "assets" / "stock" / _slug(query)
-    raw_dir = proj / "assets" / "raw" / _slug(query)
+    slug_main = _slug(query)
+    out_dir = proj / "assets" / "stock" / slug_main
+    raw_dir = proj / "assets" / "raw" / slug_main
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    target_total = max(1, min(int(count), 24))
+    query_variants = list(dict.fromkeys([q.strip() for q in [query, *(extra_queries or [])] if q and q.strip()]))
+
     entries: list[dict[str, Any]] = []
+    seen_sha: set[str] = set()
+    used_providers: list[str] = []
     errors: list[str] = []
     ext_failures = 0
 
-    for name in providers:
-        try:
-            entries = _FETCHERS[name](
-                query,
-                kind,
-                max(1, min(int(count), 10)),
-                out_dir,
-                get_secret(f"{name.upper()}_API_KEY") if name not in ("local", "openverse", "wikimedia") else "",
-                min_width,
-                raw_dir,
-            )
-        except Exception as exc:
-            errors.append(f"{name}: {exc}")
-            if name != "local":
-                ext_failures += 1
-                if ext_failures >= max_external_failures:
-                    break
-            continue
-        if entries:
+    for q_idx, q_str in enumerate(query_variants):
+        if len(entries) >= target_total:
             break
-        if name != "local":
-            ext_failures += 1
-            if ext_failures >= max_external_failures:
+        q_sub_dir = out_dir if q_idx == 0 else (out_dir / f"alt_{q_idx}_{_slug(q_str)[:24]}")
+        q_sub_dir.mkdir(parents=True, exist_ok=True)
+
+        for name in providers:
+            need = target_total - len(entries)
+            if need <= 0:
                 break
+            # 本地库仅支持中英标签匹配，外部英文免 Key 源优先用英文变体词提高命中率
+            if name in ("openverse", "wikimedia", "nasa", "archive") and re.search(r"[\u4e00-\u9fff]", q_str) and len(query_variants) > 1:
+                english_alts = [v for v in query_variants if not re.search(r"[\u4e00-\u9fff]", v)]
+                if english_alts and q_str not in english_alts:
+                    continue
+            prov_dir = q_sub_dir if not aggregate else (q_sub_dir / name)
+            prov_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                batch = _FETCHERS[name](
+                    q_str,
+                    kind,
+                    max(1, min(need, 12)),
+                    prov_dir,
+                    get_secret(f"{name.upper()}_API_KEY") if name not in ("local", "openverse", "wikimedia", "nasa", "archive") else "",
+                    min_width,
+                    raw_dir,
+                )
+            except Exception as exc:
+                errors.append(f"{name}({q_str}): {exc}")
+                if name != "local":
+                    ext_failures += 1
+                    if ext_failures >= max_external_failures and not entries:
+                        break
+                continue
+
+            if batch:
+                added_here = 0
+                for item in batch:
+                    fp = Path(item["file"])
+                    if not fp.is_file():
+                        continue
+                    digest = _sha256_path(fp)
+                    if digest in seen_sha:
+                        continue
+                    seen_sha.add(digest)
+                    item["sha256"] = digest
+                    item["matched_query"] = q_str
+                    entries.append(item)
+                    added_here += 1
+                    if auto_promote and name != "local" and kind in ("image", "video"):
+                        promote_to_local_library(
+                            fp,
+                            tags=list(dict.fromkeys([query, q_str, *(tags or [])])),
+                            description=str(item.get("title") or query),
+                            license_name=str(item.get("license") or name),
+                            creator=str(item.get("creator") or name),
+                            source=str(item.get("source") or ""),
+                        )
+                    if len(entries) >= target_total:
+                        break
+                if added_here > 0 and name not in used_providers:
+                    used_providers.append(name)
+                if not aggregate and entries:
+                    break
+            else:
+                if name != "local":
+                    ext_failures += 1
+                    if ext_failures >= max_external_failures and not entries:
+                        break
+        if not aggregate and entries:
+            break
 
     if not entries:
         raise RuntimeError(
-            f"未找到 {query!r} ({kind}) 候选素材（快速熔断已触发），已尝试 {providers}，错误: {'; '.join(errors) or '无命中'}"
+            f"未找到 {query!r} ({kind}) 候选素材，已尝试 {providers}，错误: {'; '.join(errors) or '无命中'}"
         )
 
+    primary_prov = "+".join(used_providers) if len(used_providers) > 1 else entries[0]["provider"]
     manifest_path = out_dir / "manifest.json"
-    payload = {"query": query, "kind": kind, "provider": entries[0]["provider"], "candidates": entries}
+    payload = {
+        "query": query,
+        "query_variants": query_variants,
+        "kind": kind,
+        "provider": primary_prov,
+        "providers_used": used_providers,
+        "candidates": entries,
+    }
     manifest_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     return {
         "dir": str(out_dir),
         "manifest": str(manifest_path),
-        "provider": entries[0]["provider"],
+        "provider": primary_prov,
+        "providers_used": used_providers,
         "count": len(entries),
         "candidates": entries,
     }

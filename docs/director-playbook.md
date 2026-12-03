@@ -1,6 +1,6 @@
 # AI 口播高完播率导演逻辑手册（Director Playbook）
 
-本手册提炼自高完播率爆款 AI 科普/效率实测短视频的底层编排逻辑，用于指导后续所有口播成片从 `subtitles.json` 到 `storyboard.json` 的衍生设计，**只学可复用的导演思维与视觉节奏，不局限单一固定配色或固定文案**。
+本手册提炼自高完播率爆款 AI 科普/财经商业/造物实测长短视频的底层编排逻辑，用于指导后续所有口播成片从 `subtitles.json` 到 `storyboard.json` 的衍生设计。**关于色彩收束（60-30-10 单强调色）、消灭网页监控顶栏、奶油柔焦实拍底纹、4.5:1 巨物字体极差与四大高定审美母版（`editorial_mono` / `wallstreet_gold` / `cinema_atelier` / `cyber_prism`），须同时遵守 [aesthetic-bible.md](aesthetic-bible.md)。**
 
 ---
 
@@ -37,7 +37,7 @@
 
 ---
 
-## 二、10 大可衍生叙事镜头原语映射表
+## 二、16 大可衍生叙事镜头原语映射表（2D 叙事 + 高阶 3D 空间与聚合）
 
 | 文案语义场景 | 推荐模板 (`template`) | 推荐色温 (`theme`) | 核心动效参数 | 典型配对微音效 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -51,3 +51,11 @@
 | 扫描采集 -> 结构化入库填表 | `radar_to_sheet` | `light` | `source_title`, `comments`, `scan_at`, `sheet_title`, `headers`, `rows`, `rows_at` | `scan_ping` + `tick_roll` |
 | 多条原则 / 多类人群 / 风控清单 | `split_showcase` | `light` / `dark` | `heading`, `tabs: [{tag,title,status,desc}]`, `beats` | `pop_card` + `ui_click` |
 | 核心量化成果 / 大数字滚动对比 | `counter_equation` | `dark` | `eyebrow`, `prefix`, `target_num`, `suffix`, `roll_dur`, `chips`, `beats` | `tick_roll`×N + `highlight_chime` |
+| **3D 环绕星环 / 多智能体或产品矩阵** | `orbit_3d_ring` | `dark` / `light` | `core_label`, `cards[{tag,title,stat,image}]`, `focus_index`, `focus_at`, `layout("full"\|"right")` | `scan_ping` + `highlight_chime` |
+| **海量碎片素材高速滚动 -> 中心光爆聚合** | `scroll_converge` | `dark` / `light` | `tiles[{tag,title,meta,image}]`, `converge_at`, `hero{title,metric_num,tags,image}` | `swoosh_reverse` + `riser_hit` |
+| **3D 纵深悬浮素材墙 / 全景能力巡礼** | `stage_wall_3d` | `dark` / `light` | `cols(2\|3)`, `items[{code,tag,stat,title,image}]`, `focus_at`, `focus_indices`, `counter_val` | `soft_thud` |
+| **3D 粒子流光形变（球体->双螺旋->巨字凝聚）** | `particle_converge` | `dark` / `light` | `converge_at`, `target_num` / `hero_text`, `suffix`, `subtitle`, `chips` | `riser_hit` |
+| **3D 立体洗牌 / 扇形展开逐张翻牌揭晓** | `deck_shuffle_3d` | `dark` / `light` | `cards[{no,badge,stat,title,desc}]`, `fan_at`, `flip_at` | `paper_rustle` -> `wood_tap` -> `highlight_chime` |
+| **多源光束汇入 3D 棱镜核心 -> 成品裂变矩阵** | `beam_hub_matrix` | `dark` / `light` | `sources[{icon,name,sub}]`, `hub{name,metric}`, `outputs[{tag,title,badge}]`, `beats` | `scan_ping` + `highlight_chime` |
+
+> **本地交互式预览画廊**：直接打开 `templates/showcase_3d.html`，可实时切换上述 6 大 3D 与滚动聚合原语、预览深浅色温/右侧真人分屏/透明叠层效果并一键复制 `storyboard.json` 配置。

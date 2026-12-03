@@ -424,19 +424,19 @@ def _eval_person_state(timeline: list[dict[str, Any]], t: float) -> dict[str, An
 
 
 class _MaskCache:
-    """缓存 2x 超采样抗锯齿圆角遮罩与描边图，避免每帧重绘。"""
+    """缓存 2x 超采样抗锯齿圆角遮罩、玻璃高光细边与高斯弥散投影图，避免每帧重绘。"""
 
     def __init__(self) -> None:
-        self._cache: dict[tuple[int, int, int, int], tuple[np.ndarray, np.ndarray]] = {}
+        self._cache: dict[tuple[int, int, int, int], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
 
-    def get(self, w: int, h: int, r: int, border_px: int = 6) -> tuple[np.ndarray, np.ndarray]:
+    def get(self, w: int, h: int, r: int, border_px: int = 2) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         key = (w, h, min(r, w // 2, h // 2), border_px)
         if key in self._cache:
             return self._cache[key]
 
         rw, rh, rr, bp = key
         ss = 2
-        pad = bp + 2
+        pad = 28  # 充足外扩以容纳大半径高斯弥散环境投影
         mw, mh = rw + pad * 2, rh + pad * 2
 
         # 填充遮罩
@@ -449,31 +449,45 @@ class _MaskCache:
         )
         fill_mask = np.array(fill_hi.resize((mw, mh), Image.Resampling.LANCZOS), dtype=np.float32) / 255.0
 
-        # 外边框遮罩
+        # 降采样 1/4 高斯柔和弥散环境阴影遮罩（视觉完全等价，速度提升 ~12x）
+        sw_m = max(8, mw // 4)
+        sh_m = max(8, mh // 4)
+        sm = cv2.resize(fill_mask, (sw_m, sh_m), interpolation=cv2.INTER_AREA)
+        sm = cv2.GaussianBlur(sm, (0, 0), 2.8)
+        shadow_mask = cv2.resize(sm, (mw, mh), interpolation=cv2.INTER_LINEAR)
+
+        # 极细玻璃高光边遮罩（Hairline Specular Rim）
         stroke_hi = Image.new("L", (mw * ss, mh * ss), 0)
-        d_stroke = ImageDraw.Draw(stroke_hi)
-        d_stroke.rounded_rectangle(
-            [pad * ss, pad * ss, (pad + rw) * ss - 1, (pad + rh) * ss - 1],
-            radius=rr * ss,
-            outline=255,
-            width=bp * ss,
-        )
+        if bp > 0:
+            d_stroke = ImageDraw.Draw(stroke_hi)
+            d_stroke.rounded_rectangle(
+                [pad * ss, pad * ss, (pad + rw) * ss - 1, (pad + rh) * ss - 1],
+                radius=rr * ss,
+                outline=255,
+                width=bp * ss,
+            )
         stroke_mask = np.array(stroke_hi.resize((mw, mh), Image.Resampling.LANCZOS), dtype=np.float32) / 255.0
 
-        # 控制缓存容量
-        if len(self._cache) > 64:
+        if len(self._cache) > 256:
             self._cache.clear()
-        self._cache[key] = (fill_mask, stroke_mask)
-        return fill_mask, stroke_mask
+        self._cache[key] = (fill_mask, stroke_mask, shadow_mask)
+        return fill_mask, stroke_mask, shadow_mask
 
 
 class _SubtitleRenderer:
-    """使用 PIL 渲染并缓存当前字幕透明图层。"""
+    """使用 PIL 渲染高定双模字幕图层（pill 无描边深邃胶囊 / cinema 无框电影光学暗托）。"""
 
-    def __init__(self, canvas_w: int, canvas_h: int, font_path: str = DEFAULT_FONT_PATH) -> None:
+    def __init__(
+        self,
+        canvas_w: int,
+        canvas_h: int,
+        font_path: str = DEFAULT_FONT_PATH,
+        style: str = "pill",
+    ) -> None:
         self.canvas_w = canvas_w
         self.canvas_h = canvas_h
-        self.font_size = 42
+        self.style = style if style in ("pill", "cinema") else "pill"
+        self.font_size = 41 if self.style == "pill" else 43
         if Path(font_path).is_file():
             self.font = ImageFont.truetype(font_path, self.font_size)
         else:
@@ -492,30 +506,80 @@ class _SubtitleRenderer:
             tw = bbox[2] - bbox[0]
             th = bbox[3] - bbox[1]
 
-            pad_x = 24
-            pad_y = 18
-            bw = tw + pad_x * 2
-            bh = th + pad_y * 2
+            if self.style == "cinema":
+                pad_x = 48
+                pad_y = 26
+                bw = tw + pad_x * 2
+                bh = th + pad_y * 2
+                # 先生成柔和暗雾衬底，再绘纯白锐利电影字幕
+                glow_l = np.zeros((bh, bw), dtype=np.float32)
+                cv2.ellipse(
+                    glow_l,
+                    (bw // 2, bh // 2 + 4),
+                    (max(20, tw // 2 + 24), max(14, th // 2 + 14)),
+                    0.0,
+                    0.0,
+                    360.0,
+                    0.56,
+                    -1,
+                )
+                glow_l = cv2.GaussianBlur(glow_l, (0, 0), 14.0)
+                mist = Image.fromarray(np.clip(glow_l * 255.0, 0, 255).astype(np.uint8), mode="L")
+                img = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
+                black_bg = Image.new("RGBA", (bw, bh), (6, 7, 10, 255))
+                img.paste(black_bg, (0, 0), mask=mist)
+                draw = ImageDraw.Draw(img)
+                tx = pad_x - bbox[0]
+                ty = pad_y - bbox[1]
+                draw.text(
+                    (tx, ty),
+                    text,
+                    font=self.font,
+                    fill=(250, 250, 250, 255),
+                    stroke_width=2,
+                    stroke_fill=(8, 9, 12, 220),
+                )
+                bottom_margin = 44
+            else:
+                pad_x = 30
+                pad_y = 15
+                sh_pad = 12
+                box_w = tw + pad_x * 2
+                box_h = th + pad_y * 2
+                bw = box_w + sh_pad * 2
+                bh = box_h + sh_pad * 2
 
-            img = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
-            draw = ImageDraw.Draw(img)
-            draw.rounded_rectangle(
-                [0, 0, bw - 1, bh - 1],
-                radius=14,
-                fill=(15, 17, 23, 236),
-                outline=(255, 255, 255, 48),
-                width=2,
-            )
-            tx = pad_x - bbox[0]
-            ty = pad_y - bbox[1]
-            draw.text((tx, ty), text, font=self.font, fill=(255, 255, 255, 255))
+                # 胶囊柔和底影 + 纯正深炭黑无白边胶囊（对标百万播放研报风）
+                sh_mask = Image.new("L", (bw, bh), 0)
+                ImageDraw.Draw(sh_mask).rounded_rectangle(
+                    [sh_pad, sh_pad + 4, sh_pad + box_w - 1, sh_pad + box_h + 3],
+                    radius=18,
+                    fill=96,
+                )
+                sh_arr = cv2.GaussianBlur(np.array(sh_mask, dtype=np.float32), (0, 0), 5.0)
+                img = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
+                img.paste(
+                    Image.new("RGBA", (bw, bh), (0, 0, 0, 255)),
+                    (0, 0),
+                    mask=Image.fromarray(np.clip(sh_arr, 0, 255).astype(np.uint8), mode="L"),
+                )
+                draw = ImageDraw.Draw(img)
+                draw.rounded_rectangle(
+                    [sh_pad, sh_pad, sh_pad + box_w - 1, sh_pad + box_h - 1],
+                    radius=18,
+                    fill=(10, 11, 14, 240),
+                )
+                tx = sh_pad + pad_x - bbox[0]
+                ty = sh_pad + pad_y - bbox[1]
+                draw.text((tx, ty), text, font=self.font, fill=(250, 250, 252, 255))
+                bottom_margin = 42
 
             rgba = np.array(img, dtype=np.uint8)
             bgr = rgba[:, :, [2, 1, 0]].astype(np.float32)
             alpha = (rgba[:, :, 3:4].astype(np.float32)) / 255.0
 
             x0 = max(0, (self.canvas_w - bw) // 2)
-            y0 = max(0, self.canvas_h - 54 - bh)
+            y0 = max(0, self.canvas_h - bottom_margin - bh)
             self._last_text = text
             self._last_patch = (x0, y0, bgr, alpha)
 
@@ -583,7 +647,7 @@ def _composite_person(
 
     rw = max(2, int(round(w)))
     rh = max(2, int(round(h)))
-    interp = cv2.INTER_AREA if (rw < (ix1 - ix0) and rh < (iy1 - iy0)) else cv2.INTER_LANCZOS4
+    interp = cv2.INTER_AREA if (rw < (ix1 - ix0) and rh < (iy1 - iy0)) else cv2.INTER_CUBIC
     person_resized = cv2.resize(crop_img, (rw, rh), interpolation=interp)
 
     # 纯全屏状态下直接铺在底图之上（调用方随后会补回顶栏）
@@ -591,22 +655,21 @@ def _composite_person(
         canvas[:] = person_resized
         return
 
-    border_px = 6
-    pad = border_px + 2
-    fill_mask, stroke_mask = mask_cache.get(rw, rh, int(round(radius)), border_px=border_px)
+    border_px = 2
+    pad = 28
+    ri = int(round(radius))
+    fill_mask, stroke_mask, shadow_mask = mask_cache.get(rw, rh, ri, border_px=border_px)
     mh, mw = fill_mask.shape
 
-    px0 = int(round(x)) - pad
-    py0 = int(round(y)) - pad
+    xi = int(round(x))
+    yi = int(round(y))
+    px0 = xi - pad
+    py0 = yi - pad
 
-    # 人物图嵌入到 (mh, mw) 缓冲中
-    person_padded = np.zeros((mh, mw, 3), dtype=np.float32)
-    person_padded[pad : pad + rh, pad : pad + rw] = person_resized.astype(np.float32)
-
-    # 先在略微偏移位置铺一层柔和投影
+    # 先铺高斯柔和弥散环境阴影，告别生硬偏移方影
     if pip_w > 0.05:
-        sx0 = px0 + 6
-        sy0 = py0 + 10
+        sx0 = px0
+        sy0 = py0 + 14
         dx0 = max(0, sx0)
         dy0 = max(0, sy0)
         dx1 = min(cw, sx0 + mw)
@@ -616,11 +679,10 @@ def _composite_person(
             my0 = dy0 - sy0
             mx1 = mx0 + (dx1 - dx0)
             my1 = my0 + (dy1 - dy0)
-            sh_alpha = (fill_mask[my0:my1, mx0:mx1, None] * (0.24 * pip_w * alpha_w))
+            sh_alpha = shadow_mask[my0:my1, mx0:mx1, None] * (0.34 * pip_w * alpha_w)
             roi_s = canvas[dy0:dy1, dx0:dx1].astype(np.float32)
-            canvas[dy0:dy1, dx0:dx1] = np.clip(roi_s * (1.0 - sh_alpha), 0, 255).astype(np.uint8)
+            canvas[dy0:dy1, dx0:dx1] = (roi_s * (1.0 - sh_alpha)).astype(np.uint8)
 
-    # 计算有效画布交集，混合人物与自适应描边
     dx0 = max(0, px0)
     dy0 = max(0, py0)
     dx1 = min(cw, px0 + mw)
@@ -628,27 +690,73 @@ def _composite_person(
     if dx1 <= dx0 or dy1 <= dy0:
         return
 
+    # 极速不透明路径（95%+ 的稳定主讲帧）：内部人像区域零浮点直贴，仅对四边薄带做圆角与玻璃高光边抗锯齿混合
+    if alpha_w >= 0.995 and xi >= 0 and yi >= 0 and xi + rw <= cw and yi + rh <= ch and rw > ri * 2 + 12 and rh > ri * 2 + 12:
+        band = ri + 6
+        tone = state.get("border_tone", "auto")
+        if tone == "gold":
+            border_col = np.array([105.0, 195.0, 238.0], dtype=np.float32)
+        else:
+            if tone == "auto":
+                is_dark_bg = float(np.mean(canvas[dy0 : min(dy1, dy0 + 16), dx0 : min(dx1, dx0 + 32)])) < 110.0
+            else:
+                is_dark_bg = (tone == "light")
+            border_col = np.array([248.0, 248.0, 252.0] if is_dark_bg else [28.0, 30.0, 36.0], dtype=np.float32)
+
+        in_x0, in_y0 = xi + band, yi + band
+        in_x1, in_y1 = xi + rw - band, yi + rh - band
+        canvas[in_y0:in_y1, in_x0:in_x1] = person_resized[in_y0 - yi : in_y1 - yi, in_x0 - xi : in_x1 - xi]
+
+        s_weight = 0.32 * pip_w
+
+        def _blend_p_strip(sy0_: int, sy1_: int, sx0_: int, sx1_: int) -> None:
+            if sy1_ <= sy0_ or sx1_ <= sx0_:
+                return
+            lmx0, lmy0 = sx0_ - px0, sy0_ - py0
+            lmx1, lmy1 = sx1_ - px0, sy1_ - py0
+            af_s = fill_mask[lmy0:lmy1, lmx0:lmx1, None]
+            roi_s = canvas[sy0_:sy1_, sx0_:sx1_].astype(np.float32)
+            fg_s = np.zeros_like(roi_s)
+            fx0, fy0 = max(sx0_, xi), max(sy0_, yi)
+            fx1, fy1 = min(sx1_, xi + rw), min(sy1_, yi + rh)
+            if fx1 > fx0 and fy1 > fy0:
+                fg_s[fy0 - sy0_ : fy1 - sy0_, fx0 - sx0_ : fx1 - sx0_] = person_resized[fy0 - yi : fy1 - yi, fx0 - xi : fx1 - xi]
+            out_s = roi_s * (1.0 - af_s) + fg_s * af_s
+            if s_weight > 0.005:
+                as_s = stroke_mask[lmy0:lmy1, lmx0:lmx1, None] * s_weight
+                out_s = out_s * (1.0 - as_s) + border_col * as_s
+            canvas[sy0_:sy1_, sx0_:sx1_] = np.clip(out_s, 0, 255).astype(np.uint8)
+
+        _blend_p_strip(dy0, in_y0, dx0, dx1)
+        _blend_p_strip(in_y1, dy1, dx0, dx1)
+        _blend_p_strip(in_y0, in_y1, dx0, in_x0)
+        _blend_p_strip(in_y0, in_y1, in_x1, dx1)
+        return
+
+    # 人物图嵌入到 (mh, mw) 缓冲中（过渡/透明帧兜底路径）
+    person_padded = np.zeros((mh, mw, 3), dtype=np.float32)
+    person_padded[pad : pad + rh, pad : pad + rw] = person_resized.astype(np.float32)
+
     mx0 = dx0 - px0
     my0 = dy0 - py0
     mx1 = mx0 + (dx1 - dx0)
     my1 = my0 + (dy1 - dy0)
 
     alpha_f = fill_mask[my0:my1, mx0:mx1, None] * alpha_w
-    alpha_s = stroke_mask[my0:my1, mx0:mx1, None] * pip_w * alpha_w
+    alpha_s = stroke_mask[my0:my1, mx0:mx1, None] * (0.32 * pip_w * alpha_w)
 
     roi = canvas[dy0:dy1, dx0:dx1].astype(np.float32)
     fg = person_padded[my0:my1, mx0:mx1]
     out = roi * (1.0 - alpha_f) + fg * alpha_f
     tone = state.get("border_tone", "auto")
     if tone == "gold":
-        border_col = np.array([81.0, 196.0, 245.0], dtype=np.float32)
+        border_col = np.array([105.0, 195.0, 238.0], dtype=np.float32)
     else:
         if tone == "auto":
             is_dark_bg = float(np.mean(roi)) < 110.0
         else:
             is_dark_bg = (tone == "light")
-        # 暗底自动切换冷紫银高光边框，浅底用深黑边框（BGR）
-        border_col = np.array([250.0, 175.0, 145.0] if is_dark_bg else [17.0, 17.0, 17.0], dtype=np.float32)
+        border_col = np.array([248.0, 248.0, 252.0] if is_dark_bg else [28.0, 30.0, 36.0], dtype=np.float32)
     out = out * (1.0 - alpha_s) + border_col * alpha_s
     canvas[dy0:dy1, dx0:dx1] = np.clip(out, 0, 255).astype(np.uint8)
 
@@ -790,7 +898,10 @@ def export_stills(
     cw = int(meta.get("width", DEFAULT_WIDTH))
     ch = int(meta.get("height", DEFAULT_HEIGHT))
     fps = int(meta.get("fps", DEFAULT_FPS))
-    topbar_h = int(meta.get("topbar_height", TOP_BAR_HEIGHT))
+    aesthetic = str(meta.get("aesthetic", "saas_violet")).strip().lower()
+    default_tb = 0 if (aesthetic == "cinema_atelier" or meta.get("chrome") == "none") else TOP_BAR_HEIGHT
+    topbar_h = int(meta.get("topbar_height", default_tb))
+    sub_style = str(meta.get("subtitle_style") or ("cinema" if aesthetic == "cinema_atelier" else "pill")).lower()
     face = meta.get("face") or {"cx": 0.5, "cy": 0.4, "size": 0.55}
     stage_html_path = _resolve_stage_html(proj, storyboard)
     info = probe_video(cut_path)
@@ -800,7 +911,7 @@ def export_stills(
     valid_times = [round(_clamp(t, 0.0, max(0.0, duration - 0.04)), 3) for t in times]
     timeline = _build_person_timeline(storyboard, src_w, src_h, cw, ch, topbar_h=topbar_h)
     mask_cache = _MaskCache()
-    sub_renderer = _SubtitleRenderer(cw, ch)
+    sub_renderer = _SubtitleRenderer(cw, ch, style=sub_style)
     media_track = MediaClipTrack(
         proj,
         storyboard,
@@ -822,6 +933,7 @@ def export_stills(
         use_cache=use_cache,
         stage_html_path=stage_html_path,
         transparent_intervals=media_track.bg_dim_intervals(),
+        base_dir=proj,
     )
     saved: list[Path] = []
 
@@ -893,7 +1005,56 @@ def _rawvideo_decode_cmd(ffmpeg_bin: str, cut_path: Path, fps: int) -> list[str]
     ]
 
 
+_ENCODER_CACHE: dict[str, tuple[str, list[str]]] = {}
+
+
+def _resolve_h264_encoder(ffmpeg_bin: str, fast: bool = False) -> tuple[str, list[str]]:
+    """自动探测本机可用硬件 H.264 编码器（NVENC/QSV/AMF），不可用时优雅回退 libx264。"""
+    cache_key = f"{ffmpeg_bin}:{'fast' if fast else 'std'}"
+    if cache_key in _ENCODER_CACHE:
+        return _ENCODER_CACHE[cache_key]
+
+    candidates = [
+        ("h264_nvenc", ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "21" if fast else "19"]),
+        ("h264_qsv", ["-c:v", "h264_qsv", "-preset", "veryfast" if fast else "fast", "-global_quality", "22" if fast else "20"]),
+        ("h264_amf", ["-c:v", "h264_amf", "-quality", "speed" if fast else "balanced", "-qp_i", "20", "-qp_p", "20"]),
+    ]
+    for name, args in candidates:
+        try:
+            proc = subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-hide_banner",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=c=black:s=320x240:d=0.1",
+                    "-pix_fmt",
+                    "yuv420p",
+                    *args,
+                    "-f",
+                    "null",
+                    "-",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=8,
+            )
+            if proc.returncode == 0:
+                _ENCODER_CACHE[cache_key] = (name, args)
+                return name, args
+        except Exception:
+            continue
+
+    fallback = ("libx264", ["-c:v", "libx264", "-preset", "veryfast" if fast else "fast", "-crf", "20"])
+    _ENCODER_CACHE[cache_key] = fallback
+    return fallback
+
+
 def _stage_encode_cmd(ffmpeg_bin: str, cw: int, ch: int, fps: int, out_path: Path) -> list[str]:
+    _, enc_args = _resolve_h264_encoder(ffmpeg_bin, fast=True)
     return [
         ffmpeg_bin,
         "-y",
@@ -911,12 +1072,7 @@ def _stage_encode_cmd(ffmpeg_bin: str, cw: int, ch: int, fps: int, out_path: Pat
         "-i",
         "-",
         "-an",
-        "-c:v",
-        "libx264",
-        "-preset",
-        "veryfast",
-        "-crf",
-        "20",
+        *enc_args,
         "-pix_fmt",
         "yuv420p",
         str(out_path),
@@ -981,6 +1137,7 @@ def export_clean_stage_video(
                 use_cache=use_cache,
                 stage_html_path=stage_html_path,
                 transparent_intervals=media_track.bg_dim_intervals(),
+                base_dir=proj,
             )
             last_src: np.ndarray | None = None
             for t, gfx_frame in zip(times, gfx_iter):
@@ -1035,7 +1192,10 @@ def render_final_video(
     cw = int(meta.get("width", DEFAULT_WIDTH))
     ch = int(meta.get("height", DEFAULT_HEIGHT))
     fps = int(meta.get("fps", DEFAULT_FPS))
-    topbar_h = int(meta.get("topbar_height", TOP_BAR_HEIGHT))
+    aesthetic = str(meta.get("aesthetic", "saas_violet")).strip().lower()
+    default_tb = 0 if (aesthetic == "cinema_atelier" or meta.get("chrome") == "none") else TOP_BAR_HEIGHT
+    topbar_h = int(meta.get("topbar_height", default_tb))
+    sub_style = str(meta.get("subtitle_style") or ("cinema" if aesthetic == "cinema_atelier" else "pill")).lower()
     face = meta.get("face") or {"cx": 0.5, "cy": 0.4, "size": 0.55}
     stage_html_path = _resolve_stage_html(proj, storyboard)
 
@@ -1047,7 +1207,7 @@ def render_final_video(
 
     timeline = _build_person_timeline(storyboard, src_w, src_h, cw, ch, topbar_h=topbar_h)
     mask_cache = _MaskCache()
-    sub_renderer = _SubtitleRenderer(cw, ch)
+    sub_renderer = _SubtitleRenderer(cw, ch, style=sub_style)
     media_track = MediaClipTrack(
         proj,
         storyboard,
@@ -1086,7 +1246,9 @@ def render_final_video(
         f"总峰值 {audio_report['peak_level']}"
     )
 
-    # 2. 启动解码管道与双路编码管道（成品 final.mp4 + 纯净舞台底轨 stage_clean.mp4）
+    # 2. 启动解码管道与双路编码管道（成品 final.mp4 + 纯净舞台底轨 stage_clean.mp4，自动硬件加速编码）
+    enc_name, enc_args = _resolve_h264_encoder(ffmpeg_bin, fast=False)
+    print(f"[compose] 视频编码器已就绪: {enc_name}")
     dec_cmd = _rawvideo_decode_cmd(ffmpeg_bin, cut_path, fps)
     enc_cmd = [
         ffmpeg_bin,
@@ -1110,12 +1272,7 @@ def render_final_video(
         "0:v",
         "-map",
         "1:a:0",
-        "-c:v",
-        "libx264",
-        "-preset",
-        "medium",
-        "-crf",
-        "20",
+        *enc_args,
         "-pix_fmt",
         "yuv420p",
         "-c:a",
@@ -1151,6 +1308,7 @@ def render_final_video(
                 use_cache=use_cache,
                 stage_html_path=stage_html_path,
                 transparent_intervals=media_track.bg_dim_intervals(),
+                base_dir=proj,
             )
 
             last_src_frame: np.ndarray | None = None
