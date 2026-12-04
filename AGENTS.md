@@ -35,6 +35,6 @@
 - **预处理与粗剪**：`src/koubo/{probe,silence,asr,face,roughcut}.py`（支持 `--srt` 剪映快车道、`--hotwords` 热词、YuNet 自动人脸定位）
 - **策划与低耗骨架**：`src/koubo/{lookdev,matcher,planner,schema,scaffold}.py`（风格预演、自有优先匹配、分镜表、51 套原语精确 Schema、合规底稿生成）
 - **视觉与剪映合成**：`src/koubo/{media,stock,receipts,graphics,compose,jianying,studio}.py`（亚像素推镜、2× DPI 网页取证、共享舞台+插件渲染、多轨草稿、本地工作台）
-- **音频与音效**：`src/koubo/{audio,sfx}.py`（降噪母带、BGM 闪避、36 槽实录、Sound Skill 多源检索质检、三路独立音轨 `stems/`）
+- **音频与配音音效**：`src/koubo/{tts,audio,sfx}.py`（豆包 Seed Audio 1.5 纯人声配音与分镜时间轴同步、自适应降噪/纯净干声母带、BGM 闪避、36 槽实录、Sound Skill 多源检索质检、三路独立音轨 `stems/`）
 - **台账与 8 维 QA**：`src/koubo/{ledger,qa}.py`（SHA-256 防复用、精修门禁、8 维长/短片 QA、`assets_sheet.jpg` 与 `contact_sheet.jpg/html`）
 - **参考库（按需检索，禁止整库读入）**：`docs/{aesthetic-bible,director-playbook}.md`、`skills/sound/SKILL.md`、`vendor/`（已 `.gitignore`）

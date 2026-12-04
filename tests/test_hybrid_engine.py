@@ -20,7 +20,7 @@ SRC_DIR = ROOT_DIR / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from koubo import audio, compose, jianying, ledger, media, qa, receipts, stock  # noqa: E402
+from koubo import audio, compose, jianying, ledger, media, qa, receipts, stock, tts  # noqa: E402
 from koubo.config import resolve_ffmpeg_binaries  # noqa: E402
 
 
@@ -1469,6 +1469,86 @@ class HybridEngineTest(unittest.TestCase):
         # 再次直接调用 generate_assets_sheet 确认中文路径素材兼容
         as_res = generate_assets_sheet(self.proj)
         self.assertEqual(as_res["count"], 2)
+
+    def test_tts_module_helpers_and_studio_clean_voice_mastering(self) -> None:
+        """验证豆包 Seed Audio 配音工具函数、分镜字符级时间轴重映射与纯净干声自动免降噪路径。"""
+        # 1. 音色别名与纯人声提示词约束
+        ref_url, label = tts.resolve_voice_reference("yunzhou")
+        self.assertEqual(ref_url, "speaker://zh_male_m191_uranus_bigtts")
+        self.assertIn("云舟", label)
+
+        custom_ref, _ = tts.resolve_voice_reference("S_demo_clone_01")
+        self.assertEqual(custom_ref, "speaker://S_demo_clone_01")
+
+        prompt = tts.build_clean_voice_prompt("第一句测试\n第二句收尾", style="blogger_sharp")
+        self.assertIn("禁止任何背景音乐", prompt)
+        self.assertIn("第一句测试，第二句收尾。", prompt)
+
+        # 2. SRT 时间轴平移与字符级分镜重映射（含合并拆句场景）
+        shifted = tts.shift_srt_text("1\n00:00:00,500 --> 00:00:02,000\n测试字幕\n", -0.3)
+        self.assertIn("00:00:00,200 --> 00:00:01,700", shifted)
+
+        old_subs = [
+            {"start": 0.0, "end": 2.0, "text": "为什么刷手机停不下来"},
+            {"start": 2.0, "end": 4.0, "text": "干货宁可纯干声"},
+            {"start": 4.0, "end": 6.0, "text": "截屏存好三步自查"},
+        ]
+        new_subs = [
+            {"start": 0.0, "end": 2.6, "text": "为什么刷手机停不下来"},
+            {"start": 2.8, "end": 5.4, "text": "干货宁可纯干声，截屏存好三步自查"},
+        ]
+        sb = {
+            "chapters": [{"name": "开头", "start": 0.0}, {"name": "纯干声", "start": 2.0}],
+            "media_clips": [{"id": "c1", "start": 0.0, "end": 2.0}, {"id": "c2", "start": 2.0, "end": 4.0}],
+            "scenes": [
+                {"start": 0.0, "end": 2.0, "data": {"setup_at": [0.5], "punch_at": 1.5}},
+                {"start": 4.0, "end": 6.0, "data": {}},
+            ],
+            "audio": {
+                "bgm_segments": [{"start": 0.0, "end": 2.0}, {"start": 4.0, "end": 6.0}],
+                "sfx_cues": [{"t": 2.0, "name": "pop_card"}],
+            },
+        }
+        remapped = tts.remap_storyboard_timings(sb, old_subs, new_subs, old_duration=6.0, new_duration=5.6)
+        self.assertEqual(remapped["scenes"][0]["start"], 0.0)
+        self.assertEqual(remapped["scenes"][-1]["end"], 5.6)
+        self.assertGreater(remapped["audio"]["bgm_segments"][0]["end"], 2.3)
+        self.assertLess(remapped["audio"]["bgm_segments"][0]["end"], 3.4)
+        self.assertGreater(remapped["audio"]["sfx_cues"][0]["t"], 2.3)
+
+        # 3. 录音棚/大模型纯净干声（底噪 < -62dB）必须触发 auto_studio_clean，不误跑谱减降噪
+        sr = audio.SAMPLE_RATE
+        dur = 5.0
+        n = int(dur * sr)
+        t = np.arange(n, dtype=np.float64) / sr
+        speech_mask = np.zeros(n, dtype=np.float64)
+        for st, ed in ((0.4, 1.8), (2.4, 4.2)):
+            speech_mask[int(st * sr) : int(ed * sr)] = 1.0
+        clean_voice = speech_mask * (
+            0.14 * np.sin(2.0 * np.pi * 200.0 * t)
+            + 0.08 * np.sin(2.0 * np.pi * 520.0 * t)
+            + 0.04 * np.sin(2.0 * np.pi * 1600.0 * t)
+        )
+        wav_clean = self.proj / "studio_clean_voice.wav"
+        audio._write_stereo_wav(wav_clean, np.column_stack([clean_voice, clean_voice]).astype(np.float32), sr)
+        mastered, vm = audio.extract_mastered_voice(wav_clean, duration=dur, return_metrics=True)
+        self.assertEqual(vm["denoise_mode"], "auto_studio_clean")
+        self.assertGreater(vm["mastered"]["snr_db"], 45.0)
+        self.assertGreater(vm["mastered"]["speech_rms_db"], -17.0)
+        self.assertLess(vm["mastered"]["speech_rms_db"], -14.0)
+        self.assertLessEqual(float(np.max(np.abs(mastered))), 0.92)
+
+        # 4. CLI `make_video.py tts voices --json` 冒烟校验
+        proc = subprocess.run(
+            [sys.executable, str(ROOT_DIR / "make_video.py"), "tts", "voices", "--json"],
+            cwd=str(ROOT_DIR),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+        )
+        payload = json.loads(proc.stdout)
+        self.assertIn("yunzhou", payload["voices"])
 
 
 if __name__ == "__main__":

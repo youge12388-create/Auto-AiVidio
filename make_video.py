@@ -1,4 +1,4 @@
-"""AI 口播全自动定制剪辑工具命令行入口：prep | brief | roughcut | lookdev | plan | scaffold | match | stock | sfx | capture | catalog | ledger | stills | sheet | verify | preflight | studio | render | draft。"""
+"""AI 口播全自动定制剪辑工具命令行入口：prep | tts | brief | roughcut | lookdev | plan | scaffold | match | stock | sfx | capture | catalog | ledger | stills | sheet | verify | preflight | studio | render | draft。"""
 
 from __future__ import annotations
 
@@ -40,6 +40,7 @@ from koubo.sfx import (  # noqa: E402
 from koubo.silence import cut_silences  # noqa: E402
 from koubo.stock import fetch_public_clip_ytdlp, fetch_stock_assets, seed_local_library_from_workspace  # noqa: E402
 from koubo.studio import run_studio_server  # noqa: E402
+from koubo.tts import ARK_PRESET_VOICES, VOICE_STYLE_PRESETS, generate_project_voiceover  # noqa: E402
 
 
 def _extract_mid_frame(video_path: Path, out_jpg: Path, duration: float) -> None:
@@ -827,6 +828,51 @@ def cmd_verify(args: argparse.Namespace) -> None:
         sys.exit(2)
 
 
+def cmd_tts(args: argparse.Namespace) -> None:
+    action = args.tts_action
+    if action == "voices":
+        if getattr(args, "json", False):
+            print(json.dumps({"voices": ARK_PRESET_VOICES, "styles": list(VOICE_STYLE_PRESETS.keys())}, ensure_ascii=False, indent=2))
+            return
+        print("[tts] 火山方舟 Doubao Seed Audio 1.5 预置精品音色:")
+        for key, meta in ARK_PRESET_VOICES.items():
+            print(f"      - {key:<10s} | {meta['name']:<10s} | {meta['desc']} ({meta['speaker_url']})")
+        print(f"      声音复刻透传: 支持直接传入 speaker://S_xxxxxxxx 或参考音频 http(s):// URL")
+        print(f"      内置风格档位: {', '.join(VOICE_STYLE_PRESETS.keys())}")
+        return
+
+    if action == "generate":
+        proj = Path(args.project).resolve()
+        print(f"[tts] 调用 Doubao Seed Audio 1.5 生成整段纯人声干声: {proj} (voice={args.voice}, style={args.style})")
+        res = generate_project_voiceover(
+            proj,
+            text=args.text,
+            script_path=args.script,
+            voice=args.voice,
+            style=args.style,
+            custom_prompt=args.prompt,
+            speech_rate=args.rate,
+            loudness_rate=args.loudness,
+            pitch_rate=args.pitch,
+            max_sub_chars=args.max_chars,
+            aspect=args.aspect,
+            no_presenter=True if args.no_presenter else None,
+            sync_storyboard=not args.no_sync_storyboard,
+            backup_existing=not args.no_backup,
+        )
+        print(
+            f"[tts] 高拟真配音完成!\n"
+            f"      模型/音色 : {res['model']} | {res['voice']}\n"
+            f"      干声文件  : {res['wav_path']} (时长 {res['video_duration_sec']:.2f}s, 前导裁静 {res['lead_trim_sec']:.2f}s)\n"
+            f"      同步字幕  : {res['subtitles_count']} 条 -> {proj / 'subtitles.json'}\n"
+            f"      分镜同步  : {'已按字符序列对齐重映射 storyboard.json' if res['storyboard_remapped'] else '未修改分镜'}\n"
+            f"      旧版备份  : {res['backup_dir'] or '无'}"
+        )
+        return
+
+    raise ValueError(f"未知 tts 子命令: {action}")
+
+
 def cmd_draft(args: argparse.Namespace) -> None:
     proj = Path(args.project).resolve()
     print(f"[draft] 开始生成剪映专业版草稿: {proj}")
@@ -862,6 +908,30 @@ def build_parser() -> argparse.ArgumentParser:
     p_prep.add_argument("--no-denoise-asr", action="store_true", help="关闭 ASR 转写前的轻量滤波降噪")
     p_prep.add_argument("--no-face-detect", action="store_true", help="跳过多帧自动人脸构图定位")
     p_prep.set_defaults(func=cmd_prep)
+
+    p_tts = sub.add_parser("tts", help="火山方舟 Doubao Seed Audio 1.5 高拟真纯人声配音与项目分镜无缝重配")
+    tts_sub = p_tts.add_subparsers(dest="tts_action", required=True)
+
+    p_tts_voices = tts_sub.add_parser("voices", help="列出预置 2.0 精品音色与口播风格档位")
+    p_tts_voices.add_argument("--json", action="store_true", help="输出原始 JSON")
+    p_tts_voices.set_defaults(func=cmd_tts)
+
+    p_tts_gen = tts_sub.add_parser("generate", help="整段生成 44.1kHz 无损纯人声干声 + 原生 SRT 字幕，并自动同步基准视频与分镜时间轴")
+    p_tts_gen.add_argument("project", help="项目目录，如 projects/viral_500_views")
+    p_tts_gen.add_argument("--text", default=None, help="直接传入完整口播文案（不传时自动读取项目既有逐字稿/字幕）")
+    p_tts_gen.add_argument("--script", default=None, help="口播脚本文本路径（.txt / .md）")
+    p_tts_gen.add_argument("--voice", default="yunzhou", help="音色别名 (yunzhou/xiaotian/vivi/xiaohe/tim/dacey) 或 speaker://... / 参考音频 URL")
+    p_tts_gen.add_argument("--style", default="blogger_sharp", choices=list(VOICE_STYLE_PRESETS.keys()), help="内置口播导演风格，默认 blogger_sharp")
+    p_tts_gen.add_argument("--prompt", default=None, help="自定义自然语言声线与表演提示词（自动追加禁 BGM/音效约束）")
+    p_tts_gen.add_argument("--rate", type=int, default=0, help="语速调节 (-50 到 100)，默认 0")
+    p_tts_gen.add_argument("--loudness", type=int, default=0, help="音量调节 (-50 到 100)，默认 0")
+    p_tts_gen.add_argument("--pitch", type=int, default=0, help="音高调节 (-12 到 12)，默认 0")
+    p_tts_gen.add_argument("--max-chars", type=int, default=16, help="单行字幕最大字数（用于自动拆行），默认 16，填 0 保留原生断句")
+    p_tts_gen.add_argument("--aspect", default=None, choices=["16:9", "9:16"], help="纯配音占位画布比例，默认读取分镜配置")
+    p_tts_gen.add_argument("--no-presenter", action="store_true", help="强制按纯配音无出镜模式封装基准视频")
+    p_tts_gen.add_argument("--no-sync-storyboard", action="store_true", help="不自动重映射已有 storyboard.json 的时间轴")
+    p_tts_gen.add_argument("--no-backup", action="store_true", help="跳过替换前的旧配音与成片备份")
+    p_tts_gen.set_defaults(func=cmd_tts)
 
     p_brief = sub.add_parser("brief", help="紧凑单屏速览项目规格、人脸、候选素材（并生成 assets_sheet.jpg）与带时间码精简字幕")
     p_brief.add_argument("project", help="项目目录，如 projects/my_video")

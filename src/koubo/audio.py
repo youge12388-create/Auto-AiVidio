@@ -1606,8 +1606,37 @@ def extract_mastered_voice(
         mono = raw_mono
         applied_mode = "bypass"
     else:
+        nf_db = raw_stats["noise_p05_db"]
+        studio_clean_post = False
+        if denoise_mode == "off":
+            wiener_atten, oversub, exp_atten = 0.0, 1.0, 0.0
+            applied_mode = "off"
+            studio_clean_post = True
+        elif denoise_mode == "light":
+            wiener_atten, oversub, exp_atten = 7.5, 1.30, 3.5
+            applied_mode = "light"
+        elif denoise_mode == "medium":
+            wiener_atten, oversub, exp_atten = 13.0, 1.65, 6.5
+            applied_mode = "medium"
+        else:
+            if nf_db <= -62.0 and raw_stats["snr_db"] >= 45.0:
+                # 录音棚/高保真大模型 TTS 纯净干声：跳过谱减与扩展器，避免吃掉气口与高频空气感
+                wiener_atten, oversub, exp_atten = 0.0, 1.0, 0.0
+                applied_mode = "auto_studio_clean"
+                studio_clean_post = True
+            elif nf_db <= -55.0:
+                wiener_atten, oversub, exp_atten = 6.0, 1.20, 2.5
+                applied_mode = "auto_clean"
+            elif nf_db <= -38.0:
+                wiener_atten, oversub, exp_atten = 12.5, 1.65, 6.0
+                applied_mode = "auto_moderate"
+            else:
+                wiener_atten, oversub, exp_atten = 14.5, 1.80, 7.5
+                applied_mode = "auto_strong"
+
         # 2. 黄金母带顺序 A：先在原始线性动态上切次声 + 自适应柔和 STFT Wiener 稳态降噪
         #    （必须先降噪再压缩！避免压缩器先把底噪和人声拉近导致降噪失效或产生泵浦沙沙声）
+        hp_freq = 55 if studio_clean_post else 85
         hp_cmd = [
             ffmpeg_bin,
             "-v",
@@ -1616,7 +1645,7 @@ def extract_mastered_voice(
             str(cut_video_path),
             "-vn",
             "-af",
-            "highpass=f=85:poles=2",
+            f"highpass=f={hp_freq}:poles=2",
             "-ac",
             "1",
             "-ar",
@@ -1632,43 +1661,21 @@ def extract_mastered_voice(
             else raw_mono
         )
 
-        nf_db = raw_stats["noise_p05_db"]
-        if denoise_mode == "off":
-            wiener_atten, oversub, exp_atten = 0.0, 1.0, 0.0
-            applied_mode = "off"
-        elif denoise_mode == "light":
-            wiener_atten, oversub, exp_atten = 7.5, 1.30, 3.5
-            applied_mode = "light"
-        elif denoise_mode == "medium":
-            wiener_atten, oversub, exp_atten = 13.0, 1.65, 6.5
-            applied_mode = "medium"
-        else:
-            if nf_db <= -55.0:
-                wiener_atten, oversub, exp_atten = 6.0, 1.20, 2.5
-                applied_mode = "auto_clean"
-            elif nf_db <= -38.0:
-                wiener_atten, oversub, exp_atten = 12.5, 1.65, 6.0
-                applied_mode = "auto_moderate"
-            else:
-                wiener_atten, oversub, exp_atten = 14.5, 1.80, 7.5
-                applied_mode = "auto_strong"
-
         if wiener_atten > 0.5:
             mono = _soft_stft_wiener_denoise(mono, SAMPLE_RATE, max_atten_db=wiener_atten, oversub=oversub)
 
-        # 3. 黄金母带顺序 B：降噪后再做温和音色清理 + 去齿音 + 轻度动态控制（彻底修复旧版 makeup=6.5 灾难）
-        #    - 240Hz -1.5dB 轻去房间浑浊，2800Hz 仅 +0.8dB 温和提清
-        #    - deesser 抚平 48kbps AAC 齿音嘶沙毛刺，lowpass=13500Hz 去无用极高频噪声
-        #    - acompressor: threshold=-16dB, ratio=1.8, makeup=1.08 (+0.7dB 线性倍率！), knee=4
-        #    - alimiter: level=false 关闭自动补益，纯作真峰透明防削波保护
-        post_af = (
-            "equalizer=f=240:t=q:w=1.2:g=-1.5,"
-            "equalizer=f=2800:t=q:w=1.5:g=0.8,"
-            "deesser=i=0.22:m=0.35:f=0.5:s=o,"
-            "lowpass=f=13500:poles=2,"
-            "acompressor=threshold=-16dB:ratio=1.8:attack=15:release=160:knee=4:makeup=1.08,"
-            "alimiter=limit=0.89:attack=5:release=60:level=false"
-        )
+        # 3. 黄金母带顺序 B：干净干声仅做透明防削波保护；带房间底噪录音做温和音色清理 + 去齿音 + 轻压缩
+        if studio_clean_post:
+            post_af = "lowpass=f=18500:poles=2,alimiter=limit=0.90:attack=5:release=60:level=false"
+        else:
+            post_af = (
+                "equalizer=f=240:t=q:w=1.2:g=-1.5,"
+                "equalizer=f=2800:t=q:w=1.5:g=0.8,"
+                "deesser=i=0.22:m=0.35:f=0.5:s=o,"
+                "lowpass=f=13500:poles=2,"
+                "acompressor=threshold=-16dB:ratio=1.8:attack=15:release=160:knee=4:makeup=1.08,"
+                "alimiter=limit=0.89:attack=5:release=60:level=false"
+            )
         post_cmd = [
             ffmpeg_bin,
             "-v",
