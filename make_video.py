@@ -1,4 +1,4 @@
-"""AI 口播全自动定制剪辑工具命令行入口：prep | roughcut | lookdev | plan | match | stock | sfx | capture | catalog | ledger | stills | sheet | verify | studio | render | draft。"""
+"""AI 口播全自动定制剪辑工具命令行入口：prep | brief | roughcut | lookdev | plan | scaffold | match | stock | sfx | capture | catalog | ledger | stills | sheet | verify | preflight | studio | render | draft。"""
 
 from __future__ import annotations
 
@@ -24,9 +24,11 @@ from koubo.lookdev import DEFAULT_LOOKDEV_STYLES, generate_style_previews  # noq
 from koubo.matcher import get_engine_capabilities, match_project_assets  # noqa: E402
 from koubo.planner import build_storyboard_plan  # noqa: E402
 from koubo.probe import probe_video  # noqa: E402
-from koubo.qa import generate_contact_sheet, run_qa_audit  # noqa: E402
+from koubo.qa import generate_assets_sheet, generate_contact_sheet, run_qa_audit  # noqa: E402
 from koubo.receipts import capture_topic_receipt, capture_web_receipt  # noqa: E402
 from koubo.roughcut import analyze_roughcut, apply_roughcut, restore_roughcut  # noqa: E402
+from koubo.scaffold import generate_storyboard_scaffold  # noqa: E402
+from koubo.schema import format_template_schemas  # noqa: E402
 from koubo.sfx import (  # noqa: E402
     autofill_project_sfx,
     fetch_sfx_keys,
@@ -281,7 +283,7 @@ def cmd_render(args: argparse.Namespace) -> None:
         )
 
 
-def _print_qa_summary(qa_res: dict) -> None:
+def _print_qa_summary(qa_res: dict, *, verbose: bool = False) -> None:
     print(
         f"[verify] QA 自动验收结果: {qa_res['status'].upper()} | 综合得分 {qa_res['score']}/100 "
         f"(通过 {qa_res['pass_count']} / 提醒 {qa_res['warn_count']} / 阻断 {qa_res['fail_count']})"
@@ -293,12 +295,152 @@ def _print_qa_summary(qa_res: dict) -> None:
             f"摄影与证据 {vm['photo_or_receipt_ratio']:.0%} | 纯代码 {vm['pure_code_ratio']:.0%} "
             f"(其中网页证据 {vm['receipt_ratio']:.0%})"
         )
+    shown = 0
     for c in qa_res["checks"]:
+        if (not verbose) and c["severity"] == "pass":
+            continue
         mark = "✓" if c["severity"] == "pass" else ("⚠" if c["severity"] == "warn" else "✗")
         print(f"  {mark} [{c['category']}/{c['id']}] {c['detail']}")
         if c.get("fix_hint") and c["severity"] != "pass":
             print(f"      -> 修复建议: {c['fix_hint']}")
+        shown += 1
+    if (not verbose) and shown == 0:
+        print(f"  ✓ 全部 {qa_res['pass_count']} 项检查通过（加 --verbose 可展开逐项明细）")
     print(f"  报告路径: {qa_res['report_path']}")
+
+
+def cmd_brief(args: argparse.Namespace) -> None:
+    """以极简紧凑纯文本输出项目全貌（规格/人脸/素材/压缩字幕），避免反复读取多个大 JSON。"""
+    proj = Path(args.project).resolve()
+    probe_path = proj / "probe.json"
+    face_path = proj / "face_detect.json"
+    sub_path = proj / "subtitles.json"
+    sb_path = proj / "storyboard.json"
+    match_path = proj / "content_match_plan.json"
+    cut_path = proj / "cut.mp4"
+
+    info: dict = {}
+    if probe_path.is_file():
+        info = json.loads(probe_path.read_text(encoding="utf-8"))
+    elif cut_path.is_file():
+        info = probe_video(cut_path)
+
+    dur = float(info.get("duration") or 0.0)
+    if cut_path.is_file():
+        try:
+            dur = float(probe_video(cut_path).get("duration") or dur)
+        except Exception:
+            pass
+    face = None
+    if face_path.is_file():
+        face = json.loads(face_path.read_text(encoding="utf-8")).get("face")
+    elif info.get("detected_face"):
+        face = info["detected_face"]
+
+    print(f"=== 项目速览: {proj.name} ===")
+    print(
+        f"视频: {info.get('width', '?')}x{info.get('height', '?')} @ {info.get('fps', '?')}fps | "
+        f"cut时长: {dur:.2f}s | storyboard: {'已有' if sb_path.is_file() else '未生成'} | "
+        f"face: {json.dumps(face, ensure_ascii=False) if face else '未检测'}"
+    )
+
+    as_res = generate_assets_sheet(proj)
+    if as_res["count"] > 0:
+        print(f"\n[候选素材 ({as_res['count']} 份) · 总览审片图: {as_res['assets_sheet_jpg']}]")
+        for it in as_res["items"]:
+            d_tag = f" {it['duration']:.1f}s" if it["kind"] == "video" else ""
+            print(f"  #{it['idx']:02d} [{it['tag']}/{it['kind']}] {it['rel']} ({it['width']}x{it['height']}{d_tag})")
+    else:
+        print("\n[候选素材] 0 份（可传入 --own-dir 跑 match 导入自有素材，或按需用 stock/capture 补料）")
+
+    if sub_path.is_file():
+        subs = json.loads(sub_path.read_text(encoding="utf-8"))
+        print(f"\n[带时间码精简字幕 ({len(subs)} 条 · 严禁再去整读词级 transcript.json)]")
+        for i, s in enumerate(subs, start=1):
+            print(f"  {i:02d}. [{float(s['start']):05.2f}-{float(s['end']):05.2f}s] {s['text']}")
+    else:
+        print("\n[字幕] 尚未生成 subtitles.json（请先运行 prep）")
+
+    if match_path.is_file() and not args.no_match_slots:
+        mdata = json.loads(match_path.read_text(encoding="utf-8"))
+        slots = mdata.get("slots") or []
+        print(f"\n[语义槽位建议 ({len(slots)} 镜 · pacing={mdata.get('pacing', '?')})]")
+        for i, sl in enumerate(slots, start=1):
+            eff = (sl.get("recommended_effect") or {}).get("template", "?")
+            cands = sl.get("matched_candidates") or {}
+            own_names = [Path(str(x.get("file", ""))).name for x in (cands.get("own_hits") or [])[:2]]
+            vid_names = [Path(str(x)).name for x in (cands.get("videos") or [])[:1]]
+            hit_str = f" | 素材={','.join(own_names or vid_names)}" if (own_names or vid_names) else ""
+            print(f"  #{i:02d} [{float(sl['start']):05.2f}-{float(sl['end']):05.2f}s] {eff}{hit_str}")
+
+
+def cmd_scaffold(args: argparse.Namespace) -> None:
+    proj = Path(args.project).resolve()
+    res = generate_storyboard_scaffold(
+        proj,
+        aesthetic=args.aesthetic,
+        aspect=args.aspect,
+        pacing=args.pacing,
+        brand=args.brand or "",
+        no_presenter=args.no_presenter,
+        overwrite=args.overwrite,
+    )
+    print(
+        f"[scaffold] 已生成合规三层混合制分镜底稿: {res['storyboard_path']}\n"
+        f"           规格: {res['aspect']} / {res['aesthetic']} / {res['pacing']} | 时长 {res['duration']:.2f}s\n"
+        f"           统计: 舞台 {res['scenes_count']} 幕 ({len(res['distinct_templates'])} 种组件) | "
+        f"素材轨 {res['media_clips_count']} 段 | 人像关键帧 {res['person_keyframes_count']} 处 | 音效 {res['sfx_cues_count']} 处\n"
+        f"           选用组件: {', '.join(res['distinct_templates'])}"
+    )
+    if res["needs_review_assets"]:
+        as_res = generate_assets_sheet(proj)
+        print(
+            f"           待审片素材 ({len(res['needs_review_assets'])} 份): "
+            f"{as_res.get('assets_sheet_jpg') or '无拼图'}"
+        )
+    print("           [质量门禁] 底稿已标记 meta._needs_polish=true；请完成审片打分与文案精修后删除该标记，再运行 preflight。")
+    if (not args.no_schema) and res["distinct_templates"]:
+        print("")
+        print(format_template_schemas(res["distinct_templates"]))
+
+
+def cmd_preflight(args: argparse.Namespace) -> None:
+    """一步串联 ledger + verify(plan) + sheet，将 3 轮预检合并为 1 轮。"""
+    proj = Path(args.project).resolve()
+    l_res = build_footage_ledger(proj, write=True)
+    ls = l_res["summary"]
+    print(
+        f"[preflight 1/3 · ledger] 索引 {ls['total_assets_indexed']} 份 | 已用去重 {ls['used_unique_assets']} 份 "
+        f"(真视频 {ls['used_video_assets']} / 静图 {ls['used_photo_assets']}) | "
+        f"复用冲突 {ls['reuse_violation_count']} 处 | 缺失 {ls['missing_count']} 处"
+    )
+    for v in l_res["reuse_violations"]:
+        print(f"  ✗ [复用违规] {v['file']} ({v['sha256']}): {v['detail']}")
+    for m in l_res["missing_files"]:
+        print(f"  ✗ [文件缺失] {m}")
+
+    print("[preflight 2/3 · verify(plan)] 运行 8 维渲染前预检...")
+    qa_res = run_qa_audit(proj, mode="plan", strict=False)
+    _print_qa_summary(qa_res, verbose=args.verbose)
+
+    if not args.no_sheet:
+        print("[preflight 3/3 · sheet] 生成全片审片接触表...")
+        cs_res = generate_contact_sheet(proj, from_final=False, compact=not args.hd_sheet)
+        print(
+            f"  接触表 ({cs_res['slots_count']} 镜): {cs_res['contact_sheet_jpg']}\n"
+            f"  交互网页: {cs_res['contact_sheet_html']}"
+        )
+        as_jpg = proj / "output" / "assets_sheet.jpg"
+        if not as_jpg.is_file():
+            as_res = generate_assets_sheet(proj)
+            if as_res["assets_sheet_jpg"]:
+                print(f"  素材总览图 ({as_res['count']} 份): {as_res['assets_sheet_jpg']}")
+    else:
+        print("[preflight 3/3 · sheet] 已跳过 (--no-sheet)")
+
+    has_ledger_err = ls["reuse_violation_count"] > 0 or ls["missing_count"] > 0
+    if args.strict and (has_ledger_err or qa_res["status"] != "pass"):
+        sys.exit(2)
 
 
 def cmd_stock(args: argparse.Namespace) -> None:
@@ -398,6 +540,12 @@ def cmd_match(args: argparse.Namespace) -> None:
         f"        全局共享池累计沉淀: {s['local_library_total_after_promote']} 份素材\n"
         f"        排期方案文件: {plan['plan_path']}"
     )
+    as_res = generate_assets_sheet(proj)
+    if as_res["assets_sheet_jpg"]:
+        print(f"        素材总览审片图 ({as_res['count']} 份 · 一图完成审片打分): {as_res['assets_sheet_jpg']}")
+        for it in as_res["items"]:
+            d_tag = f" {it['duration']:.1f}s" if it["kind"] == "video" else ""
+            print(f"          #{it['idx']:02d} [{it['tag']}/{it['kind']}] {it['rel']} ({it['width']}x{it['height']}{d_tag})")
     if getattr(args, "autofill_sfx", False):
         af = autofill_project_sfx(proj, license_filter="cc0", bespoke=True, max_clips=4, bind=True)
         print(
@@ -599,6 +747,11 @@ def cmd_sfx(args: argparse.Namespace) -> None:
 
 
 def cmd_catalog(args: argparse.Namespace) -> None:
+    if getattr(args, "schema", None):
+        raw = str(args.schema).strip()
+        tpl_ids = None if raw.lower() == "all" else [x.strip() for x in raw.split(",") if x.strip()]
+        print(format_template_schemas(tpl_ids))
+        return
     if args.seed:
         seeded = seed_local_library_from_workspace()
         print(f"[catalog] 已从工作区历史项目入库共享池: 视频 {seeded['videos']} 段, 图片 {seeded['images']} 张")
@@ -650,19 +803,26 @@ def cmd_ledger(args: argparse.Namespace) -> None:
 
 def cmd_sheet(args: argparse.Namespace) -> None:
     proj = Path(args.project).resolve()
-    print(f"[sheet] 生成全片审片接触表 (from_final={args.from_final})...")
-    res = generate_contact_sheet(proj, from_final=args.from_final)
+    if getattr(args, "assets_only", False):
+        as_res = generate_assets_sheet(proj)
+        print(f"[sheet/assets] 候选素材总览图 ({as_res['count']} 份): {as_res['assets_sheet_jpg'] or '无候选素材'}")
+        return
+    print(f"[sheet] 生成全片审片接触表 (from_final={args.from_final}, compact={not getattr(args, 'hd', False)})...")
+    res = generate_contact_sheet(proj, from_final=args.from_final, compact=not getattr(args, "hd", False))
     print(
         f"[sheet] 完成! 共覆盖 {res['slots_count']} 镜\n"
         f"        网格大图: {res['contact_sheet_jpg']}\n"
         f"        交互网页: {res['contact_sheet_html']}"
     )
+    if getattr(args, "assets", False):
+        as_res = generate_assets_sheet(proj)
+        print(f"        素材总览: {as_res['assets_sheet_jpg'] or '无候选素材'} ({as_res['count']} 份)")
 
 
 def cmd_verify(args: argparse.Namespace) -> None:
     proj = Path(args.project).resolve()
     qa_res = run_qa_audit(proj, mode=args.mode, strict=False)
-    _print_qa_summary(qa_res)
+    _print_qa_summary(qa_res, verbose=getattr(args, "verbose", False))
     if args.strict and qa_res["status"] != "pass":
         sys.exit(2)
 
@@ -702,6 +862,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_prep.add_argument("--no-denoise-asr", action="store_true", help="关闭 ASR 转写前的轻量滤波降噪")
     p_prep.add_argument("--no-face-detect", action="store_true", help="跳过多帧自动人脸构图定位")
     p_prep.set_defaults(func=cmd_prep)
+
+    p_brief = sub.add_parser("brief", help="紧凑单屏速览项目规格、人脸、候选素材（并生成 assets_sheet.jpg）与带时间码精简字幕")
+    p_brief.add_argument("project", help="项目目录，如 projects/my_video")
+    p_brief.add_argument("--no-match-slots", action="store_true", help="不打印 content_match_plan 槽位建议")
+    p_brief.set_defaults(func=cmd_brief)
+
+    p_scaf = sub.add_parser("scaffold", help="一键生成合规三层混合制 storyboard.json 底稿（含 _needs_polish 精修门禁）并输出所选原语精确 Schema")
+    p_scaf.add_argument("project", help="项目目录，如 projects/my_video")
+    p_scaf.add_argument("--aesthetic", default="saas_violet", help="美学母版，默认 saas_violet")
+    p_scaf.add_argument("--aspect", default="16:9", choices=["16:9", "9:16"], help="画幅比例，默认 16:9")
+    p_scaf.add_argument("--pacing", default="curated", choices=["curated", "rich", "ultra"], help="节奏与音效密度，默认 curated")
+    p_scaf.add_argument("--brand", default="", help="可选：品牌印记文案")
+    p_scaf.add_argument("--no-presenter", action="store_true", help="纯配音混剪模式（不露脸）")
+    p_scaf.add_argument("--overwrite", action="store_true", help="允许覆盖已存在的 storyboard.json")
+    p_scaf.add_argument("--no-schema", action="store_true", help="生成后不顺带打印所选原语的参数 Schema")
+    p_scaf.set_defaults(func=cmd_scaffold)
 
     p_ld = sub.add_parser("lookdev", help="前置风格定调：用真实出镜帧与真实文案 3 秒渲染多套风格预演图，支持拖入对标视频/截图反推配色")
     p_ld.add_argument("project", help="项目目录，如 projects/my_video")
@@ -865,6 +1041,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cat = sub.add_parser("catalog", help="查看全量 51 套舞台特效、36 类微音效、多源渠道与共享池库存")
     p_cat.add_argument("--seed", action="store_true", help="顺便将工作区历史项目中的实拍素材沉淀入库至 assets/broll_library")
     p_cat.add_argument("--verbose", action="store_true", help="打印全部特效与音效明细表")
+    p_cat.add_argument("--schema", default=None, help="按逗号分隔打印指定内置原语的精确 data 字段与嵌套结构（填 all 打印全部 51 套）")
     p_cat.set_defaults(func=cmd_catalog)
 
     p_ledger = sub.add_parser("ledger", help="生成/校验素材防复用台账 footage-ledger.json")
@@ -873,16 +1050,28 @@ def build_parser() -> argparse.ArgumentParser:
     p_ledger.add_argument("--strict", action="store_true", help="发现复用或缺失时返回非零退出码")
     p_ledger.set_defaults(func=cmd_ledger)
 
-    p_sheet = sub.add_parser("sheet", help="生成全片审片接触表 contact_sheet.jpg 与 contact_sheet.html")
+    p_sheet = sub.add_parser("sheet", help="生成全片审片接触表 contact_sheet.jpg 与 contact_sheet.html（及候选素材总览图）")
     p_sheet.add_argument("project", help="项目目录，如 projects/my_video")
     p_sheet.add_argument("--from-final", action="store_true", help="直接从成片 output/final.mp4 抽帧")
+    p_sheet.add_argument("--hd", action="store_true", help="使用更高分辨率网格大图（默认紧凑清晰版以节省视觉 Token）")
+    p_sheet.add_argument("--assets", action="store_true", help="同时生成候选素材总览审片图 output/assets_sheet.jpg")
+    p_sheet.add_argument("--assets-only", action="store_true", help="仅生成候选素材总览审片图 output/assets_sheet.jpg")
     p_sheet.set_defaults(func=cmd_sheet)
 
     p_verify = sub.add_parser("verify", help="运行 8 维自动化质量验收门禁，输出 qa_report.json")
     p_verify.add_argument("project", help="项目目录，如 projects/my_video")
     p_verify.add_argument("--mode", default="full", choices=["plan", "full"], help="plan=渲染前预检，full=成片全量验收")
     p_verify.add_argument("--strict", action="store_true", help="不通过时以非零退出码阻断流水线")
+    p_verify.add_argument("--verbose", action="store_true", help="展开打印全部通过项（默认仅打印提醒/阻断项以节省终端输出）")
     p_verify.set_defaults(func=cmd_verify)
+
+    p_pre = sub.add_parser("preflight", help="一键串联 ledger + verify(plan) + sheet，将渲染前三检合并为单轮执行")
+    p_pre.add_argument("project", help="项目目录，如 projects/my_video")
+    p_pre.add_argument("--strict", action="store_true", help="台账违规或 QA 未通过时返回非零退出码（仍可先生成接触表便于定位）")
+    p_pre.add_argument("--no-sheet", action="store_true", help="仅跑台账与 QA 预检，暂不渲染接触表")
+    p_pre.add_argument("--hd-sheet", action="store_true", help="接触表使用高清尺寸而非紧凑版")
+    p_pre.add_argument("--verbose", action="store_true", help="展开打印全部 QA 通过项")
+    p_pre.set_defaults(func=cmd_preflight)
 
     return parser
 

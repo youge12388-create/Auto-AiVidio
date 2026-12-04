@@ -1316,6 +1316,160 @@ class HybridEngineTest(unittest.TestCase):
         self.assertIn((self.proj / cue_path).resolve(), resolved_paths)
         self.assertIn((self.proj / scene_sfx_path).resolve(), resolved_paths)
 
+    def test_v9_schema_covers_all_51_stage_renderers(self):
+        """验证 51 套内置舞台原语的精确参数 Schema 与 templates/stage.html 的 RENDERERS 零遗漏同步。"""
+        import re
+        from koubo.matcher import STAGE_EFFECT_CATALOG
+        from koubo.schema import format_template_schemas, load_stage_template_schemas
+
+        stage_html = (ROOT_DIR / "templates" / "stage.html").read_text(encoding="utf-8")
+        m = re.search(r"const\s+RENDERERS\s*=\s*\{([\s\S]*?)\};", stage_html)
+        self.assertIsNotNone(m)
+        renderer_ids = [k for k, _ in re.findall(r"([a-z0-9_]+)\s*:\s*([A-Za-z0-9_]+)", m.group(1))]
+        catalog_ids = [item["id"] for item in STAGE_EFFECT_CATALOG]
+
+        schemas = load_stage_template_schemas()
+        self.assertEqual(len(schemas), 51)
+        self.assertEqual(set(schemas.keys()), set(renderer_ids))
+        self.assertEqual(set(schemas.keys()), set(catalog_ids))
+
+        for tid, sc in schemas.items():
+            self.assertTrue(sc["fields"], f"{tid} 应至少提取出 1 个 data 字段")
+
+        # 验证关键原语的精确字段名与嵌套结构
+        self.assertIn("brand_title", schemas["saas_hero_metric"]["fields"])
+        self.assertIn("metric", schemas["saas_hero_metric"]["fields"])
+        self.assertIn("left", schemas["saas_compare_flow"]["nested"])
+        self.assertIn("rows", schemas["saas_receipt_verdict"]["nested"])
+
+        # 验证按需查询 5 套原语输出极致紧凑
+        txt = format_template_schemas(
+            ["saas_hero_metric", "saas_compare_flow", "saas_receipt_verdict", "floating_wing_badges", "kinetic_typo_stomp"]
+        )
+        self.assertLess(len(txt), 2500)
+        self.assertIn("brand_title", txt)
+        self.assertIn("rows=[{no, label, sub, value}]", txt)
+
+        # 验证 CLI `catalog --schema`
+        proc = subprocess.run(
+            [sys.executable, str(ROOT_DIR / "make_video.py"), "catalog", "--schema", "saas_hero_metric,saas_compare_flow"],
+            cwd=str(ROOT_DIR),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+        )
+        self.assertIn("[saas_hero_metric]", proc.stdout)
+        self.assertIn("[saas_compare_flow]", proc.stdout)
+        self.assertNotIn("全局共享池库存", proc.stdout)
+
+    def test_v9_scaffold_polish_gate_assets_sheet_brief_and_preflight(self):
+        """验证低耗高质闭环：brief、scaffold 合规底稿、_needs_polish 防偷懒阻断、assets_sheet.jpg 与一键 preflight。"""
+        from PIL import Image
+        from koubo.qa import generate_assets_sheet, generate_contact_sheet, run_qa_audit
+        from koubo.scaffold import generate_storyboard_scaffold
+
+        cut = self.proj / "cut.mp4"
+        _make_test_video(cut, dur=32.0, w=640, h=360, with_audio=True)
+        own_dir = self.proj / "assets" / "own"
+        own_dir.mkdir(parents=True, exist_ok=True)
+        own_vid = own_dir / "实机演示_01.mp4"
+        _make_test_video(own_vid, dur=8.0, w=640, h=360, with_audio=False)
+        own_img = own_dir / "核心界面截图.jpg"
+        Image.new("RGB", (1280, 720), (40, 60, 120)).save(own_img, quality=90)
+
+        subs = [
+            {"start": 0.0, "end": 4.5, "text": "很多人还在手动操作重复网页任务"},
+            {"start": 4.5, "end": 9.5, "text": "传统对话AI顶多帮你写文案给思路"},
+            {"start": 9.5, "end": 15.0, "text": "现在直接上实机演示全自动接管浏览器"},
+            {"start": 15.0, "end": 21.0, "text": "24小时自动筛选沟通效率提升10倍"},
+            {"start": 21.0, "end": 26.5, "text": "三步自动化链路无缝闭环全程零人工"},
+            {"start": 26.5, "end": 32.0, "text": "关注领取这套实战配置清单马上上手"},
+        ]
+        (self.proj / "subtitles.json").write_text(json.dumps(subs, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        # 1. brief 单屏速览 & 自动生成 assets_sheet.jpg
+        brief_proc = subprocess.run(
+            [sys.executable, str(ROOT_DIR / "make_video.py"), "brief", str(self.proj)],
+            cwd=str(ROOT_DIR),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+        )
+        self.assertIn("带时间码精简字幕", brief_proc.stdout)
+        self.assertIn("实机演示_01.mp4", brief_proc.stdout)
+        assets_jpg = self.proj / "output" / "assets_sheet.jpg"
+        self.assertTrue(assets_jpg.is_file())
+        with Image.open(assets_jpg) as im:
+            self.assertLessEqual(im.width, 1280)
+
+        # 2. scaffold 生成带 _needs_polish 门禁的合规底稿
+        sc_res = generate_storyboard_scaffold(
+            self.proj,
+            aesthetic="saas_violet",
+            aspect="16:9",
+            pacing="curated",
+            brand="MUSE",
+        )
+        self.assertTrue(Path(sc_res["storyboard_path"]).is_file())
+        self.assertGreaterEqual(sc_res["media_clips_count"], 1)
+        self.assertLessEqual(len(sc_res["distinct_templates"]), 6)
+
+        # 未精修前 QA 必须被 scaffold_polish 硬阻断
+        qa_before = run_qa_audit(self.proj, mode="plan", strict=False)
+        self.assertEqual(qa_before["status"], "fail")
+        fail_ids = {c["id"] for c in qa_before["checks"] if c["severity"] == "fail"}
+        self.assertIn("scaffold_polish", fail_ids)
+
+        # 3. 模拟导演审片打分 + 精修文案 + 移除 _needs_polish 标记
+        sb_file = self.proj / "storyboard.json"
+        sb = json.loads(sb_file.read_text(encoding="utf-8"))
+        sb["meta"].pop("_needs_polish", None)
+        sb["meta"].pop("_polish_checklist", None)
+        for rel in list((sb["meta"].get("visual_reviews") or {}).keys()):
+            sb["meta"]["visual_reviews"][rel] = {"score": 5, "note": "已目视 assets_sheet 审片：清晰无水印与台词贴合"}
+        sb_file.write_text(json.dumps(sb, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        qa_after = run_qa_audit(self.proj, mode="plan", strict=False)
+        self.assertEqual(qa_after["fail_count"], 0, f"精修后不应存在 QA 阻断项: {[c for c in qa_after['checks'] if c['severity'] == 'fail']}")
+        self.assertEqual(qa_after["status"], "pass")
+
+        # 4. 紧凑审片接触表 & 一键 preflight + verify 紧凑终端打印
+        cs = generate_contact_sheet(self.proj, from_final=False, compact=True)
+        with Image.open(cs["contact_sheet_jpg"]) as im_cs:
+            self.assertLessEqual(im_cs.width, 1520)
+
+        pre_proc = subprocess.run(
+            [sys.executable, str(ROOT_DIR / "make_video.py"), "preflight", str(self.proj), "--strict", "--no-sheet"],
+            cwd=str(ROOT_DIR),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+        )
+        self.assertIn("[preflight 1/3 · ledger]", pre_proc.stdout)
+        self.assertIn("[preflight 2/3 · verify(plan)]", pre_proc.stdout)
+        self.assertIn("PASS", pre_proc.stdout)
+        # 默认紧凑模式不刷满屏通过项
+        self.assertNotIn("[anti_template/custom_stage]", pre_proc.stdout)
+
+        # --verbose 模式展开通过项
+        ver_verbose = subprocess.run(
+            [sys.executable, str(ROOT_DIR / "make_video.py"), "verify", str(self.proj), "--mode", "plan", "--verbose"],
+            cwd=str(ROOT_DIR),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+        )
+        self.assertIn("[anti_template/custom_stage]", ver_verbose.stdout)
+        self.assertGreater(len(ver_verbose.stdout), len(pre_proc.stdout))
+
+        # 再次直接调用 generate_assets_sheet 确认中文路径素材兼容
+        as_res = generate_assets_sheet(self.proj)
+        self.assertEqual(as_res["count"], 2)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -377,6 +377,34 @@ def run_qa_audit(
         "video_sources_ready": video_env,
     }
 
+    # --- 0. 分镜底稿精修与审片占位门禁（防止 scaffold 未精修直出导致质量下滑） ---
+    unpolished_reasons: list[str] = []
+    if meta.get("_needs_polish"):
+        unpolished_reasons.append("meta._needs_polish 尚未清除（请完成文案精修后删除该标记）")
+    raw_reviews = meta.get("visual_reviews") if isinstance(meta.get("visual_reviews"), dict) else {}
+    pending_reviews = [
+        k
+        for k, rv in raw_reviews.items()
+        if isinstance(rv, dict) and (int(rv.get("score") or 0) <= 0 or "待审片" in str(rv.get("note") or ""))
+    ]
+    if pending_reviews:
+        unpolished_reasons.append(f"有 {len(pending_reviews)} 份素材尚未审片打分: {', '.join(pending_reviews[:3])}")
+    unpolished_scenes = [
+        f"#{i + 1}"
+        for i, sc in enumerate(storyboard.get("scenes") or [])
+        if isinstance(sc, dict) and (sc.get("_needs_polish") or (isinstance(sc.get("data"), dict) and sc["data"].get("_needs_polish")))
+    ]
+    if unpolished_scenes:
+        unpolished_reasons.append(f"存在未精修场景标记: {', '.join(unpolished_scenes[:4])}")
+    if unpolished_reasons:
+        checks.append(_check_item(
+            "scaffold_polish",
+            "editorial",
+            "fail",
+            "分镜底稿尚未完成导演精修与审片确认: " + "；".join(unpolished_reasons),
+            "先查看 output/assets_sheet.jpg 填写 visual_reviews(1-5分与真实评语)，精炼 scenes[].data 文案并删除 _needs_polish 后重检",
+        ))
+
     # --- 1. 反同质化与视觉多样性门禁 ---
     scenes = sorted(storyboard.get("scenes") or [], key=lambda s: float(s.get("start", 0.0)))
     tpls = [str(s.get("template", "")) for s in scenes if s.get("template")]
@@ -1104,9 +1132,197 @@ def _active_media_tags_at(norm_clips: list[dict[str, Any]], t: float) -> list[st
     return tags
 
 
+def _imread_unicode(path: Path) -> np.ndarray | None:
+    try:
+        raw = np.fromfile(str(path), dtype=np.uint8)
+        if raw.size == 0:
+            return None
+        return cv2.imdecode(raw, cv2.IMREAD_COLOR)
+    except Exception:
+        return None
+
+
+def _read_video_mid_frame(path: Path, duration: float) -> np.ndarray | None:
+    try:
+        cap = cv2.VideoCapture(str(path))
+        if cap.isOpened():
+            total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            if total_frames > 1:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, max(0, total_frames // 2))
+            ok, frame = cap.read()
+            cap.release()
+            if ok and frame is not None and frame.size > 0:
+                return frame
+        else:
+            cap.release()
+    except Exception:
+        pass
+    try:
+        ffmpeg_bin, _ = resolve_ffmpeg_binaries()
+        mid_t = max(0.0, float(duration) * 0.5)
+        proc = subprocess.run(
+            [
+                ffmpeg_bin,
+                "-v",
+                "error",
+                "-ss",
+                f"{mid_t:.3f}",
+                "-i",
+                str(path),
+                "-frames:v",
+                "1",
+                "-f",
+                "image2pipe",
+                "-vcodec",
+                "png",
+                "pipe:1",
+            ],
+            capture_output=True,
+            check=True,
+        )
+        arr = np.frombuffer(proc.stdout, dtype=np.uint8)
+        return cv2.imdecode(arr, cv2.IMREAD_COLOR) if arr.size else None
+    except Exception:
+        return None
+
+
+def _fit_letterbox(img: np.ndarray, target_w: int, target_h: int) -> np.ndarray:
+    h, w = img.shape[:2]
+    canvas = np.full((target_h, target_w, 3), 18, dtype=np.uint8)
+    if h <= 0 or w <= 0:
+        return canvas
+    scale = min(target_w / w, target_h / h)
+    nw = max(1, int(round(w * scale)))
+    nh = max(1, int(round(h * scale)))
+    resized = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_AREA)
+    x0 = (target_w - nw) // 2
+    y0 = (target_h - nh) // 2
+    canvas[y0 : y0 + nh, x0 : x0 + nw] = resized
+    return canvas
+
+
+def generate_assets_sheet(
+    project_dir: str | Path,
+    *,
+    max_items: int = 24,
+) -> dict[str, Any]:
+    """将项目内候选素材（own/broll/stock/receipts）拼成单张总览审片图 output/assets_sheet.jpg（宽 <= 1280px）。"""
+    proj = Path(project_dir).resolve()
+    buckets = [
+        ("OWN", proj / "assets" / "own"),
+        ("BROLL", proj / "assets" / "broll"),
+        ("STOCK", proj / "assets" / "stock"),
+        ("RECEIPT", proj / "assets" / "receipts"),
+    ]
+    video_exts = {".mp4", ".mov", ".mkv", ".webm"}
+    image_exts = {".jpg", ".jpeg", ".png", ".webp"}
+
+    items: list[dict[str, Any]] = []
+    seen_rel: set[str] = set()
+    for tag, folder in buckets:
+        if not folder.is_dir():
+            continue
+        for fp in sorted(folder.rglob("*")):
+            if not fp.is_file() or fp.name.startswith("."):
+                continue
+            ext = fp.suffix.lower()
+            if ext not in video_exts and ext not in image_exts:
+                continue
+            rel = fp.relative_to(proj).as_posix()
+            if rel in seen_rel:
+                continue
+            seen_rel.add(rel)
+            is_vid = ext in video_exts
+            dur = 0.0
+            w, h = 0, 0
+            frame: np.ndarray | None = None
+            if is_vid:
+                try:
+                    info = probe_video(fp)
+                    dur = float(info.get("duration") or 0.0)
+                    w = int(info.get("width") or 0)
+                    h = int(info.get("height") or 0)
+                except Exception:
+                    pass
+                frame = _read_video_mid_frame(fp, dur)
+            else:
+                frame = _imread_unicode(fp)
+                if frame is not None:
+                    h, w = frame.shape[:2]
+            if frame is None:
+                continue
+            items.append(
+                {
+                    "idx": len(items) + 1,
+                    "tag": tag,
+                    "kind": "video" if is_vid else "image",
+                    "rel": rel,
+                    "width": w,
+                    "height": h,
+                    "duration": round(dur, 2),
+                    "_frame": frame,
+                }
+            )
+            if len(items) >= max_items:
+                break
+        if len(items) >= max_items:
+            break
+
+    if not items:
+        return {"assets_sheet_jpg": None, "count": 0, "items": []}
+
+    cols = 3 if len(items) >= 3 else len(items)
+    rows = (len(items) + cols - 1) // cols
+    tile_w, tile_h = 400, 225
+    pad = 12
+    header_h = 34
+    grid_w = cols * tile_w + (cols + 1) * pad
+    grid_h = rows * (tile_h + header_h) + (rows + 1) * pad
+    sheet_img = np.full((grid_h, grid_w, 3), 20, dtype=np.uint8)
+
+    meta_items: list[dict[str, Any]] = []
+    for i, it in enumerate(items):
+        r = i // cols
+        c = i % cols
+        x0 = pad + c * (tile_w + pad)
+        y0 = pad + r * (tile_h + header_h + pad)
+        thumb = _fit_letterbox(it["_frame"], tile_w, tile_h)
+        dur_str = f" {it['duration']:.1f}s" if it["kind"] == "video" else ""
+        # ASCII 标题防 OpenCV putText 中文乱码：标明序号、来源、尺寸、文件名(ASCII安全化)
+        name_ascii = Path(it["rel"]).name.encode("ascii", "replace").decode("ascii")
+        label = f"#{it['idx']:02d} [{it['tag']}/{it['kind'][:3].upper()}] {it['width']}x{it['height']}{dur_str} {name_ascii}"
+        cv2.putText(
+            sheet_img,
+            label[:48],
+            (x0 + 4, y0 + 23),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.44,
+            (238, 240, 245),
+            1,
+            cv2.LINE_AA,
+        )
+        sheet_img[y0 + header_h : y0 + header_h + tile_h, x0 : x0 + tile_w] = thumb
+        meta_items.append({k: v for k, v in it.items() if k != "_frame"})
+
+    out_dir = proj / "output"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_jpg = out_dir / "assets_sheet.jpg"
+    ok_enc, buf = cv2.imencode(".jpg", sheet_img, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
+    if ok_enc:
+        out_jpg.write_bytes(buf.tobytes())
+    return {
+        "assets_sheet_jpg": str(out_jpg),
+        "width": grid_w,
+        "height": grid_h,
+        "count": len(meta_items),
+        "items": meta_items,
+    }
+
+
 def generate_contact_sheet(
     project_dir: str | Path,
     from_final: bool = False,
+    compact: bool = True,
 ) -> dict[str, Any]:
     """为全片每一幕与关键 B-roll 片段生成审片网格大图 contact_sheet.jpg 与含占比仪表盘的 contact_sheet.html。"""
     proj = Path(project_dir).resolve()
@@ -1197,35 +1413,39 @@ def generate_contact_sheet(
         frame_paths = export_stills(proj, times, use_cache=False)
 
     if is_portrait:
-        tile_w, tile_h = 300, 533
+        tile_w, tile_h = (250, 444) if compact else (300, 533)
+        html_w, html_h = 300, 533
         cols = 5
     else:
-        tile_w, tile_h = 480, 270
+        tile_w, tile_h = (360, 202) if compact else (480, 270)
+        html_w, html_h = 480, 270
         cols = 4
     rows = (len(frame_paths) + cols - 1) // cols
-    pad = 12
-    header_h = 34
+    pad = 10 if compact else 12
+    header_h = 30 if compact else 34
     grid_w = cols * tile_w + (cols + 1) * pad
     grid_h = rows * (tile_h + header_h) + (rows + 1) * pad
     sheet_img = np.full((grid_h, grid_w, 3), 22, dtype=np.uint8)
 
     html_rows: list[str] = []
     for i, (slot, fp) in enumerate(zip(slots, frame_paths)):
-        img = cv2.imread(str(fp))
+        img = _imread_unicode(fp)
         if img is None:
             continue
         thumb = cv2.resize(img, (tile_w, tile_h), interpolation=cv2.INTER_AREA)
+        html_thumb = thumb if (tile_w == html_w and tile_h == html_h) else cv2.resize(img, (html_w, html_h), interpolation=cv2.INTER_AREA)
         r = i // cols
         c = i % cols
         x0 = pad + c * (tile_w + pad)
         y0 = pad + r * (tile_h + header_h + pad)
         m_short = f" | {slot['media_tags'][0].split(':')[0]}" if slot["media_tags"] else ""
         label = f"#{slot['idx']:02d} {slot['t']:.1f}s | {slot['template']} | {slot['person']}{m_short}"
-        max_lbl = 32 if is_portrait else 52
-        cv2.putText(sheet_img, label[:max_lbl], (x0 + 4, y0 + 24), cv2.FONT_HERSHEY_SIMPLEX, 0.44 if is_portrait else 0.50, (240, 240, 240), 1, cv2.LINE_AA)
+        max_lbl = 28 if is_portrait else (42 if compact else 52)
+        font_scale = 0.40 if is_portrait else (0.44 if compact else 0.50)
+        cv2.putText(sheet_img, label[:max_lbl], (x0 + 4, y0 + header_h - 9), cv2.FONT_HERSHEY_SIMPLEX, font_scale, (240, 240, 240), 1, cv2.LINE_AA)
         sheet_img[y0 + header_h : y0 + header_h + tile_h, x0 : x0 + tile_w] = thumb
 
-        ok_enc, buf = cv2.imencode(".jpg", thumb, [int(cv2.IMWRITE_JPEG_QUALITY), 86])
+        ok_enc, buf = cv2.imencode(".jpg", html_thumb, [int(cv2.IMWRITE_JPEG_QUALITY), 86])
         b64 = base64.b64encode(buf.tobytes()).decode("ascii") if ok_enc else ""
         m_badges = "".join(f"<span class='tag media'>{html.escape(mt)}</span>" for mt in slot["media_tags"])
         html_rows.append(
@@ -1238,7 +1458,9 @@ def generate_contact_sheet(
         )
 
     sheet_jpg = out_dir / "contact_sheet.jpg"
-    cv2.imwrite(str(sheet_jpg), sheet_img, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+    ok_sheet, buf_sheet = cv2.imencode(".jpg", sheet_img, [int(cv2.IMWRITE_JPEG_QUALITY), 84 if compact else 90])
+    if ok_sheet:
+        sheet_jpg.write_bytes(buf_sheet.tobytes())
 
     qa_banner = ""
     for qname in ("qa_report.json", "qa_preflight.json"):
