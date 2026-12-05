@@ -189,6 +189,27 @@ NESTED_FIELD_SHAPES: dict[str, dict[str, str]] = {
     "atelier_title_plate": {
         "gates": "[{no, name, desc}]",
     },
+    "ar_spatial_orbit_3d": {
+        "cards": "[{image, title?, tag?}]",
+        "images": "[asset_path]",
+    },
+    "vision_curved_terminal_3d": {
+        "steps": "[{text, status?('done'|'progress'), progress_total?}]",
+    },
+    "shader_tyndall_reveal": {
+        "mode": "'full'|'breakdown'",
+    },
+    "bento_glass_stack_3d": {
+        "layers": "[{badge, title, sub, metric}]",
+        "beats": "[float_sec]",
+    },
+    "prism_metric_monolith_3d": {
+        "bars": "[{label, value, display?, highlight?}]",
+        "beats": "[float_sec]",
+    },
+    "spatial_carousel_deck_3d": {
+        "cards": "[{tag, title, stat, desc, image?}]",
+    },
     "pipeline": {
         "steps": "[str]",
         "active_at": "[float_sec]",
@@ -221,6 +242,11 @@ _DARK_PREFERRED_TEMPLATES = {
     "atelier_title_plate",
     "particle_converge",
     "beam_hub_matrix",
+    "vision_curved_terminal_3d",
+    "shader_tyndall_reveal",
+    "bento_glass_stack_3d",
+    "prism_metric_monolith_3d",
+    "spatial_carousel_deck_3d",
 }
 
 
@@ -277,6 +303,8 @@ def _parse_data_fields(fn_body: str) -> list[str]:
 def _load_stage_schemas_cached(stage_html_str: str) -> dict[str, dict[str, Any]]:
     stage_path = Path(stage_html_str)
     html = stage_path.read_text(encoding="utf-8")
+    koubo3d_path = stage_path.parent / "koubo_3d.js"
+    fn_source = html + ("\n" + koubo3d_path.read_text(encoding="utf-8") if koubo3d_path.is_file() else "")
     m = re.search(r"const\s+RENDERERS\s*=\s*\{([\s\S]*?)\};", html)
     if not m:
         raise RuntimeError(f"无法在 {stage_path} 中定位 RENDERERS 映射表")
@@ -284,7 +312,7 @@ def _load_stage_schemas_cached(stage_html_str: str) -> dict[str, dict[str, Any]]
     pairs = re.findall(r"([a-z0-9_]+)\s*:\s*([A-Za-z0-9_]+)", m.group(1))
     schemas: dict[str, dict[str, Any]] = {}
     for tpl_id, fn_name in pairs:
-        body = _extract_js_function_body(html, fn_name)
+        body = _extract_js_function_body(fn_source, fn_name)
         fields = _parse_data_fields(body)
         cat_info = _CATALOG_MAP.get(tpl_id) or {}
         nested = dict(NESTED_FIELD_SHAPES.get(tpl_id) or {})
@@ -605,6 +633,82 @@ def build_template_seed_data(
                 {"tag": "阶段 03", "title": clauses[2][:10]},
             ],
         }
+    elif template_id == "ar_spatial_orbit_3d":
+        repo_hit = re.search(r"([A-Za-z0-9_-]+/[A-Za-z0-9_.-]+)", said or "")
+        badge_txt = repo_hit.group(1) if repo_hit else (clauses[0][:18] or "ai-workflow/3d-stage")
+        data = {
+            "images": [image_path] if image_path else [],
+            "badge_text": badge_txt,
+            "badge_icon": "⌘",
+            "badge_at": round(start + dur * 0.56, 2),
+            "portal_out": False,
+        }
+    elif template_id == "vision_curved_terminal_3d":
+        repo_hit = re.search(r"([A-Za-z0-9_-]+/[A-Za-z0-9_.-]+)", said or "")
+        skill_tag = repo_hit.group(1) if repo_hit else "ai-agent/workflow"
+        data = {
+            "window_title": "~/workspace",
+            "context_info": headline,
+            "prompt_prefix": "用 ",
+            "skill_tag": skill_tag,
+            "prompt_suffix": f" {clauses[0][:16]}",
+            "flash_in": True,
+            "steps": [
+                {"text": f"加载 {skill_tag}", "status": "done"},
+                {"text": clauses[1], "status": "progress", "progress_total": 10},
+                {"text": f"完成 → {clauses[2][:14]}", "status": "done"},
+            ],
+        }
+        if image_path:
+            data["bg_image"] = image_path
+    elif template_id == "shader_tyndall_reveal":
+        data = {
+            "mode": "breakdown",
+            "step_no": f"{shot_idx:02d}",
+            "kicker": "REALTIME SHADER",
+            "title": headline,
+            "subtitle": sub,
+            "code_pill": "angle *= 1.0 - q; c = screen(c, bloom + rays)",
+        }
+        if image_path:
+            data["image"] = image_path
+    elif template_id == "bento_glass_stack_3d":
+        data = {
+            "eyebrow": f"LAYER {shot_idx:02d} · 3D STACK",
+            "title": headline,
+            "subtitle": sub,
+            "layers": [
+                {"badge": "L1", "title": clauses[0][:12], "sub": "前置感知与解析", "metric": "01"},
+                {"badge": "L2", "title": clauses[1][:12], "sub": "核心处理与渲染", "metric": metric_val},
+                {"badge": "L3", "title": clauses[2][:12], "sub": "高定输出与交付", "metric": "100%"},
+            ],
+            "beats": [round(start + 0.1, 2), t1, t2],
+        }
+    elif template_id == "prism_metric_monolith_3d":
+        base_num = max(2.0, metric_num)
+        data = {
+            "eyebrow": "3D IMPACT METRIC",
+            "title": headline,
+            "hero_metric": metric_val,
+            "unit": sub,
+            "bars": [
+                {"label": "传统人工", "value": round(base_num * 0.25, 1), "display": "1×", "highlight": False},
+                {"label": "常规工具", "value": round(base_num * 0.55, 1), "display": "3×", "highlight": False},
+                {"label": clauses[0][:8], "value": base_num, "display": metric_val, "highlight": True},
+            ],
+        }
+    elif template_id == "spatial_carousel_deck_3d":
+        data = {
+            "eyebrow": "SPATIAL SHOWCASE",
+            "title": headline,
+            "cards": [
+                {"tag": "01", "stat": "STEP 1", "title": clauses[0][:10], "desc": sub},
+                {"tag": "02", "stat": metric_val, "title": clauses[1][:10], "desc": sub},
+                {"tag": "03", "stat": "DONE", "title": clauses[2][:10], "desc": sub},
+            ],
+        }
+        if image_path:
+            data["cards"][0]["image"] = image_path
     else:
         # 兜底：基于 schema 动态生成通用合法字段
         sc = get_template_schema(template_id) or {}

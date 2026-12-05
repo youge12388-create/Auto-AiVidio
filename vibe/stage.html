@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Vibe Motion Stage</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: transparent;
+    font-family: "SF Pro Display", "PingFang SC", "Inter", "Microsoft YaHei", -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  body.preview-mode {
+    background: #070a12;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+  }
+  #stage-shell {
+    position: relative;
+    width: 1920px;
+    height: 1080px;
+    overflow: hidden;
+    background: transparent;
+    transform-origin: center center;
+  }
+  #preview-video {
+    position: absolute;
+    inset: 0;
+    width: 1920px;
+    height: 1080px;
+    object-fit: cover;
+    display: none;
+    z-index: 1;
+  }
+  #vibe-bg-dom {
+    position: absolute;
+    inset: 0;
+    width: 1920px;
+    height: 1080px;
+    pointer-events: none;
+    z-index: 2;
+  }
+  #vibe-gl {
+    position: absolute;
+    inset: 0;
+    width: 1920px;
+    height: 1080px;
+    pointer-events: none;
+    z-index: 3;
+  }
+  #vibe-fg-dom {
+    position: absolute;
+    inset: 0;
+    width: 1920px;
+    height: 1080px;
+    pointer-events: none;
+    z-index: 4;
+  }
+  #vibe-subtitles {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 48px;
+    display: flex;
+    justify-content: center;
+    pointer-events: none;
+    z-index: 10;
+  }
+  .vibe-sub-pill {
+    display: inline-block;
+    max-width: 1460px;
+    padding: 11px 28px 13px;
+    border-radius: 16px;
+    background: rgba(8, 12, 24, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    box-shadow: 0 14px 40px rgba(0, 0, 0, 0.36);
+    color: #f8fafc;
+    font-size: 36px;
+    font-weight: 600;
+    letter-spacing: 0.025em;
+    line-height: 1.32;
+    text-align: center;
+    text-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  /* Interactive Preview Bar (hidden completely in render mode) */
+  #preview-bar {
+    display: none;
+    position: fixed;
+    left: 50%;
+    bottom: 18px;
+    transform: translateX(-50%);
+    z-index: 999;
+    background: rgba(15, 23, 42, 0.88);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 14px;
+    padding: 10px 18px;
+    color: #e2e8f0;
+    gap: 12px;
+    align-items: center;
+    backdrop-filter: blur(12px);
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.5);
+    font-size: 13px;
+  }
+  body.preview-mode #preview-bar { display: flex; }
+  #preview-bar button, #preview-bar select {
+    background: rgba(255, 255, 255, 0.1);
+    color: #fff;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 8px;
+    padding: 6px 12px;
+    cursor: pointer;
+    font-size: 13px;
+  }
+  #preview-bar button:hover { background: rgba(99, 102, 241, 0.55); }
+  #scrub { width: 420px; accent-color: #6366f1; }
+  #time-readout { min-width: 108px; font-variant-numeric: tabular-nums; color: #93c5fd; }
+</style>
+</head>
+<body>
+  <div id="stage-shell">
+    <video id="preview-video" playsinline preload="auto"></video>
+    <div id="vibe-bg-dom"></div>
+    <canvas id="vibe-gl" width="1920" height="1080"></canvas>
+    <div id="vibe-fg-dom"></div>
+    <div id="vibe-subtitles"><div id="sub-pill" class="vibe-sub-pill"></div></div>
+  </div>
+
+  <div id="preview-bar">
+    <button id="btn-play">Play</button>
+    <input id="scrub" type="range" min="0" max="10" step="0.016667" value="0" />
+    <span id="time-readout">0.00s / 0.00s</span>
+    <select id="pass-sel">
+      <option value="all">Pass: ALL</option>
+      <option value="back">Pass: BACK</option>
+      <option value="front">Pass: FRONT</option>
+    </select>
+  </div>
+
+  <script src="../templates/vendor/three.min.js"></script>
+  <script src="./vibe_kit.js"></script>
+  <script>
+  (function () {
+    const params = new URLSearchParams(window.location.search);
+    const mode = params.get("mode") || "preview";
+    const filmSrc = params.get("film") || "";
+    const videoSrc = params.get("video") || "";
+    const externalSub = params.get("nosub") === "1";
+
+    const shell = document.getElementById("stage-shell");
+    const vid = document.getElementById("preview-video");
+    const bgDom = document.getElementById("vibe-bg-dom");
+    const glCanvas = document.getElementById("vibe-gl");
+    const fgDom = document.getElementById("vibe-fg-dom");
+    const subPill = document.getElementById("sub-pill");
+
+    const filmDir = filmSrc ? filmSrc.slice(0, filmSrc.lastIndexOf("/") + 1) : "./";
+    const studio = VibeKit.createStudio3D(glCanvas, { width: 1920, height: 1080 });
+    const ctx = {
+      W: 1920,
+      H: 1080,
+      filmDir,
+      studio,
+      scene: studio.scene,
+      camera: studio.camera,
+      renderer: studio.renderer,
+      bgDom,
+      fgDom,
+      kit: VibeKit,
+      loadImage(relPath) {
+        return new Promise((resolve, reject) => {
+          const im = new Image();
+          im.onload = () => resolve(im);
+          im.onerror = (e) => reject(new Error("Image load failed: " + relPath));
+          im.src = relPath.startsWith("http") || relPath.startsWith("file:") ? relPath : filmDir + relPath;
+        });
+      },
+      loadScript(relPath) {
+        return new Promise((resolve, reject) => {
+          const sc = document.createElement("script");
+          sc.onload = () => resolve();
+          sc.onerror = () => reject(new Error("Script load failed: " + relPath));
+          sc.src = filmDir + relPath;
+          document.head.appendChild(sc);
+        });
+      },
+    };
+
+    let film = null;
+    let ready = false;
+
+    function updateSubtitles(t, pass) {
+      if (externalSub || !film || !film.subtitles || pass === "back") {
+        subPill.style.opacity = "0";
+        return;
+      }
+      let active = null;
+      for (const s of film.subtitles) {
+        if (t >= s.start && t <= s.end) {
+          active = s;
+          break;
+        }
+      }
+      if (!active) {
+        subPill.style.opacity = "0";
+        return;
+      }
+      const inP = VibeKit.smoothstep(active.start, active.start + 0.14, t);
+      const outP = 1 - VibeKit.smoothstep(active.end - 0.12, active.end, t);
+      const op = Math.min(inP, outP);
+      subPill.textContent = active.text;
+      subPill.style.opacity = op.toFixed(3);
+      subPill.style.transform = `translateY(${((1 - inP) * 10).toFixed(1)}px)`;
+    }
+
+    function renderAt(t, pass) {
+      if (!ready || !film) return { mode: "front_only", camera: { scale: 1, tx: 0, ty: 0 } };
+      const p = pass || "all";
+      const result = film.render(ctx, t, p) || {};
+      updateSubtitles(t, p);
+      return result;
+    }
+
+    window.__vibeReady = false;
+    window.__vibeRender = renderAt;
+    window.__vibeRenderSubOnly = function (text) {
+      bgDom.style.visibility = "hidden";
+      glCanvas.style.visibility = "hidden";
+      fgDom.style.visibility = "hidden";
+      subPill.textContent = text;
+      subPill.style.opacity = "1";
+      subPill.style.transform = "translateY(0px)";
+    };
+    window.__vibeRestoreLayers = function () {
+      bgDom.style.visibility = "visible";
+      glCanvas.style.visibility = "visible";
+      fgDom.style.visibility = "visible";
+      subPill.style.opacity = "0";
+    };
+    window.__vibeFramePlan = function (t) {
+      if (!film) return { passMode: "front_only", camera: { scale: 1, tx: 0, ty: 0 }, bgDim: 0 };
+      const passMode = typeof film.passMode === "function" ? film.passMode(t) : "sandwich";
+      const camera = typeof film.cameraMotion === "function" ? film.cameraMotion(t) : { scale: 1, tx: 0, ty: 0 };
+      const bgDim = typeof film.bgGrade === "function" ? film.bgGrade(t) : 0;
+      return { passMode, camera, bgDim };
+    };
+    window.__vibeMeta = function () {
+      if (!film) return {};
+      return {
+        meta: film.meta || {},
+        sfx: film.sfx || [],
+        subtitles: film.subtitles || [],
+      };
+    };
+
+    window.__onVibeFilmRegistered = function (spec) {
+      film = spec;
+      const setupPromise = typeof film.setup === "function" ? Promise.resolve(film.setup(ctx)) : Promise.resolve();
+      setupPromise.then(() => {
+        ready = true;
+        window.__vibeReady = true;
+        if (mode === "preview") {
+          initPreviewUI();
+        } else {
+          renderAt(0, "all");
+        }
+      });
+    };
+
+    function fitStage() {
+      const s = Math.min((window.innerWidth - 32) / 1920, (window.innerHeight - 96) / 1080);
+      shell.style.transform = `scale(${Math.max(0.2, s).toFixed(4)})`;
+    }
+
+    function initPreviewUI() {
+      document.body.classList.add("preview-mode");
+      fitStage();
+      window.addEventListener("resize", fitStage);
+
+      const dur = (film.meta && film.meta.duration) || 18.4;
+      const scrub = document.getElementById("scrub");
+      const readout = document.getElementById("time-readout");
+      const btnPlay = document.getElementById("btn-play");
+      const passSel = document.getElementById("pass-sel");
+      scrub.max = dur.toFixed(3);
+
+      let playing = false;
+      let curT = 0;
+      let lastTs = 0;
+
+      if (videoSrc) {
+        vid.src = videoSrc;
+        vid.style.display = "block";
+      }
+
+      function draw(t) {
+        curT = VibeKit.clamp(t, 0, dur);
+        scrub.value = curT.toFixed(4);
+        readout.textContent = `${curT.toFixed(2)}s / ${dur.toFixed(2)}s`;
+        const plan = window.__vibeFramePlan(curT);
+        if (videoSrc) {
+          vid.style.opacity = plan.passMode === "full" ? "0" : "1";
+          const cam = plan.camera || { scale: 1, tx: 0, ty: 0 };
+          vid.style.transform = `translate(${cam.tx || 0}px, ${cam.ty || 0}px) scale(${cam.scale || 1})`;
+        }
+        renderAt(curT, passSel.value);
+      }
+
+      function tick(ts) {
+        if (!playing) return;
+        if (videoSrc && !vid.paused) {
+          draw(vid.currentTime);
+        } else {
+          const dt = lastTs ? (ts - lastTs) / 1000 : 0;
+          lastTs = ts;
+          draw(curT + dt);
+          if (curT >= dur) { playing = false; btnPlay.textContent = "Play"; return; }
+        }
+        requestAnimationFrame(tick);
+      }
+
+      btnPlay.addEventListener("click", () => {
+        playing = !playing;
+        btnPlay.textContent = playing ? "Pause" : "Play";
+        lastTs = 0;
+        if (videoSrc) {
+          if (playing) { vid.currentTime = curT; vid.play(); }
+          else { vid.pause(); }
+        }
+        if (playing) requestAnimationFrame(tick);
+      });
+      scrub.addEventListener("input", () => {
+        playing = false;
+        btnPlay.textContent = "Play";
+        if (videoSrc) { vid.pause(); vid.currentTime = parseFloat(scrub.value); }
+        draw(parseFloat(scrub.value));
+      });
+      passSel.addEventListener("change", () => draw(curT));
+      window.addEventListener("keydown", (e) => {
+        if (e.code === "Space") { e.preventDefault(); btnPlay.click(); }
+        if (e.code === "ArrowRight") { e.preventDefault(); draw(curT + 1 / 60); if (videoSrc) vid.currentTime = curT; }
+        if (e.code === "ArrowLeft") { e.preventDefault(); draw(curT - 1 / 60); if (videoSrc) vid.currentTime = curT; }
+      });
+
+      draw(0);
+    }
+
+    if (filmSrc) {
+      const s = document.createElement("script");
+      s.src = filmSrc;
+      s.onerror = () => console.error("Failed to load film script:", filmSrc);
+      document.body.appendChild(s);
+    }
+  })();
+  </script>
+</body>
+</html>

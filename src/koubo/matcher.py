@@ -81,6 +81,13 @@ STAGE_EFFECT_CATALOG: list[dict[str, Any]] = [
     {"id": "bullets", "category": "editorial", "title": "序号高亮逐行生长清单卡", "fit": ["list", "steps"]},
     {"id": "quote", "category": "editorial", "title": "高对比核心金句沉淀卡", "fit": ["quote", "summary"]},
     {"id": "title_card", "category": "editorial", "title": "极简主题聚焦标牌", "fit": ["title"]},
+    # --- G. 真 3D WebGL PBR 与 GLSL Shader 旗舰引擎（6 套） ---
+    {"id": "ar_spatial_orbit_3d", "category": "webgl_3d", "title": "真人深度夹层 3D 环绕相片云与 AR 胶囊", "fit": ["hook", "gallery", "skill", "multi_media"]},
+    {"id": "vision_curved_terminal_3d", "category": "webgl_3d", "title": "VisionOS 空间曲面磨砂玻璃 3D 终端", "fit": ["code", "cli", "agent", "skill", "workflow"]},
+    {"id": "shader_tyndall_reveal", "category": "webgl_3d", "title": "GLSL 丁达尔旋焦流光显影与原理预览画廊", "fit": ["render", "visual", "before_after", "colorize"]},
+    {"id": "bento_glass_stack_3d", "category": "webgl_3d", "title": "3D 磨砂玻璃等轴测分层架构台", "fit": ["architecture", "workflow", "layers", "agent"]},
+    {"id": "prism_metric_monolith_3d", "category": "webgl_3d", "title": "3D 光学棱柱巨物数据碑", "fit": ["number", "roi", "benchmark", "growth"]},
+    {"id": "spatial_carousel_deck_3d", "category": "webgl_3d", "title": "VisionOS 空间景深曲面卡片流", "fit": ["multi_entity", "showcase", "compare", "cases"]},
 ]
 
 # 36 类内置物理/科技/综艺节奏音效目录
@@ -131,16 +138,16 @@ SEMANTIC_CLUSTERS: list[dict[str, Any]] = [
         "video_queries": ["artificial intelligence server", "futuristic technology data", "robotic arm technology"],
         "image_queries": ["artificial intelligence chip", "neural network visualization", "modern data center"],
         "receipt_topic": "人工智能",
-        "templates": ["saas_hero_metric", "saas_compare_flow", "saas_curve_flow", "beam_hub_matrix"],
+        "templates": ["bento_glass_stack_3d", "vision_curved_terminal_3d", "saas_hero_metric", "saas_curve_flow"],
         "sfx": "glass_ting",
     },
     {
         "name": "coding_software",
-        "keywords": ["代码", "编程", "程序员", "开发", "脚本", "python", "github", "开源", "部署", "终端", "命令行", "api", "软件", "插件", "工程"],
+        "keywords": ["代码", "编程", "程序员", "开发", "脚本", "python", "github", "开源", "部署", "终端", "命令行", "api", "软件", "插件", "工程", "skill", "shader"],
         "video_queries": ["programmer typing code", "computer screen code", "mechanical keyboard typing"],
         "image_queries": ["software developer workspace", "programming code screen", "server rack"],
         "receipt_topic": "软件工程",
-        "templates": ["saas_window_stage", "saas_curve_flow", "terminal_code_matrix", "browser_agent"],
+        "templates": ["vision_curved_terminal_3d", "ar_spatial_orbit_3d", "saas_window_stage", "shader_tyndall_reveal"],
         "sfx": "ui_click",
     },
     {
@@ -185,16 +192,16 @@ SEMANTIC_CLUSTERS: list[dict[str, Any]] = [
         "video_queries": ["data visualization screen", "digital network globe", "scientist analyzing data"],
         "image_queries": ["analytics dashboard monitor", "big data visualization", "infographic screen"],
         "receipt_topic": "数据分析",
-        "templates": ["bar_race_leaderboard", "radar_pentagon_chart", "particle_converge"],
+        "templates": ["prism_metric_monolith_3d", "bar_race_leaderboard", "radar_pentagon_chart"],
         "sfx": "tick_roll",
     },
     {
         "name": "hardware_chip_robot",
-        "keywords": ["芯片", "显卡", "gpu", "算力", "服务器", "机器人", "机械臂", "硬件", "手机", "电脑", "新能源汽车", "自动驾驶", "无人机", "工厂", "制造"],
+        "keywords": ["芯片", "显卡", "gpu", "算力", "服务器", "机器人", "机械臂", "硬件", "手机", "电脑", "新能源汽车", "自动驾驶", "无人机", "工厂", "制造", "3d", "渲染", "特效"],
         "video_queries": ["industrial robot arm factory", "circuit board close up", "automated warehouse"],
         "image_queries": ["semiconductor silicon wafer", "industrial robotics", "modern electric car"],
         "receipt_topic": "集成电路",
-        "templates": ["console_hud_telemetry", "orbit_3d_ring", "stage_wall_3d"],
+        "templates": ["bento_glass_stack_3d", "spatial_carousel_deck_3d", "shader_tyndall_reveal"],
         "sfx": "laser_zap",
     },
     {
@@ -302,9 +309,23 @@ def _pick_template_for_text(
     candidates: list[tuple[str, str]] = []
 
     if slot_idx == 0:
+        if re.search(r"(照片|图片|案例|作品|skill|技能|拍了|一组)", t, re.I):
+            candidates.append(("ar_spatial_orbit_3d", "magic_shimmer"))
         candidates.extend([("person_callout", "whip_pan"), ("kinetic_typo_stomp", "bass_drop")])
     elif slot_idx == total_slots - 1 and total_slots >= 4:
         candidates.extend([("stamp_verdict_seal", "stamp_slam"), ("person_callout", "success_chord")])
+
+    # 3D 空间与 Shader 强视觉语义联想
+    if re.search(r"(照片|相册|画廊|案例集|一组|拍了|加上这个\s*skill|环绕)", t, re.I):
+        candidates.append(("ar_spatial_orbit_3d", "magic_shimmer"))
+    if re.search(r"(命令行|终端|提示词|输入|安装|运行|一键|skill|agent|claude|codex)", t, re.I):
+        candidates.append(("vision_curved_terminal_3d", "keyboard_burst"))
+    if re.search(r"(上色|调色|显影|光影|旋焦|丁达尔|原理|模糊|高清|画质|特效|shader)", t, re.I):
+        candidates.append(("shader_tyndall_reveal", "riser_hit"))
+    if re.search(r"(架构|分层|底层|工作流|模块|管线|引擎|三层)", t, re.I):
+        candidates.append(("bento_glass_stack_3d", "laser_zap"))
+    if re.search(r"(对比|盘点|方案|矩阵|多维|卡组|挑选)", t, re.I):
+        candidates.append(("spatial_carousel_deck_3d", "page_flip"))
 
     # 句式结构强信号优先
     if re.search(r"(不是|误区|以为|其实|恰恰相反|错了|别再|淘汰)", t):
@@ -321,6 +342,7 @@ def _pick_template_for_text(
         ])
     if re.search(r"(\d+\s*[%倍万亿秒小时天元块]|\d{2,})", t):
         candidates.extend([
+            ("prism_metric_monolith_3d", "riser_hit"),
             ("counter_equation", "cash_chime"),
             ("particle_converge", "riser_hit"),
             ("bar_race_leaderboard", "tick_roll"),
@@ -357,19 +379,19 @@ def _pick_template_for_text(
         for tpl in cl.get("templates", []):
             candidates.append((tpl, cl.get("sfx", "wood_tap")))
 
-    # 高质感丰富度轮换池（确保即使连续普通叙述句也特效拉满且绝不单调）
+    # 高质感丰富度轮换池（优先融入真 3D WebGL 原语，确保不单调）
     rich_rotation = [
         ("floating_wing_badges", "glass_ting"),
-        ("orbit_3d_ring", "scan_ping"),
+        ("vision_curved_terminal_3d", "ui_click"),
+        ("bento_glass_stack_3d", "laser_zap"),
+        ("spatial_carousel_deck_3d", "page_flip"),
+        ("prism_metric_monolith_3d", "riser_hit"),
+        ("shader_tyndall_reveal", "magic_shimmer"),
         ("magazine_editorial_split", "paper_rustle"),
         ("masonry_media_collage", "shutter_burst"),
-        ("deck_shuffle_3d", "page_flip"),
         ("mindmap_burst", "laser_zap"),
-        ("scroll_converge", "riser_hit"),
-        ("stage_wall_3d", "soft_thud"),
-        ("spotlight_x_ray", "magic_shimmer"),
+        ("spotlight_x_ray", "scan_ping"),
         ("phone_mockup_reels", "ui_click"),
-        ("console_hud_telemetry", "digital_telemetry"),
         ("kinetic_typo_stomp", "whip_pan"),
     ]
     offset = (slot_idx * 3) % len(rich_rotation)

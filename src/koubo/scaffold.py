@@ -28,40 +28,40 @@ _AESTHETIC_PALETTES: dict[str, list[str]] = {
         "floating_wing_badges",
         "saas_compare_flow",
         "saas_hero_metric",
-        "saas_curve_flow",
-        "saas_window_stage",
+        "vision_curved_terminal_3d",
+        "bento_glass_stack_3d",
         "saas_receipt_verdict",
     ],
     "editorial_mono": [
         "floating_wing_badges",
         "editorial_stat_sheet",
-        "saas_compare_flow",
-        "timeline_evolution",
+        "prism_metric_monolith_3d",
+        "shader_tyndall_reveal",
         "saas_receipt_verdict",
         "atelier_title_plate",
     ],
     "wallstreet_gold": [
         "floating_wing_badges",
-        "counter_equation",
+        "prism_metric_monolith_3d",
         "cinema_stage_chart",
-        "paper_balance_scale",
+        "bento_glass_stack_3d",
         "editorial_stat_sheet",
         "stamp_verdict_seal",
     ],
     "cinema_atelier": [
         "atelier_title_plate",
         "floating_wing_badges",
+        "shader_tyndall_reveal",
+        "vision_curved_terminal_3d",
         "cinema_stage_chart",
-        "magazine_editorial_split",
-        "kinetic_typo_stomp",
         "stamp_verdict_seal",
     ],
     "cyber_prism": [
-        "kinetic_hero",
-        "console_hud_telemetry",
-        "saas_window_stage",
-        "beam_hub_matrix",
-        "kinetic_typo_stomp",
+        "ar_spatial_orbit_3d",
+        "vision_curved_terminal_3d",
+        "bento_glass_stack_3d",
+        "prism_metric_monolith_3d",
+        "spatial_carousel_deck_3d",
         "saas_receipt_verdict",
     ],
 }
@@ -235,7 +235,10 @@ def _choose_template_for_slot(
     is_short: bool,
 ) -> str:
     """按美学母版组件池与语义簇选模板，保证短片收束在 4-6 套且相邻不重复。"""
+    rec = str(((slot.get("recommended_effect") or {}).get("template")) or "").strip()
     if idx == 0:
+        if rec == "ar_spatial_orbit_3d":
+            return "ar_spatial_orbit_3d"
         cand = "floating_wing_badges" if "floating_wing_badges" in pool else pool[0]
         return cand
     if idx == total - 1:
@@ -243,7 +246,6 @@ def _choose_template_for_slot(
             if tail_pref in pool and tail_pref != prev_tpl:
                 return tail_pref
 
-    rec = str(((slot.get("recommended_effect") or {}).get("template")) or "").strip()
     if rec in pool and rec != prev_tpl:
         return rec
     if not is_short and rec and get_template_schema(rec) and rec != prev_tpl:
@@ -489,6 +491,15 @@ def generate_storyboard_scaffold(
             "template": tpl,
             "data": seed_data,
         }
+        if tpl == "ar_spatial_orbit_3d" and not no_presenter:
+            scene_entry["layer"] = "ar_sandwich"
+            if not seed_data.get("images") and available_photos:
+                seed_data["images"] = [p["rel"] for p in available_photos[:6]]
+            # 替换最近的人像关键帧为全屏无框出镜，让 3D 相片云环绕全身
+            for k_i in range(len(person_kfs) - 1, -1, -1):
+                if abs(float(person_kfs[k_i].get("t", -1.0)) - round(st, 2)) < 0.08:
+                    person_kfs[k_i] = {"t": round(st, 2), "mode": "full", "zoom": 1.0, "dur": 0.01 if idx == 0 else 0.22}
+                    break
         scenes.append(scene_entry)
 
     # 4. 章节导航条（按全片切 3-5 段）

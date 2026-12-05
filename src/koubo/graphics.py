@@ -5,6 +5,7 @@ from __future__ import annotations
 import atexit
 import concurrent.futures
 import os
+import sys
 import time
 from collections.abc import Iterator, Sequence
 from pathlib import Path
@@ -34,6 +35,17 @@ html.koubo-bg-transparent .bg-photo {
 
 # 进程级常驻 Playwright 句柄（仅多进程 worker 内复用，避免反复启停 Chrome）
 _WORKER_STATE: dict[str, Any] = {}
+
+
+_CHROME_ARGS = [
+    "--disable-gpu-sandbox",
+    "--allow-file-access-from-files",
+    "--enable-webgl",
+    "--ignore-gpu-blocklist",
+    "--enable-gpu-rasterization",
+    "--force_high_performance_gpu",
+    *(["--use-gl=angle", "--use-angle=d3d11"] if sys.platform == "win32" else []),
+]
 
 
 def _cleanup_worker_browser() -> None:
@@ -109,7 +121,7 @@ def _init_worker_browser(
     browser = pw.chromium.launch(
         channel="chrome",
         headless=True,
-        args=["--disable-gpu-sandbox", "--allow-file-access-from-files"],
+        args=_CHROME_ARGS,
     )
     page = browser.new_page(
         viewport={"width": width, "height": height},
@@ -130,6 +142,7 @@ def _init_worker_browser(
     _WORKER_STATE["browser"] = browser
     _WORKER_STATE["page"] = page
     _WORKER_STATE["alpha_mode"] = False
+    _WORKER_STATE["depth_pass"] = "all"
 
 
 def _collect_animated_intervals(
@@ -193,6 +206,12 @@ def _collect_animated_intervals(
         "mindmap_burst",
         "magazine_editorial_split",
         "atelier_title_plate",
+        "ar_spatial_orbit_3d",
+        "vision_curved_terminal_3d",
+        "shader_tyndall_reveal",
+        "bento_glass_stack_3d",
+        "prism_metric_monolith_3d",
+        "spatial_carousel_deck_3d",
     }
 
     # SaaS 高定/研报卡片类：精确标注入场、内部元素生长与离场窗，中间稳定展示期直接命中 0ms 静态缓存
@@ -264,6 +283,44 @@ def _collect_animated_intervals(
     return intervals
 
 
+def collect_overlay_scene_intervals(
+    storyboard: dict[str, Any],
+) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
+    """收集覆盖人像之上(over_person)与人像前景深度夹层(ar_sandwich)场景区间。"""
+    meta = storyboard.get("meta") or {}
+    no_presenter = bool(meta.get("no_presenter"))
+    person_kfs = sorted(storyboard.get("person") or [{"t": 0.0, "mode": "full"}], key=lambda x: float(x.get("t", 0.0)))
+
+    def _person_visible_at(t_mid: float) -> bool:
+        if no_presenter:
+            return False
+        cur = person_kfs[0]
+        for kf in person_kfs:
+            if t_mid >= float(kf.get("t", 0.0)) - 0.05:
+                cur = kf
+            else:
+                break
+        return str(cur.get("mode", "full")).strip().lower() != "hidden"
+
+    over_person: list[tuple[float, float]] = []
+    ar_sandwich: list[tuple[float, float]] = []
+    for sc in storyboard.get("scenes", []):
+        st = float(sc.get("start", 0.0))
+        ed = float(sc.get("end", 0.0))
+        if ed <= st:
+            continue
+        layer = str(sc.get("layer", "")).strip().lower()
+        tpl = str(sc.get("template", "")).strip()
+        if layer == "over_person":
+            over_person.append((st, ed))
+        elif layer == "ar_sandwich" or (tpl == "ar_spatial_orbit_3d" and layer != "stage"):
+            if _person_visible_at((st + ed) * 0.5):
+                ar_sandwich.append((st, ed))
+            else:
+                over_person.append((st, ed))
+    return over_person, ar_sandwich
+
+
 def _in_intervals(t: float, intervals: Sequence[tuple[float, float]]) -> bool:
     for a, b in intervals:
         if a <= t <= b:
@@ -293,12 +350,15 @@ def _render_chunk_worker(
         dict[str, Any],
         bool,
         bool,
+        list[tuple[float, float]],
+        str | None,
     ],
 ) -> tuple[list[tuple[bool, bytes | None]], int, int, int]:
     """多进程 worker 内执行连续分片截帧，返回紧凑压缩字节流列表及统计信息。"""
-    chunk_times, anim_intervals, trans_iv, storyboard, use_cache, is_legacy = payload
+    chunk_times, anim_intervals, trans_iv, storyboard, use_cache, is_legacy, ar_front_iv, force_depth = payload
     page = _WORKER_STATE["page"]
     cur_alpha = bool(_WORKER_STATE.get("alpha_mode", False))
+    cur_depth = str(_WORKER_STATE.get("depth_pass", "all"))
 
     results: list[tuple[bool, bytes | None]] = []
     cached_sig: tuple[Any, ...] | None = None
@@ -313,8 +373,9 @@ def _render_chunk_worker(
 
     for t in chunk_times:
         sec = int(t)
-        want_alpha = bool(trans_iv) and _in_intervals(t, trans_iv)
-        is_static = use_cache and (not _in_intervals(t, anim_intervals))
+        want_depth = force_depth if force_depth else ("front" if (ar_front_iv and _in_intervals(t, ar_front_iv)) else "all")
+        want_alpha = (want_depth != "all") or (bool(trans_iv) and _in_intervals(t, trans_iv))
+        is_static = use_cache and (want_depth == "all") and (not _in_intervals(t, anim_intervals))
         sig = _state_signature(storyboard, t) if is_static else None
 
         if (
@@ -336,6 +397,13 @@ def _render_chunk_worker(
             )
             cur_alpha = want_alpha
 
+        if want_depth != cur_depth:
+            page.evaluate(
+                "m => { if (window.KouboStage && window.KouboStage.setDepthPass) window.KouboStage.setDepthPass(m); }",
+                want_depth,
+            )
+            cur_depth = want_depth
+
         page.evaluate("t => window.renderAt(t)", float(t))
         if want_alpha:
             raw_bytes = page.screenshot(type="png", omit_background=True)
@@ -352,6 +420,7 @@ def _render_chunk_worker(
         results.append((want_alpha, raw_bytes))
 
     _WORKER_STATE["alpha_mode"] = cur_alpha
+    _WORKER_STATE["depth_pass"] = cur_depth
     return results, render_count, cache_hits, alpha_renders
 
 
@@ -391,6 +460,8 @@ def render_graphics_frames(
     transparent_intervals: Sequence[tuple[float, float]] | None = None,
     base_dir: Path | None = None,
     workers: int | None = None,
+    ar_front_intervals: Sequence[tuple[float, float]] | None = None,
+    force_depth_pass: str | None = None,
 ) -> Iterator[np.ndarray]:
     """按时间点列表依次生成 1920x1080 图形帧（常规段为 BGR，透明叠层段为 BGRA）。"""
     html_path = (
@@ -417,7 +488,9 @@ def render_graphics_frames(
     plugin_js_texts = [p.read_text(encoding="utf-8") for p in plugin_js_paths]
 
     trans_iv = list(transparent_intervals or [])
-    anim_intervals = _collect_animated_intervals(storyboard, trans_iv) if use_cache else []
+    ar_front_iv = list(ar_front_intervals or [])
+    combined_trans_iv = trans_iv + ar_front_iv
+    anim_intervals = _collect_animated_intervals(storyboard, combined_trans_iv) if use_cache else []
     times_list = [float(x) for x in times]
     total_req = len(times_list)
     n_workers = _resolve_worker_count(total_req, workers)
@@ -435,12 +508,12 @@ def render_graphics_frames(
         with concurrent.futures.ProcessPoolExecutor(
             max_workers=n_workers,
             initializer=_init_worker_browser,
-            initargs=(html_uri, sb_payload, width, height, bool(trans_iv), plugin_css_texts, plugin_js_texts),
+            initargs=(html_uri, sb_payload, width, height, bool(combined_trans_iv) or bool(force_depth_pass), plugin_css_texts, plugin_js_texts),
         ) as pool:
             futs = [
                 pool.submit(
                     _render_chunk_worker,
-                    (ch, anim_intervals, trans_iv, storyboard, use_cache, is_legacy),
+                    (ch, anim_intervals, combined_trans_iv, storyboard, use_cache, is_legacy, ar_front_iv, force_depth_pass),
                 )
                 for ch in chunks
             ]
@@ -465,12 +538,13 @@ def render_graphics_frames(
         cached_was_static = False
         cached_alpha = False
         cur_alpha_mode = False
+        cur_depth_pass = "all"
 
         with sync_playwright() as pw:
             browser = pw.chromium.launch(
                 channel="chrome",
                 headless=True,
-                args=["--disable-gpu-sandbox", "--allow-file-access-from-files"],
+                args=_CHROME_ARGS,
             )
             try:
                 page = browser.new_page(
@@ -479,7 +553,7 @@ def render_graphics_frames(
                 )
                 page.goto(html_path.as_uri(), wait_until="load")
                 page.evaluate("() => document.fonts.ready")
-                if trans_iv:
+                if combined_trans_iv or force_depth_pass:
                     page.add_style_tag(content=_TRANSPARENT_CSS)
                 _inject_stage_plugins(page, plugin_css_texts, plugin_js_texts)
                 page.evaluate("sb => window.loadStoryboard(sb)", sb_payload)
@@ -491,8 +565,9 @@ def render_graphics_frames(
 
                 for t in times_list:
                     sec = int(t)
-                    want_alpha = bool(trans_iv) and _in_intervals(t, trans_iv)
-                    is_static = use_cache and (not _in_intervals(t, anim_intervals))
+                    want_depth = force_depth_pass if force_depth_pass else ("front" if (ar_front_iv and _in_intervals(t, ar_front_iv)) else "all")
+                    want_alpha = (want_depth != "all") or (bool(combined_trans_iv) and _in_intervals(t, combined_trans_iv))
+                    is_static = use_cache and (want_depth == "all") and (not _in_intervals(t, anim_intervals))
                     sig = _state_signature(storyboard, t) if is_static else None
 
                     if (
@@ -513,6 +588,13 @@ def render_graphics_frames(
                             want_alpha,
                         )
                         cur_alpha_mode = want_alpha
+
+                    if want_depth != cur_depth_pass:
+                        page.evaluate(
+                            "m => { if (window.KouboStage && window.KouboStage.setDepthPass) window.KouboStage.setDepthPass(m); }",
+                            want_depth,
+                        )
+                        cur_depth_pass = want_depth
 
                     page.evaluate("t => window.renderAt(t)", float(t))
                     if want_alpha:
@@ -541,3 +623,34 @@ def render_graphics_frames(
             f"[graphics] 总请求 {total} 帧（{n_workers} 路并行，实际截图 {render_count} 帧，缓存命中 {cache_hits} 帧{extra}），"
             f"耗时 {elapsed:.2f}s，等效 {eff_fps:.1f} fps"
         )
+
+
+def render_ar_depth_pass_frames(
+    storyboard: dict[str, Any],
+    times: Sequence[float],
+    ar_intervals: Sequence[tuple[float, float]],
+    depth_pass: str = "back",
+    stage_html_path: Path | None = None,
+    base_dir: Path | None = None,
+    workers: int | None = None,
+) -> dict[float, np.ndarray]:
+    """仅对 AR 深度夹层区间时间点批量渲染指定深度通道（如 'back' 后景层）透明 BGRA 帧。"""
+    if not ar_intervals:
+        return {}
+    sub_times = [float(t) for t in times if _in_intervals(float(t), ar_intervals)]
+    if not sub_times:
+        return {}
+    frames = render_graphics_frames(
+        storyboard,
+        sub_times,
+        use_cache=False,
+        stage_html_path=stage_html_path,
+        transparent_intervals=ar_intervals,
+        base_dir=base_dir,
+        workers=workers,
+        force_depth_pass=depth_pass,
+    )
+    try:
+        return {round(t, 4): frame for t, frame in zip(sub_times, frames)}
+    finally:
+        frames.close()

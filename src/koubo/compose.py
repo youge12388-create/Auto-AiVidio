@@ -26,9 +26,15 @@ from .config import (
     resolve_ffmpeg_binaries,
 )
 from .face import load_project_face
-from .graphics import render_graphics_frames
+from .graphics import (
+    _in_intervals,
+    collect_overlay_scene_intervals,
+    render_ar_depth_pass_frames,
+    render_graphics_frames,
+)
 from .media import MediaClipTrack
 from .probe import probe_video
+from .segment import PersonSegmenter
 
 
 def _clamp(v: float, lo: float, hi: float) -> float:
@@ -933,6 +939,29 @@ def _compose_stage_layer(
     return stage, None
 
 
+def _extract_full_canvas_person(
+    src_frame: np.ndarray,
+    state: dict[str, Any],
+    face: dict[str, Any],
+    cw: int,
+    ch: int,
+) -> np.ndarray:
+    """按当前推镜比例把主讲人画面铺满全画布，供 AR 深度夹层前景合成使用。"""
+    sh, sw = src_frame.shape[:2]
+    if float(state.get("pip_weight", 0.0)) < 0.05:
+        sx, sy, crop_w, crop_h = state["crop"]
+    else:
+        zoom = float(state.get("zoom", 1.0))
+        sx, sy, crop_w, crop_h = _apply_zoom_to_crop(_cover_crop_rect(sw, sh, cw, ch, face), zoom, sw, sh, face)
+    ix0 = max(0, min(sw - 2, int(round(sx))))
+    iy0 = max(0, min(sh - 2, int(round(sy))))
+    ix1 = max(ix0 + 2, min(sw, int(round(sx + crop_w))))
+    iy1 = max(iy0 + 2, min(sh, int(round(sy + crop_h))))
+    crop_img = src_frame[iy0:iy1, ix0:ix1]
+    interp = cv2.INTER_AREA if (cw < (ix1 - ix0) and ch < (iy1 - iy0)) else cv2.INTER_CUBIC
+    return cv2.resize(crop_img, (cw, ch), interpolation=interp)
+
+
 def _compose_frame(
     gfx_frame: np.ndarray,
     src_frame: np.ndarray,
@@ -945,8 +974,45 @@ def _compose_frame(
     media_track: MediaClipTrack | None = None,
     t: float = 0.0,
     sequential: bool = True,
+    ar_back_frame: np.ndarray | None = None,
+    segmenter: PersonSegmenter | None = None,
+    is_over_person: bool = False,
+    is_ar_sandwich: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """单帧合成公共路径，返回 (最终成片帧 canvas, 供剪映使用的舞台底轨帧 stage_frame)。"""
+    """单帧合成公共路径，支持常规舞台、over_person 与 AR 人像前景深度夹层，返回 (final, stage_clean)。"""
+    ch, cw = gfx_frame.shape[:2]
+
+    if is_ar_sandwich:
+        person_bg = _extract_full_canvas_person(src_frame, state, face, cw, ch)
+        stage_frame = _blend_stage_over_bg(person_bg, ar_back_frame) if ar_back_frame is not None else person_bg.copy()
+        seg = segmenter or PersonSegmenter()
+        alpha = seg.segment_person_alpha(person_bg, face=face)
+        stage_frame = np.clip(
+            stage_frame.astype(np.float32) * (1.0 - alpha) + person_bg.astype(np.float32) * alpha,
+            0,
+            255,
+        ).astype(np.uint8)
+        stage_frame = _blend_stage_over_bg(stage_frame, gfx_frame)
+        canvas = stage_frame.copy()
+        if media_track is not None and media_track.has_clips():
+            media_track.render_layer(canvas, t, "over_stage", sequential=sequential)
+            media_track.render_layer(canvas, t, "over_person", sequential=sequential)
+        sub_renderer.render_overlay(canvas, sub_text)
+        return canvas, stage_frame
+
+    if is_over_person:
+        bg_canvas = np.full((ch, cw, 3), 14, dtype=np.uint8)
+        if media_track is not None and media_track.is_bg_dim_active(t):
+            media_track.render_layer(bg_canvas, t, "under_stage", sequential=sequential)
+        canvas = bg_canvas.copy()
+        _composite_person(canvas, src_frame, state, mask_cache)
+        canvas = _blend_stage_over_bg(canvas, gfx_frame)
+        stage_frame = _blend_stage_over_bg(bg_canvas, gfx_frame)
+        if media_track is not None and media_track.has_clips():
+            media_track.render_layer(canvas, t, "over_person", sequential=sequential)
+        sub_renderer.render_overlay(canvas, sub_text)
+        return canvas, stage_frame
+
     stage_frame, topbar = _compose_stage_layer(
         gfx_frame,
         src_frame,
@@ -1027,13 +1093,25 @@ def export_stills(
     stills_dir = proj / "output" / "stills"
     stills_dir.mkdir(parents=True, exist_ok=True)
 
+    over_person_iv, ar_sandwich_iv = collect_overlay_scene_intervals(storyboard)
+    ar_back_map = render_ar_depth_pass_frames(
+        storyboard,
+        valid_times,
+        ar_sandwich_iv,
+        depth_pass="back",
+        stage_html_path=stage_html_path,
+        base_dir=proj,
+    )
+    segmenter = PersonSegmenter() if ar_sandwich_iv else None
+
     gfx_iter = render_graphics_frames(
         storyboard,
         valid_times,
         use_cache=use_cache,
         stage_html_path=stage_html_path,
-        transparent_intervals=media_track.bg_dim_intervals(),
+        transparent_intervals=media_track.bg_dim_intervals() + over_person_iv,
         base_dir=proj,
+        ar_front_intervals=ar_sandwich_iv,
     )
     saved: list[Path] = []
 
@@ -1075,6 +1153,10 @@ def export_stills(
                 media_track=media_track,
                 t=t,
                 sequential=False,
+                ar_back_frame=ar_back_map.get(round(float(t), 4)),
+                segmenter=segmenter,
+                is_over_person=_in_intervals(float(t), over_person_iv),
+                is_ar_sandwich=_in_intervals(float(t), ar_sandwich_iv),
             )
 
             out_file = stills_dir / f"still_{idx:02d}_{t:.2f}s.png"
@@ -1385,6 +1467,17 @@ def render_final_video(
     frame_bytes = src_w * src_h * 3
     written_frames = 0
 
+    over_person_iv, ar_sandwich_iv = collect_overlay_scene_intervals(storyboard)
+    ar_back_map = render_ar_depth_pass_frames(
+        storyboard,
+        times,
+        ar_sandwich_iv,
+        depth_pass="back",
+        stage_html_path=stage_html_path,
+        base_dir=proj,
+    )
+    segmenter = PersonSegmenter() if ar_sandwich_iv else None
+
     with (
         open(dec_log, "w", encoding="utf-8") as dec_f,
         open(enc_log, "w", encoding="utf-8") as enc_f,
@@ -1404,8 +1497,9 @@ def render_final_video(
                 times,
                 use_cache=use_cache,
                 stage_html_path=stage_html_path,
-                transparent_intervals=media_track.bg_dim_intervals(),
+                transparent_intervals=media_track.bg_dim_intervals() + over_person_iv,
                 base_dir=proj,
+                ar_front_intervals=ar_sandwich_iv,
             )
 
             last_src_frame: np.ndarray | None = None
@@ -1433,6 +1527,10 @@ def render_final_video(
                     media_track=media_track,
                     t=t,
                     sequential=True,
+                    ar_back_frame=ar_back_map.get(round(float(t), 4)),
+                    segmenter=segmenter,
+                    is_over_person=_in_intervals(float(t), over_person_iv),
+                    is_ar_sandwich=_in_intervals(float(t), ar_sandwich_iv),
                 )
 
                 try:

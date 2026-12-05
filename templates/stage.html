@@ -246,15 +246,15 @@
     position: absolute;
     left: 0;
     top: 72px;
-    width: 1920px;
-    height: 1008px;
+    width: var(--stage-w, 1920px);
+    height: calc(var(--stage-h, 1080px) - 72px);
     overflow: hidden;
     z-index: 20;
   }
 
   #scenes-layer.fullscreen-bumper {
     top: 0;
-    height: 1080px;
+    height: var(--stage-h, 1080px);
     z-index: 150;
   }
 
@@ -3197,7 +3197,7 @@
 
   html[data-aesthetic="cinema_atelier"] #scenes-layer {
     top: 0;
-    height: 1080px;
+    height: var(--stage-h, 1080px);
   }
 
   /* 高定模式下全局收敛高光色与粗黑硬边框，告别廉价荧光下划线与贴纸硬阴影 */
@@ -5144,8 +5144,11 @@
     gap: 18px !important;
   }
 </style>
+<script src="./vendor/three.min.js"></script>
+<script src="./koubo_3d.js"></script>
 </head>
 <body>
+<div id="koubo-preload-bin" style="position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden;"></div>
 <div id="stage">
   <div id="bg-light"></div>
   <div id="bg-dark"><div id="bg-dark-wall"></div></div>
@@ -5291,7 +5294,17 @@
   function updateStageChrome(t, activeScenes) {
     const aes = document.documentElement.getAttribute("data-aesthetic") || "saas_violet";
     const hideChromeMeta = Boolean(SB.meta && SB.meta.chrome === "none");
-    const isBumper = activeScenes.some((s) => s.template === "chapter_bumper" || s.template === "atelier_title_plate");
+    const depthPass = document.documentElement.dataset.kouboDepthPass || "all";
+    const isBumper =
+      depthPass !== "all" ||
+      activeScenes.some((s) =>
+        s.template === "chapter_bumper" ||
+        s.template === "atelier_title_plate" ||
+        s.template === "ar_spatial_orbit_3d" ||
+        s.layer === "ar_sandwich" ||
+        s.layer === "over_person" ||
+        (s.template === "shader_tyndall_reveal" && String((s.data && s.data.mode) || "full").toLowerCase() !== "breakdown")
+      );
     let theme = "light";
     for (let i = 0; i < activeScenes.length; i++) {
       if (activeScenes[i].theme === "dark") theme = "dark";
@@ -9017,6 +9030,14 @@
     return root;
   }
 
+  const _k3d = window.Koubo3D || {};
+  const renderArSpatialOrbit3d = _k3d.renderArSpatialOrbit3d || (() => document.createElement("div"));
+  const renderVisionCurvedTerminal3d = _k3d.renderVisionCurvedTerminal3d || (() => document.createElement("div"));
+  const renderShaderTyndallReveal = _k3d.renderShaderTyndallReveal || (() => document.createElement("div"));
+  const renderBentoGlassStack3d = _k3d.renderBentoGlassStack3d || (() => document.createElement("div"));
+  const renderPrismMetricMonolith3d = _k3d.renderPrismMetricMonolith3d || (() => document.createElement("div"));
+  const renderSpatialCarouselDeck3d = _k3d.renderSpatialCarouselDeck3d || (() => document.createElement("div"));
+
   const RENDERERS = {
     person_callout: renderPersonCallout,
     kinetic_hero: renderKineticHero,
@@ -9063,6 +9084,12 @@
     saas_sidebar_showcase: renderSaasSidebarShowcase,
     saas_curve_flow: renderSaasCurveFlow,
     saas_window_stage: renderSaasWindowStage,
+    ar_spatial_orbit_3d: renderArSpatialOrbit3d,
+    vision_curved_terminal_3d: renderVisionCurvedTerminal3d,
+    shader_tyndall_reveal: renderShaderTyndallReveal,
+    bento_glass_stack_3d: renderBentoGlassStack3d,
+    prism_metric_monolith_3d: renderPrismMetricMonolith3d,
+    spatial_carousel_deck_3d: renderSpatialCarouselDeck3d,
     title_card: renderTitleCard,
     pipeline: renderPipeline,
     bullets: renderBullets,
@@ -9094,10 +9121,29 @@
       });
     };
     walk(sb.scenes || []);
-    urls.forEach((u) => { const im = new Image(); im.src = u; });
+    const bin = document.getElementById("koubo-preload-bin");
+    const cache = window.__KOUBO_PRELOADED_IMGS || (window.__KOUBO_PRELOADED_IMGS = {});
+    if (bin) bin.innerHTML = "";
+    urls.forEach((u) => {
+      const im = new Image();
+      im.src = u;
+      cache[u] = im;
+      if (bin) bin.appendChild(im);
+    });
   }
 
   window.KouboStage = {
+    setDepthPass(mode) {
+      if (window.Koubo3D && typeof window.Koubo3D.setDepthPass === "function") {
+        window.Koubo3D.setDepthPass(mode);
+      }
+      return window.KouboStage;
+    },
+    getDepthPass() {
+      return (window.Koubo3D && typeof window.Koubo3D.getDepthPass === "function")
+        ? window.Koubo3D.getDepthPass()
+        : "all";
+    },
     registerRenderer(name, fn) {
       if (typeof name === "string" && name.trim() && typeof fn === "function") {
         RENDERERS[name.trim()] = fn;

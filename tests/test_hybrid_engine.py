@@ -1316,8 +1316,8 @@ class HybridEngineTest(unittest.TestCase):
         self.assertIn((self.proj / cue_path).resolve(), resolved_paths)
         self.assertIn((self.proj / scene_sfx_path).resolve(), resolved_paths)
 
-    def test_v9_schema_covers_all_51_stage_renderers(self):
-        """验证 51 套内置舞台原语的精确参数 Schema 与 templates/stage.html 的 RENDERERS 零遗漏同步。"""
+    def test_v9_schema_covers_all_57_stage_renderers(self):
+        """验证 57 套内置舞台原语的精确参数 Schema 与 templates/stage.html 的 RENDERERS 零遗漏同步。"""
         import re
         from koubo.matcher import STAGE_EFFECT_CATALOG
         from koubo.schema import format_template_schemas, load_stage_template_schemas
@@ -1329,7 +1329,7 @@ class HybridEngineTest(unittest.TestCase):
         catalog_ids = [item["id"] for item in STAGE_EFFECT_CATALOG]
 
         schemas = load_stage_template_schemas()
-        self.assertEqual(len(schemas), 51)
+        self.assertEqual(len(schemas), 57)
         self.assertEqual(set(schemas.keys()), set(renderer_ids))
         self.assertEqual(set(schemas.keys()), set(catalog_ids))
 
@@ -1549,6 +1549,94 @@ class HybridEngineTest(unittest.TestCase):
         )
         payload = json.loads(proc.stdout)
         self.assertIn("yunzhou", payload["voices"])
+
+    def test_webgl_3d_primitives_and_person_segmenter(self) -> None:
+        """验证 6 套 WebGL 3D/Shader 原语 Schema、Seed 生成、人像前景分割与真 3D 渲染出图非黑屏。"""
+        from koubo import graphics, matcher, schema, segment
+
+        # 1. 目录数量升至 57 套，6 套 webgl_3d 原语 Schema 完整可解析
+        self.assertEqual(len(matcher.STAGE_EFFECT_CATALOG), 57)
+        webgl_ids = [
+            "ar_spatial_orbit_3d",
+            "vision_curved_terminal_3d",
+            "shader_tyndall_reveal",
+            "bento_glass_stack_3d",
+            "prism_metric_monolith_3d",
+            "spatial_carousel_deck_3d",
+        ]
+        all_schemas = schema.load_stage_template_schemas()
+        for tid in webgl_ids:
+            self.assertIn(tid, all_schemas)
+            self.assertTrue(len(all_schemas[tid]["fields"]) >= 3, msg=f"{tid} fields too short")
+            seed = schema.build_template_seed_data(
+                tid,
+                said="用 vibe-motion/colorize 把 10 张秋日照片上色，效率提升 12 倍",
+                start=0.0,
+                end=4.5,
+                shot_idx=1,
+            )
+            self.assertIsInstance(seed, dict)
+            self.assertTrue(len(seed) >= 3)
+
+        # 2. PersonSegmenter 真实 ONNX 推理与离线回退掩码形态校验
+        dummy_bgr = np.zeros((360, 640, 3), dtype=np.uint8)
+        cv2.circle(dummy_bgr, (320, 120), 46, (180, 160, 145), -1)
+        cv2.ellipse(dummy_bgr, (320, 265), (90, 110), 0, 0, 360, (120, 130, 140), -1)
+
+        seg_real = segment.PersonSegmenter()
+        alpha_real = seg_real.segment_person_alpha(dummy_bgr, face={"cx": 0.5, "cy": 0.35, "size": 0.4})
+        self.assertEqual(alpha_real.shape, (360, 640, 1))
+        self.assertEqual(alpha_real.dtype, np.float32)
+        self.assertGreaterEqual(float(alpha_real.min()), 0.0)
+        self.assertLessEqual(float(alpha_real.max()), 1.0)
+
+        seg_fb = segment.PersonSegmenter(model_path=self.proj / "nonexistent.onnx")
+        alpha_fb = seg_fb.segment_person_alpha(dummy_bgr, face={"cx": 0.5, "cy": 0.35, "size": 0.4})
+        self.assertEqual(alpha_fb.shape, (360, 640, 1))
+        self.assertGreater(float(alpha_fb[120, 320, 0]), 0.6)
+        self.assertLess(float(alpha_fb[10, 10, 0]), 0.1)
+
+        # 3. Chrome Headless WebGL 2.0 真 3D 渲染校验 + ar_sandwich 双通道透明度校验
+        sb = {
+            "meta": {"width": 640, "height": 360, "fps": 30, "aesthetic": "cyber_prism"},
+            "chapters": [{"name": "3D 测试", "start": 0.0}],
+            "person": [{"t": 0.0, "mode": "full", "zoom": 1.0}],
+            "scenes": [
+                {
+                    "start": 0.0,
+                    "end": 2.0,
+                    "theme": "dark",
+                    "layer": "ar_sandwich",
+                    "template": "ar_spatial_orbit_3d",
+                    "data": {"badge_text": "vibe-motion/colorize", "badge_at": 0.8},
+                },
+                {
+                    "start": 2.0,
+                    "end": 4.0,
+                    "theme": "dark",
+                    "template": "vision_curved_terminal_3d",
+                    "data": {"window_title": "~/test", "skill_tag": "vibe-motion/colorize"},
+                },
+            ],
+        }
+        over_iv, ar_iv = graphics.collect_overlay_scene_intervals(sb)
+        self.assertEqual(over_iv, [])
+        self.assertEqual(ar_iv, [(0.0, 2.0)])
+
+        back_map = graphics.render_ar_depth_pass_frames(sb, [0.9, 1.4], ar_iv, depth_pass="back", base_dir=self.proj)
+        self.assertEqual(len(back_map), 2)
+        for fr in back_map.values():
+            self.assertEqual(fr.shape, (360, 640, 4))
+            # 透明通道应包含卡片像素与透明背景区域
+            self.assertGreater(int(np.sum(fr[:, :, 3] > 20)), 100)
+            self.assertGreater(int(np.sum(fr[:, :, 3] == 0)), 1000)
+
+        frames = list(graphics.render_graphics_frames(sb, [1.2, 2.8, 3.6], use_cache=False, base_dir=self.proj, ar_front_intervals=ar_iv))
+        self.assertEqual(len(frames), 3)
+        self.assertEqual(frames[0].shape, (360, 640, 4))
+        self.assertEqual(frames[1].shape, (360, 640, 3))
+        self.assertGreater(float(np.std(frames[1])), 8.0)
+        self.assertGreater(float(np.mean(np.abs(frames[2].astype(np.float32) - frames[1].astype(np.float32)))), 1.5)
 
 
 if __name__ == "__main__":

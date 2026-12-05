@@ -237,7 +237,7 @@
     <span class="logo-badge">AESTHETIC v4</span>
     <div>
       <div class="logo-title">Auto-AiVidio 高定电影审美与空间原语工作台</div>
-      <div class="logo-sub">60-30-10 单强调色收束 · 无界悬浮页眉 · 4.5:1 巨物字体极差 · 45 套原语</div>
+      <div class="logo-sub">60-30-10 单强调色收束 · 无界悬浮页眉 · 4.5:1 巨物字体极差 · 57 套原语（含 WebGL 真 3D/GLSL）</div>
     </div>
   </div>
   <div class="toolbar">
@@ -285,6 +285,117 @@
 <script>
 (function () {
   const PRESETS = [
+    {
+      template: "ar_spatial_orbit_3d",
+      name: "真 3D 空间环绕相片云 + AR 胶囊",
+      ref: "对标复刻 01 · Three.js + 人像夹层",
+      recAes: "cyber_prism",
+      recTheme: "dark",
+      desc: "带真实物理厚度的 3D 拍立得相片云从手中放射环绕旋转，支持后景绕人像背后遮挡、前景掠过身前与 AR 胶囊弹出。",
+      dur: 4.8,
+      data: {
+        badge_text: "vibe-motion/colorize",
+        badge_icon: "⌘",
+        badge_at: 2.8,
+        portal_out: true
+      }
+    },
+    {
+      template: "vision_curved_terminal_3d",
+      name: "VisionOS 曲面磨砂玻璃 3D 终端",
+      ref: "对标复刻 02 · 柱面 Curved Mesh",
+      recAes: "cinema_atelier",
+      recTheme: "dark",
+      desc: "真实三维柱面弯曲磨砂玻璃终端悬浮于暖金散景之上，支持偏轴透视运镜、暖金闪白入场、关键词高亮胶囊与动态进度条。",
+      dur: 5.8,
+      data: {
+        window_title: "~/万物知秋",
+        context_info: "10 个照片和视频",
+        prompt_prefix: "用 ",
+        skill_tag: "vibe-motion/colorize",
+        prompt_suffix: " 把这些照片和视频上色",
+        flash_in: true,
+        steps: [
+          { text: "安装 vibe-motion/colorize", status: "done" },
+          { text: "上色 10 个照片和视频", status: "progress", progress_total: 10 },
+          { text: "完成 → 万物知秋_colorize.mp4", status: "done" }
+        ]
+      }
+    },
+    {
+      template: "shader_tyndall_reveal",
+      name: "GLSL 丁达尔旋焦流光显影画廊",
+      ref: "对标复刻 03 · 实时片元着色器",
+      recAes: "wallstreet_gold",
+      recTheme: "dark",
+      desc: "片元着色器融合单彩渐变、动感残影与丁达尔体积光束；支持全屏显影与左文原理拆解 + 右侧白框实时 Shader 预览。",
+      dur: 4.6,
+      data: {
+        mode: "breakdown",
+        step_no: "03",
+        kicker: "colorize 的原理",
+        title: "丁达尔旋焦",
+        subtitle: "旋转从中心回正，光晕慢慢亮起",
+        code_pill: "angle *= 1.0 - q;  c = screen(c, bloom + rays)"
+      }
+    },
+    {
+      template: "bento_glass_stack_3d",
+      name: "3D 磨砂玻璃等轴测分层架构台",
+      ref: "Pinterest 硅谷风 · PBR 物理玻璃",
+      recAes: "saas_violet",
+      recTheme: "dark",
+      desc: "3 层带物理高光与环境反射的磨砂玻璃架构板呈等轴测爆炸展开，中心贯穿脉冲光柱并随节拍逐层点亮。",
+      dur: 5.0,
+      data: {
+        eyebrow: "3D HYBRID ARCHITECTURE",
+        title: "三层真 3D 混合制引擎",
+        subtitle: "本机 RTX 3060 WebGL 2.0 硬件实时渲染，零云端租卡成本",
+        layers: [
+          { badge: "L1", title: "语义感知与拆解层", sub: "字幕关键词自动匹配", metric: "0.2s" },
+          { badge: "L2", title: "Three.js PBR 物理舞台", sub: "磨砂玻璃 + 棚拍反射 + GLSL", metric: "57 套" },
+          { badge: "L3", title: "ONNX 人像深度夹层", sub: "前后景立体遮挡合成", metric: "1080P" }
+        ]
+      }
+    },
+    {
+      template: "prism_metric_monolith_3d",
+      name: "3D 光学棱柱巨物数据碑",
+      ref: "Apple Keynote 风 · 3D 立体柱",
+      recAes: "editorial_mono",
+      recTheme: "dark",
+      desc: "精密三维网格底座 + 清漆水晶发光棱柱 + 悬浮数值铭牌 + 4.5:1 巨物字体极差，告别扁平二维柱状图。",
+      dur: 5.0,
+      data: {
+        eyebrow: "RENDER COST & QUALITY",
+        title: "真 3D 渲染成本对比",
+        hero_metric: "¥0",
+        unit: "本机 WebGL 2.0 零租卡费用 · 实时出图",
+        bars: [
+          { label: "外包 3D", value: 25, display: "¥3000+", highlight: false },
+          { label: "云端租卡", value: 52, display: "按时计费", highlight: false },
+          { label: "本机引擎", value: 96, display: "¥0 / 实时", highlight: true }
+        ]
+      }
+    },
+    {
+      template: "spatial_carousel_deck_3d",
+      name: "VisionOS 空间景深曲面卡片流",
+      ref: "Pinterest 高赞 · 空间卡片弧流",
+      recAes: "cyber_prism",
+      recTheme: "dark",
+      desc: "带倒角厚度的立体玻璃金属卡片沿三维景深弧线排布并逐张聚光拉近，彻底淘汰老土扁平 CSS 翻纸片。",
+      dur: 5.2,
+      data: {
+        eyebrow: "SPATIAL CAROUSEL",
+        title: "三大高定 3D 能力全景",
+        cards: [
+          { tag: "01", stat: "AR", title: "空间环绕相片云", desc: "人像前景遮挡夹层" },
+          { tag: "02", stat: "3D", title: "曲面玻璃终端", desc: "VisionOS 柱面透视" },
+          { tag: "03", stat: "GLSL", title: "丁达尔体积光", desc: "实时片元着色显影" }
+        ]
+      }
+    },
     {
       template: "editorial_stat_sheet",
       name: "白金研报巨物算账镜",
