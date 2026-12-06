@@ -1207,7 +1207,7 @@ class HybridEngineTest(unittest.TestCase):
         self.assertIn("kenney", sfx_provs)
         self.assertIn("freesound", sfx_provs)
         self.assertIn("mixkit", sfx_provs)
-        self.assertEqual(st["real_foley_slots_count"], 36)
+        self.assertGreaterEqual(st["real_foley_slots_count"], 39)
         self.assertEqual(st["synth_fallback_slots_count"], 0)
         loaded_assets = audio.ensure_default_audio_assets()
         for slot_key in (sfx.load_sfx_source_config().get("slot_queries") or {}).keys():
@@ -1326,10 +1326,15 @@ class HybridEngineTest(unittest.TestCase):
         m = re.search(r"const\s+RENDERERS\s*=\s*\{([\s\S]*?)\};", stage_html)
         self.assertIsNotNone(m)
         renderer_ids = [k for k, _ in re.findall(r"([a-z0-9_]+)\s*:\s*([A-Za-z0-9_]+)", m.group(1))]
+        grammar_js_path = ROOT_DIR / "templates" / "motion_grammar.js"
+        if grammar_js_path.is_file():
+            mg = re.search(r"const\s+RENDERERS\s*=\s*\{([\s\S]*?)\};", grammar_js_path.read_text(encoding="utf-8"))
+            if mg:
+                renderer_ids.extend(k for k, _ in re.findall(r"([a-z0-9_]+)\s*:\s*([A-Za-z0-9_]+)", mg.group(1)))
         catalog_ids = [item["id"] for item in STAGE_EFFECT_CATALOG]
 
         schemas = load_stage_template_schemas()
-        self.assertEqual(len(schemas), 57)
+        self.assertEqual(len(schemas), 64)
         self.assertEqual(set(schemas.keys()), set(renderer_ids))
         self.assertEqual(set(schemas.keys()), set(catalog_ids))
 
@@ -1554,8 +1559,8 @@ class HybridEngineTest(unittest.TestCase):
         """验证 6 套 WebGL 3D/Shader 原语 Schema、Seed 生成、人像前景分割与真 3D 渲染出图非黑屏。"""
         from koubo import graphics, matcher, schema, segment
 
-        # 1. 目录数量升至 57 套，6 套 webgl_3d 原语 Schema 完整可解析
-        self.assertEqual(len(matcher.STAGE_EFFECT_CATALOG), 57)
+        # 1. 目录数量升至 64 套（含 7 套可组合语法原语），6 套 webgl_3d 原语 Schema 完整可解析
+        self.assertEqual(len(matcher.STAGE_EFFECT_CATALOG), 64)
         webgl_ids = [
             "ar_spatial_orbit_3d",
             "vision_curved_terminal_3d",

@@ -105,6 +105,38 @@ VOICE_STYLE_PRESETS: dict[str, str] = {
 
 _NORM_CHAR_RE = re.compile(r"[^\u4e00-\u9fff0-9a-zA-Z]")
 
+# 契约 X1：主时间轴绝对秒数锚点键名正则（与 schema._TIME_FIELD_HINTS 保持一致）
+TIME_ANCHOR_KEY_RE = re.compile(r"^(at|t|.*_at|beats|clicks|steps|roll_start)$")
+_DURATION_KEYS = {"dur", "duration", "offset_ms", "trim_start"}
+
+
+def remap_time_anchors_recursive(obj: Any, map_t) -> Any:
+    """按契约 X1 递归重映射任意 scene.data 或子对象中的绝对时间锚点，跳过时长键（_ms/_sec/dur/duration）。"""
+    if isinstance(obj, dict):
+        for k, v in list(obj.items()):
+            if k.endswith(("_ms", "_sec")) or k in _DURATION_KEYS:
+                continue
+            if TIME_ANCHOR_KEY_RE.match(k):
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    obj[k] = map_t(float(v))
+                elif isinstance(v, list):
+                    remapped_list = []
+                    for elem in v:
+                        if isinstance(elem, (int, float)) and not isinstance(elem, bool):
+                            remapped_list.append(map_t(float(elem)))
+                        elif isinstance(elem, (dict, list)):
+                            remapped_list.append(remap_time_anchors_recursive(elem, map_t))
+                        else:
+                            remapped_list.append(elem)
+                    obj[k] = remapped_list
+            elif isinstance(v, (dict, list)):
+                remap_time_anchors_recursive(v, map_t)
+    elif isinstance(obj, list):
+        for elem in obj:
+            if isinstance(elem, (dict, list)):
+                remap_time_anchors_recursive(elem, map_t)
+    return obj
+
 
 def resolve_voice_reference(voice: str | None) -> tuple[str | None, str]:
     """解析音色别名或完整 URL，返回 (reference_audio_url, display_label)。"""
@@ -501,9 +533,24 @@ def remap_storyboard_timings(
         if "t" in p:
             p["t"] = map_t(float(p["t"]))
 
+    for sw in sb.get("theme_switches") or []:
+        if isinstance(sw, dict) and isinstance(sw.get("t"), (int, float)) and not isinstance(sw.get("t"), bool):
+            sw["t"] = map_t(float(sw["t"]))
+
+    meta = sb.get("meta")
+    if isinstance(meta, dict) and isinstance(meta.get("polarity_plan"), list):
+        for seg in meta["polarity_plan"]:
+            if isinstance(seg, dict):
+                _remap_span(seg)
+
     clips = sb.get("media_clips") or []
     for clip in clips:
         _remap_span(clip)
+        bkeys = clip.get("box_keys")
+        if isinstance(bkeys, list):
+            for bk in bkeys:
+                if isinstance(bk, dict) and isinstance(bk.get("t"), (int, float)) and not isinstance(bk.get("t"), bool):
+                    bk["t"] = map_t(float(bk["t"]))
     # 若首段原来从 0 开始，保持 0.0；末段原本到片尾则对齐 new_dur
     if clips:
         if float((storyboard.get("media_clips") or [{}])[0].get("start", 1.0)) <= 0.05:
@@ -515,12 +562,8 @@ def remap_storyboard_timings(
         _remap_span(sc)
         data = sc.get("data")
         if isinstance(data, dict):
-            for key in ("setup_at", "strike_at"):
-                if isinstance(data.get(key), list):
-                    data[key] = [map_t(float(v)) for v in data[key]]
-            for key in ("punch_at",):
-                if isinstance(data.get(key), (int, float)):
-                    data[key] = map_t(float(data[key]))
+            # 契约 X1：递归重映射全部主轴时间锚点（含嵌套 tokens[].at / nodes[].at / keys[].t 等）
+            remap_time_anchors_recursive(data, map_t)
         # 末场原本贴片尾时自动贴齐新片尾
         if idx == len(scenes) - 1 and idx < len(orig_scenes):
             if float(orig_scenes[idx].get("end", 0.0)) >= float(old_duration) - 0.15:
@@ -539,8 +582,16 @@ def remap_storyboard_timings(
             if idx == len(segs) - 1 and idx < len(orig_segs) and float(orig_segs[idx].get("end", 0.0)) >= float(old_duration) - 0.15:
                 seg["end"] = new_dur
         for cue in aud.get("sfx_cues") or []:
-            if "t" in cue:
+            if not isinstance(cue, dict):
+                continue
+            if isinstance(cue.get("t"), (int, float)) and not isinstance(cue.get("t"), bool):
                 cue["t"] = map_t(float(cue["t"]))
+            # sfx_cues[].steps 是绝对秒数数组，需重映射；layers[] 内是相对 offset_ms，不重映射
+            if isinstance(cue.get("steps"), list):
+                cue["steps"] = [
+                    map_t(float(st_v)) if (isinstance(st_v, (int, float)) and not isinstance(st_v, bool)) else st_v
+                    for st_v in cue["steps"]
+                ]
         # 新生成的高保真干声默认走干净通透路径
         if aud.get("voice_denoise", "auto") == "auto":
             aud["voice_denoise"] = "auto"

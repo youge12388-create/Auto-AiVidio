@@ -31,8 +31,9 @@ from .graphics import (
     collect_overlay_scene_intervals,
     render_ar_depth_pass_frames,
     render_graphics_frames,
+    render_stage_fg_frames,
 )
-from .media import MediaClipTrack
+from .media import MediaClipTrack, _get_theme_tokens, _parse_rgb_color
 from .probe import probe_video
 from .segment import PersonSegmenter
 
@@ -505,7 +506,9 @@ class _MaskCache:
 
 
 class _SubtitleRenderer:
-    """使用 PIL 渲染高定双模字幕图层（pill 无描边深邃胶囊 / cinema 无框电影光学暗托，支持工作台位置与字号微调）。"""
+    """使用 PIL 渲染高定多模字幕图层（capsule_dark/pill、capsule_light、minimal_low/cinema，支持关键词令牌染色）。"""
+
+    _VALID_STYLES = ("pill", "cinema", "capsule_dark", "capsule_light", "minimal_low")
 
     def __init__(
         self,
@@ -517,26 +520,93 @@ class _SubtitleRenderer:
         bottom_margin: int | None = None,
         y_offset: int = 0,
         hidden: bool = False,
+        accent_words: list[str] | None = None,
+        accent_rgb: tuple[int, int, int] = (214, 194, 255),
+        card_rgb: tuple[int, int, int] = (248, 248, 250),
+        ink_rgb: tuple[int, int, int] = (24, 23, 26),
     ) -> None:
         self.canvas_w = canvas_w
         self.canvas_h = canvas_h
         self.is_portrait = canvas_h > canvas_w
-        self.style = style if style in ("pill", "cinema") else "pill"
+        self.style = style if style in self._VALID_STYLES else "capsule_dark"
         self.hidden = bool(hidden)
         self.bottom_margin_override = int(bottom_margin) if bottom_margin is not None else None
         self.y_offset = int(y_offset or 0)
+        self.accent_words = [str(w).strip() for w in (accent_words or []) if str(w).strip()]
+        self.accent_rgb = accent_rgb
+        self.card_rgb = card_rgb
+        self.ink_rgb = ink_rgb
+        is_capsule = self.style in ("pill", "capsule_dark", "capsule_light")
         if font_size is not None and int(font_size) >= 18:
             self.font_size = int(_clamp(float(font_size), 22.0, 88.0))
         elif self.is_portrait:
-            self.font_size = 44 if self.style == "pill" else 46
+            self.font_size = 44 if is_capsule else 46
         else:
-            self.font_size = 41 if self.style == "pill" else 43
+            self.font_size = 41 if is_capsule else 43
         if Path(font_path).is_file():
             self.font = ImageFont.truetype(font_path, self.font_size)
         else:
             self.font = ImageFont.load_default()
         self._last_text: str | None = None
         self._last_patch: tuple[int, int, np.ndarray, np.ndarray] | None = None
+
+    def _split_accent_spans(self, line: str) -> list[tuple[str, bool]]:
+        if not self.accent_words or not line:
+            return [(line, False)]
+        words = sorted(self.accent_words, key=len, reverse=True)
+        spans: list[tuple[str, bool]] = []
+        i = 0
+        n = len(line)
+        buf: list[str] = []
+        while i < n:
+            matched: str | None = None
+            for w in words:
+                if line[i : i + len(w)].lower() == w.lower():
+                    matched = line[i : i + len(w)]
+                    break
+            if matched:
+                if buf:
+                    spans.append(("".join(buf), False))
+                    buf = []
+                spans.append((matched, True))
+                i += len(matched)
+            else:
+                buf.append(line[i])
+                i += 1
+        if buf:
+            spans.append(("".join(buf), False))
+        return spans
+
+    def _draw_styled_lines(
+        self,
+        draw: ImageDraw.ImageDraw,
+        lines: list[str],
+        center_x: float,
+        top_y: float,
+        base_fill: tuple[int, int, int, int],
+        accent_fill: tuple[int, int, int, int],
+        spacing: int = 10,
+        stroke_width: int = 0,
+        stroke_fill: tuple[int, int, int, int] | None = None,
+    ) -> None:
+        cur_y = top_y
+        for line in lines:
+            lb = draw.textbbox((0, 0), line, font=self.font)
+            line_w = lb[2] - lb[0]
+            line_h = max(self.font_size, lb[3] - lb[1])
+            cur_x = center_x - line_w / 2.0 - lb[0]
+            for seg, is_acc in self._split_accent_spans(line):
+                if not seg:
+                    continue
+                fill = accent_fill if is_acc else base_fill
+                kwargs: dict[str, Any] = {"font": self.font, "fill": fill}
+                if stroke_width > 0 and stroke_fill is not None:
+                    kwargs["stroke_width"] = stroke_width
+                    kwargs["stroke_fill"] = stroke_fill
+                draw.text((cur_x, cur_y - lb[1]), seg, **kwargs)
+                sb = draw.textbbox((0, 0), seg, font=self.font)
+                cur_x += max(0.0, float(sb[2] - sb[0]))
+            cur_y += line_h + spacing
 
     def _wrap_text(self, dd: ImageDraw.ImageDraw, text: str) -> str:
         """在竖屏或窄画幅下防止超宽裁切：超过安全宽时智能对半折行。"""
@@ -564,20 +634,22 @@ class _SubtitleRenderer:
             dummy = Image.new("RGBA", (10, 10))
             dd = ImageDraw.Draw(dummy)
             render_text = self._wrap_text(dd, text)
+            lines = render_text.split("\n")
             if "\n" in render_text:
                 bbox = dd.multiline_textbbox((0, 0), render_text, font=self.font, spacing=10, align="center")
             else:
                 bbox = dd.textbbox((0, 0), render_text, font=self.font)
             tw = int(round(bbox[2] - bbox[0]))
             th = int(round(bbox[3] - bbox[1]))
+            acc_rgba = (self.accent_rgb[0], self.accent_rgb[1], self.accent_rgb[2], 255)
 
-            if self.style == "cinema":
+            if self.style in ("cinema", "minimal_low"):
                 pad_x = 48
                 pad_y = 26
                 bw = tw + pad_x * 2
                 bh = th + pad_y * 2
-                # 先生成柔和暗雾衬底，再绘纯白锐利电影字幕
                 glow_l = np.zeros((bh, bw), dtype=np.float32)
+                glow_alpha = 0.42 if self.style == "minimal_low" else 0.56
                 cv2.ellipse(
                     glow_l,
                     (bw // 2, bh // 2 + 4),
@@ -585,7 +657,7 @@ class _SubtitleRenderer:
                     0.0,
                     0.0,
                     360.0,
-                    0.56,
+                    glow_alpha,
                     -1,
                 )
                 glow_l = cv2.GaussianBlur(glow_l, (0, 0), 14.0)
@@ -594,29 +666,59 @@ class _SubtitleRenderer:
                 black_bg = Image.new("RGBA", (bw, bh), (6, 7, 10, 255))
                 img.paste(black_bg, (0, 0), mask=mist)
                 draw = ImageDraw.Draw(img)
-                tx = pad_x - bbox[0]
-                ty = pad_y - bbox[1]
-                if "\n" in render_text:
-                    draw.multiline_text(
-                        (tx, ty),
-                        render_text,
-                        font=self.font,
-                        fill=(250, 250, 250, 255),
-                        spacing=10,
-                        align="center",
-                        stroke_width=2,
-                        stroke_fill=(8, 9, 12, 220),
-                    )
-                else:
-                    draw.text(
-                        (tx, ty),
-                        render_text,
-                        font=self.font,
-                        fill=(250, 250, 250, 255),
-                        stroke_width=2,
-                        stroke_fill=(8, 9, 12, 220),
-                    )
-                bottom_margin = 310 if self.is_portrait else 44
+                self._draw_styled_lines(
+                    draw,
+                    lines,
+                    center_x=bw / 2.0,
+                    top_y=float(pad_y),
+                    base_fill=(250, 250, 250, 255),
+                    accent_fill=acc_rgba,
+                    spacing=10,
+                    stroke_width=2,
+                    stroke_fill=(8, 9, 12, 220),
+                )
+                bottom_margin = 310 if self.is_portrait else (34 if self.style == "minimal_low" else 44)
+            elif self.style == "capsule_light":
+                pad_x = 30
+                pad_y = 15
+                sh_pad = 12
+                box_w = tw + pad_x * 2
+                box_h = th + pad_y * 2
+                bw = box_w + sh_pad * 2
+                bh = box_h + sh_pad * 2
+                sh_mask = Image.new("L", (bw, bh), 0)
+                ImageDraw.Draw(sh_mask).rounded_rectangle(
+                    [sh_pad, sh_pad + 4, sh_pad + box_w - 1, sh_pad + box_h + 3],
+                    radius=18,
+                    fill=72,
+                )
+                sh_arr = cv2.GaussianBlur(np.array(sh_mask, dtype=np.float32), (0, 0), 5.0)
+                img = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
+                img.paste(
+                    Image.new("RGBA", (bw, bh), (0, 0, 0, 255)),
+                    (0, 0),
+                    mask=Image.fromarray(np.clip(sh_arr, 0, 255).astype(np.uint8), mode="L"),
+                )
+                draw = ImageDraw.Draw(img)
+                cr, cg, cb = self.card_rgb
+                ir, ig, ib = self.ink_rgb
+                draw.rounded_rectangle(
+                    [sh_pad, sh_pad, sh_pad + box_w - 1, sh_pad + box_h - 1],
+                    radius=18,
+                    fill=(cr, cg, cb, 242),
+                    outline=(ir, ig, ib, 32),
+                    width=1,
+                )
+                self._draw_styled_lines(
+                    draw,
+                    lines,
+                    center_x=bw / 2.0,
+                    top_y=float(sh_pad + pad_y),
+                    base_fill=(ir, ig, ib, 255),
+                    accent_fill=acc_rgba,
+                    spacing=10,
+                )
+                bottom_margin = 310 if self.is_portrait else 42
             else:
                 pad_x = 30
                 pad_y = 15
@@ -626,7 +728,6 @@ class _SubtitleRenderer:
                 bw = box_w + sh_pad * 2
                 bh = box_h + sh_pad * 2
 
-                # 胶囊柔和底影 + 纯正深炭黑无白边胶囊（对标百万播放研报风）
                 sh_mask = Image.new("L", (bw, bh), 0)
                 ImageDraw.Draw(sh_mask).rounded_rectangle(
                     [sh_pad, sh_pad + 4, sh_pad + box_w - 1, sh_pad + box_h + 3],
@@ -646,12 +747,15 @@ class _SubtitleRenderer:
                     radius=18,
                     fill=(10, 11, 14, 240),
                 )
-                tx = sh_pad + pad_x - bbox[0]
-                ty = sh_pad + pad_y - bbox[1]
-                if "\n" in render_text:
-                    draw.multiline_text((tx, ty), render_text, font=self.font, fill=(250, 250, 252, 255), spacing=10, align="center")
-                else:
-                    draw.text((tx, ty), render_text, font=self.font, fill=(250, 250, 252, 255))
+                self._draw_styled_lines(
+                    draw,
+                    lines,
+                    center_x=bw / 2.0,
+                    top_y=float(sh_pad + pad_y),
+                    base_fill=(250, 250, 252, 255),
+                    accent_fill=acc_rgba,
+                    spacing=10,
+                )
                 bottom_margin = 310 if self.is_portrait else 42
 
             rgba = np.array(img, dtype=np.uint8)
@@ -679,13 +783,39 @@ class _SubtitleRenderer:
 
 
 def _build_subtitle_renderer(cw: int, ch: int, meta: dict[str, Any], aesthetic: str) -> _SubtitleRenderer:
-    """从 meta.subtitle / meta.subtitle_style 构建字幕渲染器，支持工作台位置与字号微调。"""
+    """从 meta.subtitle / 主题令牌构建字幕渲染器，支持 capsule_dark/capsule_light/minimal_low 与关键词染色。"""
     sub_cfg = meta.get("subtitle") if isinstance(meta.get("subtitle"), dict) else {}
+    theme_overrides = meta.get("theme_overrides") if isinstance(meta.get("theme_overrides"), dict) else None
+    default_style = "cinema" if aesthetic == "cinema_atelier" else "capsule_dark"
+    try:
+        from .themes import get_theme  # type: ignore[import-not-found]
+
+        th = get_theme(aesthetic, theme_overrides)
+        if th.get("subtitle"):
+            default_style = str(th["subtitle"])
+    except Exception:
+        pass
+
     style = str(
         sub_cfg.get("style")
         or meta.get("subtitle_style")
-        or ("cinema" if aesthetic == "cinema_atelier" else "pill")
+        or default_style
     ).strip().lower()
+
+    pol_for_sub = "light" if style == "capsule_light" else "dark"
+    tok = _get_theme_tokens(aesthetic, pol_for_sub, theme_overrides)
+    accent_rgb = _parse_rgb_color(tok.get("accent"), (214, 194, 255) if pol_for_sub == "dark" else (133, 84, 232))
+    card_rgb = _parse_rgb_color(tok.get("card"), (248, 248, 250))
+    ink_rgb = _parse_rgb_color(tok.get("ink"), (24, 23, 26))
+
+    raw_accent = sub_cfg.get("accent_words")
+    if isinstance(raw_accent, str):
+        accent_words = [w.strip() for w in raw_accent.split(",") if w.strip()]
+    elif isinstance(raw_accent, list):
+        accent_words = [str(w).strip() for w in raw_accent if str(w).strip()]
+    else:
+        accent_words = []
+
     raw_fs = sub_cfg.get("font_size", meta.get("subtitle_font_size"))
     font_size = int(raw_fs) if raw_fs is not None and str(raw_fs).strip() != "" else None
     raw_bm = sub_cfg.get("bottom_margin", meta.get("subtitle_bottom_margin"))
@@ -701,6 +831,10 @@ def _build_subtitle_renderer(cw: int, ch: int, meta: dict[str, Any], aesthetic: 
         bottom_margin=bottom_margin,
         y_offset=y_offset,
         hidden=hidden,
+        accent_words=accent_words,
+        accent_rgb=accent_rgb,
+        card_rgb=card_rgb,
+        ink_rgb=ink_rgb,
     )
 
 
@@ -978,8 +1112,9 @@ def _compose_frame(
     segmenter: PersonSegmenter | None = None,
     is_over_person: bool = False,
     is_ar_sandwich: bool = False,
+    fg_frame: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """单帧合成公共路径，支持常规舞台、over_person 与 AR 人像前景深度夹层，返回 (final, stage_clean)。"""
+    """单帧合成公共路径，支持常规舞台、over_person、AR 夹层与 media_sandwich(stage_bg -> media -> stage_fg)。"""
     ch, cw = gfx_frame.shape[:2]
 
     if is_ar_sandwich:
@@ -997,6 +1132,8 @@ def _compose_frame(
         if media_track is not None and media_track.has_clips():
             media_track.render_layer(canvas, t, "over_stage", sequential=sequential)
             media_track.render_layer(canvas, t, "over_person", sequential=sequential)
+        if fg_frame is not None:
+            canvas = _blend_stage_over_bg(canvas, fg_frame)
         sub_renderer.render_overlay(canvas, sub_text)
         return canvas, stage_frame
 
@@ -1010,9 +1147,13 @@ def _compose_frame(
         stage_frame = _blend_stage_over_bg(bg_canvas, gfx_frame)
         if media_track is not None and media_track.has_clips():
             media_track.render_layer(canvas, t, "over_person", sequential=sequential)
+        if fg_frame is not None:
+            canvas = _blend_stage_over_bg(canvas, fg_frame)
         sub_renderer.render_overlay(canvas, sub_text)
         return canvas, stage_frame
 
+    # 新合成栈：[0] ambient_bg(under_stage) -> [1] stage_bg -> [2] media over_stage
+    #         -> [3] person -> [4] media over_person -> [5] stage_fg(透明 .koubo-fg) -> [6] 字幕
     stage_frame, topbar = _compose_stage_layer(
         gfx_frame,
         src_frame,
@@ -1032,22 +1173,54 @@ def _compose_frame(
     hide_topbar = media_track is not None and media_track.has_full_cover_no_topbar(t)
     if topbar is not None and topbar_h > 0 and not hide_topbar:
         canvas[:topbar_h, :] = topbar
+    if fg_frame is not None:
+        canvas = _blend_stage_over_bg(canvas, fg_frame)
     sub_renderer.render_overlay(canvas, sub_text)
     return canvas, stage_frame
 
 
-def _load_project_inputs(project_dir: Path) -> tuple[dict[str, Any], list[dict[str, Any]], Path]:
+def _estimate_storyboard_duration_from_dict(storyboard: dict[str, Any]) -> float:
+    meta = storyboard.get("meta") or {}
+    dur = float(meta.get("duration", 0.0) or 0.0)
+    for sc in storyboard.get("scenes") or []:
+        dur = max(dur, float(sc.get("end", 0.0) or 0.0))
+    for mc in storyboard.get("media_clips") or []:
+        dur = max(dur, float(mc.get("end", 0.0) or 0.0))
+    return max(dur, 1.0)
+
+
+def _load_project_inputs(
+    project_dir: Path,
+    *,
+    allow_missing_cut_if_no_presenter: bool = False,
+) -> tuple[dict[str, Any], list[dict[str, Any]], Path | None]:
     sb_path = project_dir / "storyboard.json"
     if not sb_path.is_file():
         raise FileNotFoundError(f"找不到分镜文件: {sb_path}")
     storyboard = json.loads(sb_path.read_text(encoding="utf-8"))
 
-    cut_path = project_dir / "cut.mp4"
+    cut_path: Path | None = project_dir / "cut.mp4"
     if not cut_path.is_file():
-        raise FileNotFoundError(f"找不到预处理视频: {cut_path}，请先执行 prep。")
+        meta = storyboard.get("meta") or {}
+        person_kfs = storyboard.get("person") or []
+        all_hidden = (not person_kfs) or all(
+            str(kf.get("mode", "")).strip().lower() == "hidden"
+            for kf in person_kfs
+            if isinstance(kf, dict)
+        )
+        is_no_pres = bool(meta.get("no_presenter", False)) or all_hidden
+        if allow_missing_cut_if_no_presenter and is_no_pres:
+            cut_path = None
+        else:
+            raise FileNotFoundError(f"找不到预处理视频: {cut_path}，请先执行 prep。")
 
     sub_path = project_dir / "subtitles.json"
-    subtitles = json.loads(sub_path.read_text(encoding="utf-8")) if sub_path.is_file() else []
+    if sub_path.is_file():
+        subtitles = json.loads(sub_path.read_text(encoding="utf-8"))
+    elif isinstance(storyboard.get("subtitles"), list):
+        subtitles = list(storyboard["subtitles"])
+    else:
+        subtitles = []
     subtitles = _apply_subtitle_overrides(subtitles, storyboard.get("subtitle_overrides") or {})
     return storyboard, subtitles, cut_path
 
@@ -1056,11 +1229,14 @@ def export_stills(
     project_dir: str | Path,
     times: list[float],
     use_cache: bool = False,
+    *,
+    storyboard_override: dict[str, Any] | None = None,
+    stills_dir_override: Path | None = None,
 ) -> list[Path]:
-    """渲染指定时间点的合成静帧到 output/stills/，用于快速审片。"""
-    ffmpeg_bin, _ = resolve_ffmpeg_binaries()
+    """渲染指定时间点的合成静帧到 output/stills/，用于快速审片（支持主题覆盖与无出镜夹具）。"""
     proj = Path(project_dir)
-    storyboard, subtitles, cut_path = _load_project_inputs(proj)
+    loaded_sb, subtitles, cut_path = _load_project_inputs(proj, allow_missing_cut_if_no_presenter=True)
+    storyboard = storyboard_override if storyboard_override is not None else loaded_sb
 
     meta = storyboard.get("meta") or {}
     cw, ch, _ = resolve_canvas_size(meta)
@@ -1070,12 +1246,23 @@ def export_stills(
     topbar_h = int(meta.get("topbar_height", default_tb))
     face = load_project_face(proj, storyboard)
     stage_html_path = _resolve_stage_html(proj, storyboard)
-    info = probe_video(cut_path)
-    src_w, src_h = info["width"], info["height"]
-    duration = info["duration"]
+    if cut_path is not None and cut_path.is_file():
+        ffmpeg_bin, _ = resolve_ffmpeg_binaries()
+        info = probe_video(cut_path)
+        src_w, src_h = info["width"], info["height"]
+        duration = info["duration"]
+    else:
+        ffmpeg_bin = ""
+        src_w, src_h = cw, ch
+        duration = _estimate_storyboard_duration_from_dict(storyboard)
 
     valid_times = [round(_clamp(t, 0.0, max(0.0, duration - 0.04)), 3) for t in times]
-    timeline = _build_person_timeline(storyboard, src_w, src_h, cw, ch, topbar_h=topbar_h, face_override=face)
+    sb_for_person = (
+        {**storyboard, "person": [{"t": 0.0, "mode": "hidden"}]}
+        if (cut_path is None or bool(meta.get("no_presenter")))
+        else storyboard
+    )
+    timeline = _build_person_timeline(sb_for_person, src_w, src_h, cw, ch, topbar_h=topbar_h, face_override=face)
     mask_cache = _MaskCache()
     sub_renderer = _build_subtitle_renderer(cw, ch, meta, aesthetic)
     media_track = MediaClipTrack(
@@ -1090,15 +1277,24 @@ def export_stills(
         prepare_videos=True,
     )
 
-    stills_dir = proj / "output" / "stills"
+    stills_dir = stills_dir_override if stills_dir_override is not None else (proj / "output" / "stills")
     stills_dir.mkdir(parents=True, exist_ok=True)
 
-    over_person_iv, ar_sandwich_iv = collect_overlay_scene_intervals(storyboard)
+    over_person_iv, ar_sandwich_iv, media_sandwich_iv = collect_overlay_scene_intervals(
+        storyboard, include_media_sandwich=True
+    )
     ar_back_map = render_ar_depth_pass_frames(
         storyboard,
         valid_times,
         ar_sandwich_iv,
         depth_pass="back",
+        stage_html_path=stage_html_path,
+        base_dir=proj,
+    )
+    stage_fg_map = render_stage_fg_frames(
+        storyboard,
+        valid_times,
+        media_sandwich_iv,
         stage_html_path=stage_html_path,
         base_dir=proj,
     )
@@ -1112,32 +1308,36 @@ def export_stills(
         transparent_intervals=media_track.bg_dim_intervals() + over_person_iv,
         base_dir=proj,
         ar_front_intervals=ar_sandwich_iv,
+        stage_bg_intervals=media_sandwich_iv,
     )
     saved: list[Path] = []
 
     try:
         for idx, (t, gfx_frame) in enumerate(zip(valid_times, gfx_iter)):
-            cmd = [
-                ffmpeg_bin,
-                "-v",
-                "error",
-                "-ss",
-                f"{t:.3f}",
-                "-i",
-                str(cut_path),
-                "-frames:v",
-                "1",
-                "-f",
-                "rawvideo",
-                "-pix_fmt",
-                "bgr24",
-                "-",
-            ]
-            res = subprocess.run(cmd, capture_output=True, check=True)
-            expected = src_w * src_h * 3
-            if len(res.stdout) < expected:
-                raise RuntimeError(f"解码 t={t:.3f}s 源帧失败，字节数不足。")
-            src_frame = np.frombuffer(res.stdout[:expected], dtype=np.uint8).reshape((src_h, src_w, 3))
+            if cut_path is not None and cut_path.is_file():
+                cmd = [
+                    ffmpeg_bin,
+                    "-v",
+                    "error",
+                    "-ss",
+                    f"{t:.3f}",
+                    "-i",
+                    str(cut_path),
+                    "-frames:v",
+                    "1",
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "bgr24",
+                    "-",
+                ]
+                res = subprocess.run(cmd, capture_output=True, check=True)
+                expected = src_w * src_h * 3
+                if len(res.stdout) < expected:
+                    raise RuntimeError(f"解码 t={t:.3f}s 源帧失败，字节数不足。")
+                src_frame = np.frombuffer(res.stdout[:expected], dtype=np.uint8).reshape((src_h, src_w, 3))
+            else:
+                src_frame = np.zeros((src_h, src_w, 3), dtype=np.uint8)
 
             p_state = _eval_person_state(timeline, t)
             sub_text = _find_subtitle(subtitles, t)
@@ -1157,6 +1357,7 @@ def export_stills(
                 segmenter=segmenter,
                 is_over_person=_in_intervals(float(t), over_person_iv),
                 is_ar_sandwich=_in_intervals(float(t), ar_sandwich_iv),
+                fg_frame=stage_fg_map.get(round(float(t), 4)),
             )
 
             out_file = stills_dir / f"still_{idx:02d}_{t:.2f}s.png"
@@ -1467,12 +1668,21 @@ def render_final_video(
     frame_bytes = src_w * src_h * 3
     written_frames = 0
 
-    over_person_iv, ar_sandwich_iv = collect_overlay_scene_intervals(storyboard)
+    over_person_iv, ar_sandwich_iv, media_sandwich_iv = collect_overlay_scene_intervals(
+        storyboard, include_media_sandwich=True
+    )
     ar_back_map = render_ar_depth_pass_frames(
         storyboard,
         times,
         ar_sandwich_iv,
         depth_pass="back",
+        stage_html_path=stage_html_path,
+        base_dir=proj,
+    )
+    stage_fg_map = render_stage_fg_frames(
+        storyboard,
+        times,
+        media_sandwich_iv,
         stage_html_path=stage_html_path,
         base_dir=proj,
     )
@@ -1500,6 +1710,7 @@ def render_final_video(
                 transparent_intervals=media_track.bg_dim_intervals() + over_person_iv,
                 base_dir=proj,
                 ar_front_intervals=ar_sandwich_iv,
+                stage_bg_intervals=media_sandwich_iv,
             )
 
             last_src_frame: np.ndarray | None = None
@@ -1531,6 +1742,7 @@ def render_final_video(
                     segmenter=segmenter,
                     is_over_person=_in_intervals(float(t), over_person_iv),
                     is_ar_sandwich=_in_intervals(float(t), ar_sandwich_iv),
+                    fg_frame=stage_fg_map.get(round(float(t), 4)),
                 )
 
                 try:

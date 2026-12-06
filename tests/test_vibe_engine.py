@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -109,6 +110,60 @@ class TestVibeMotionCore(unittest.TestCase):
         self.assertEqual(res["p1Mode"], "full")
         self.assertGreaterEqual(res["cardDeals"], 14)
         self.assertTrue(res["hasStereoPan"])
+
+    def test_render_cli_hard_gates_block_without_preview_or_approval(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "gate_proj"
+            out_dir = proj / "output"
+            out_dir.mkdir(parents=True, exist_ok=True)
+
+            # 1) vibe.py render blocks when preview_sheet.jpg is missing
+            r1 = subprocess.run(
+                [sys.executable, str(ROOT / "vibe.py"), "render", str(proj)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            self.assertEqual(r1.returncode, 2)
+            self.assertIn("[GATE BLOCKED]", r1.stderr)
+
+            # 2) vibe.py render STILL blocks when preview_sheet.jpg exists but --approved is missing
+            (out_dir / "preview_sheet.jpg").write_bytes(b"\xff\xd8\xff")
+            r2 = subprocess.run(
+                [sys.executable, str(ROOT / "vibe.py"), "render", str(proj)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            self.assertEqual(r2.returncode, 2)
+            self.assertIn("[GATE BLOCKED]", r2.stderr)
+            self.assertIn("--approved", r2.stderr)
+
+            # 3) make_video.py render blocks when contact_sheet.jpg is missing
+            r3 = subprocess.run(
+                [sys.executable, str(ROOT / "make_video.py"), "render", str(proj)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            self.assertEqual(r3.returncode, 2)
+            self.assertIn("[GATE BLOCKED]", r3.stderr)
+
+            # 4) make_video.py render STILL blocks when contact_sheet.jpg exists but --approved is missing
+            (out_dir / "contact_sheet.jpg").write_bytes(b"\xff\xd8\xff")
+            r4 = subprocess.run(
+                [sys.executable, str(ROOT / "make_video.py"), "render", str(proj)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            self.assertEqual(r4.returncode, 2)
+            self.assertIn("[GATE BLOCKED]", r4.stderr)
+            self.assertIn("--approved", r4.stderr)
 
 
 if __name__ == "__main__":

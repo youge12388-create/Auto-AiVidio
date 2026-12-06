@@ -28,12 +28,36 @@ from .probe import probe_video
 
 _UA = {"User-Agent": "KouboVideoEditor/2.1 (https://github.com/ArtCog/chatmonteur-inspired)"}
 _MIN_WIDTH = 1280
+_FRAMED_MIN_WIDTH = 960
 _TIMEOUT_IMAGE = 22
 _TIMEOUT_VIDEO = 45
 _MAX_VIDEO_BYTES = 50 * 1024 * 1024  # 单文件保护上限 50MB
 _VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".ogv", ".avi", ".m4v"}
 _IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 _AUDIO_EXTS = {".mp3", ".wav", ".ogg"}
+
+
+def classify_stock_resolution(width: int, height: int = 0) -> tuple[bool, bool]:
+    """分级校验外部素材宽度（B-5 规则）：>=1280 首选，960-1279 标记 framed_only，<960 拒收。"""
+    w = int(width or 0)
+    if w < _FRAMED_MIN_WIDTH:
+        return False, False
+    return True, (w < _MIN_WIDTH)
+
+
+def validate_downloaded_image(path: Path, declared_w: int = 0, declared_h: int = 0) -> tuple[bool, int, int, bool]:
+    """对下载后的图片使用 PIL 实测尺寸；低于 960px 自动删档拒收，960-1279 返回 framed_only=True。"""
+    try:
+        with Image.open(path) as im:
+            w, h = im.size
+    except Exception:
+        path.unlink(missing_ok=True)
+        return False, 0, 0, False
+    accepted, framed_only = classify_stock_resolution(w, h)
+    if not accepted or h < 450:
+        path.unlink(missing_ok=True)
+        return False, int(w), int(h), False
+    return True, int(w), int(h), framed_only
 
 
 def _load_env_file(env_path: Path) -> dict[str, str]:
@@ -148,11 +172,17 @@ def _transcode_video_to_standard_mp4(raw_path: Path, out_mp4: Path, max_sec: flo
     return out_mp4
 
 
-def _pexels_pick_video(files: list[dict[str, Any]], min_width: int = _MIN_WIDTH) -> str | None:
+def _pexels_pick_video(files: list[dict[str, Any]], min_width: int = _MIN_WIDTH) -> tuple[str | None, int, int]:
     ranked = sorted(files, key=lambda v: int(v.get("width") or 0))
-    enough = [v for v in ranked if int(v.get("width") or 0) >= min_width]
-    pick = enough[0] if enough else (ranked[-1] if ranked else None)
-    return pick.get("link") if pick else None
+    enough = [v for v in ranked if int(v.get("width") or 0) >= max(_MIN_WIDTH, int(min_width))]
+    if enough:
+        pick = enough[0]
+        return pick.get("link"), int(pick.get("width") or 0), int(pick.get("height") or 0)
+    framed = [v for v in ranked if int(v.get("width") or 0) >= _FRAMED_MIN_WIDTH]
+    if framed:
+        pick = framed[-1]
+        return pick.get("link"), int(pick.get("width") or 0), int(pick.get("height") or 0)
+    return None, 0, 0
 
 
 def list_local_library_assets(kind: str = "all") -> list[dict[str, Any]]:
@@ -291,11 +321,14 @@ def _fetch_openverse(
         if len(entries) >= count:
             break
         w = int(r.get("width") or 0)
-        if w and w < 800:
+        if w and w < _FRAMED_MIN_WIDTH:
             continue
         url = r.get("url")
         f = _download(url, out_dir, f"openverse_{len(entries) + 1}") if url else None
         if f:
+            ok, real_w, real_h, framed_only = validate_downloaded_image(f, w, int(r.get("height") or 0))
+            if not ok:
+                continue
             lic = str(r.get("license", "cc"))
             entries.append({
                 "file": str(f),
@@ -303,8 +336,9 @@ def _fetch_openverse(
                 "license": lic,
                 "creator": r.get("creator", ""),
                 "source": r.get("foreign_landing_url", ""),
-                "width": w,
-                "height": int(r.get("height") or 0),
+                "width": real_w,
+                "height": real_h,
+                "framed_only": framed_only,
                 "attribution_required": not lic.lower().startswith(("cc0", "pdm")),
             })
     return entries
@@ -345,11 +379,14 @@ def _fetch_wikimedia(
         info = infos[0]
         w = int(info.get("width") or 0)
         h = int(info.get("height") or 0)
-        if w < 800 or h < 450:
+        if (w and w < _FRAMED_MIN_WIDTH) or (h and h < 450):
             continue
         url = info.get("thumburl") or info.get("url")
         f = _download(url, out_dir, f"wikimedia_{len(entries) + 1}") if url else None
         if f:
+            ok, real_w, real_h, framed_only = validate_downloaded_image(f, w, h)
+            if not ok:
+                continue
             meta = info.get("extmetadata") or {}
             lic = (meta.get("LicenseShortName") or {}).get("value", "CC")
             entries.append({
@@ -358,8 +395,9 @@ def _fetch_wikimedia(
                 "license": str(lic),
                 "creator": str((meta.get("Artist") or {}).get("value", ""))[:80],
                 "source": info.get("descriptionurl", ""),
-                "width": w,
-                "height": h,
+                "width": real_w,
+                "height": real_h,
+                "framed_only": framed_only,
                 "attribution_required": "cc0" not in str(lic).lower() and "public domain" not in str(lic).lower(),
             })
     return entries
@@ -403,7 +441,7 @@ def _fetch_wikimedia_video(
             continue
         if size_bytes > _MAX_VIDEO_BYTES:
             continue
-        if w and w < 640:
+        if w and w < _FRAMED_MIN_WIDTH:
             continue
         url = info.get("url")
         if not url:
@@ -429,7 +467,12 @@ def _fetch_wikimedia_video(
             vinfo = probe_video(converted)
             vw, vh, vdur = int(vinfo["width"]), int(vinfo["height"]), round(float(vinfo["duration"]), 2)
         except Exception:
-            vw, vh, vdur = w, h, 0.0
+            converted.unlink(missing_ok=True)
+            continue
+        accepted, framed_only = classify_stock_resolution(vw, vh)
+        if not accepted:
+            converted.unlink(missing_ok=True)
+            continue
 
         meta = info.get("extmetadata") or {}
         lic = (meta.get("LicenseShortName") or {}).get("value", "CC")
@@ -442,6 +485,7 @@ def _fetch_wikimedia_video(
             "source": info.get("descriptionurl", ""),
             "width": vw,
             "height": vh,
+            "framed_only": framed_only,
             "duration_sec": vdur,
             "attribution_required": "cc0" not in str(lic).lower() and "public domain" not in str(lic).lower(),
         })
@@ -464,23 +508,39 @@ def _fetch_pexels(
     items = data.get("videos" if kind == "video" else "photos", [])[:count]
     for i, r in enumerate(items):
         if kind == "video":
-            url = _pexels_pick_video(r.get("video_files", []), min_width)
+            url, pick_w, pick_h = _pexels_pick_video(r.get("video_files", []), min_width)
             default_ext = ".mp4"
             t_out = _TIMEOUT_VIDEO
         else:
             url = (r.get("src") or {}).get("large2x") or (r.get("src") or {}).get("original")
+            pick_w, pick_h = int(r.get("width") or 0), int(r.get("height") or 0)
             default_ext = ".jpg"
             t_out = _TIMEOUT_IMAGE
         f = _download(url, out_dir, f"pexels_{i + 1}", default_ext=default_ext, timeout=t_out) if url else None
         if f:
+            if kind == "image":
+                ok, real_w, real_h, framed_only = validate_downloaded_image(f, pick_w, pick_h)
+                if not ok:
+                    continue
+            else:
+                try:
+                    vinfo = probe_video(f)
+                    real_w, real_h = int(vinfo["width"]), int(vinfo["height"])
+                except Exception:
+                    real_w, real_h = pick_w, pick_h
+                accepted, framed_only = classify_stock_resolution(real_w, real_h)
+                if not accepted:
+                    f.unlink(missing_ok=True)
+                    continue
             entry: dict[str, Any] = {
                 "file": str(f),
                 "provider": "pexels",
                 "license": "pexels",
                 "creator": r.get("photographer") or (r.get("user") or {}).get("name", ""),
                 "source": r.get("url", ""),
-                "width": int(r.get("width") or 0),
-                "height": int(r.get("height") or 0),
+                "width": real_w,
+                "height": real_h,
+                "framed_only": framed_only,
                 "attribution_required": False,
             }
             if kind == "video":
@@ -514,12 +574,29 @@ def _fetch_pixabay(
             t_out = _TIMEOUT_IMAGE
         f = _download(url, out_dir, f"pixabay_{i + 1}", default_ext=default_ext, timeout=t_out) if url else None
         if f:
+            if kind == "image":
+                ok, real_w, real_h, framed_only = validate_downloaded_image(f)
+                if not ok:
+                    continue
+            else:
+                try:
+                    vinfo = probe_video(f)
+                    real_w, real_h = int(vinfo["width"]), int(vinfo["height"])
+                except Exception:
+                    real_w, real_h = 0, 0
+                accepted, framed_only = classify_stock_resolution(real_w, real_h)
+                if not accepted:
+                    f.unlink(missing_ok=True)
+                    continue
             entry: dict[str, Any] = {
                 "file": str(f),
                 "provider": "pixabay",
                 "license": "pixabay",
                 "creator": r.get("user", ""),
                 "source": r.get("pageURL", ""),
+                "width": real_w,
+                "height": real_h,
+                "framed_only": framed_only,
                 "attribution_required": False,
             }
             if kind == "video":
@@ -686,14 +763,8 @@ def _fetch_nasa(
             f = _download(img_url, out_dir, f"nasa_{len(entries) + 1}_{nasa_id[:24]}", default_ext=".jpg")
             if not f:
                 continue
-            try:
-                with Image.open(f) as im:
-                    w, h = im.size
-            except Exception:
-                f.unlink(missing_ok=True)
-                continue
-            if w < 720 or h < 400:
-                f.unlink(missing_ok=True)
+            ok, w, h, framed_only = validate_downloaded_image(f)
+            if not ok:
                 continue
             entries.append({
                 "file": str(f),
@@ -704,6 +775,7 @@ def _fetch_nasa(
                 "source": img_url,
                 "width": w,
                 "height": h,
+                "framed_only": framed_only,
                 "attribution_required": False,
             })
         else:
@@ -756,7 +828,8 @@ def _fetch_nasa(
                 vw, vh, vdur = int(vinfo["width"]), int(vinfo["height"]), round(float(vinfo["duration"]), 2)
             except Exception:
                 continue
-            if vw < 640 or vdur < 1.5:
+            accepted, framed_only = classify_stock_resolution(vw, vh)
+            if not accepted or vdur < 1.5:
                 converted.unlink(missing_ok=True)
                 continue
             entries.append({
@@ -769,6 +842,7 @@ def _fetch_nasa(
                 "source": chosen_mp4,
                 "width": vw,
                 "height": vh,
+                "framed_only": framed_only,
                 "duration_sec": vdur,
                 "attribution_required": False,
             })
@@ -855,7 +929,8 @@ def _fetch_archive(
             vw, vh, vdur = int(vinfo["width"]), int(vinfo["height"]), round(float(vinfo["duration"]), 2)
         except Exception:
             continue
-        if vw < 640 or vdur < 1.5:
+        accepted, framed_only = classify_stock_resolution(vw, vh)
+        if not accepted or vdur < 1.5:
             converted.unlink(missing_ok=True)
             continue
         lic = str(doc.get("licenseurl") or "Internet Archive Public/CC")
@@ -869,6 +944,7 @@ def _fetch_archive(
             "source": f"https://archive.org/details/{ident}",
             "width": vw,
             "height": vh,
+            "framed_only": framed_only,
             "duration_sec": vdur,
             "attribution_required": "publicdomain" not in lic.lower() and "/zero/" not in lic.lower(),
         })
@@ -900,7 +976,7 @@ def promote_to_local_library(
         sub_folder = "videos"
         try:
             vinfo = probe_video(src)
-            if int(vinfo.get("width", 0)) < 640 or float(vinfo.get("duration", 0)) < 1.2:
+            if int(vinfo.get("width", 0)) < _FRAMED_MIN_WIDTH or float(vinfo.get("duration", 0)) < 1.2:
                 return None
         except Exception:
             return None
@@ -909,7 +985,7 @@ def promote_to_local_library(
         try:
             with Image.open(src) as im:
                 w, h = im.size
-            if w < 720 or h < 400:
+            if w < _FRAMED_MIN_WIDTH or h < 450:
                 return None
         except Exception:
             return None

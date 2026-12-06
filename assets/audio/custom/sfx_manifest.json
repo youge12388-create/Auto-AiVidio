@@ -1,5 +1,25 @@
 [
   {
+    "slot": "air_slide_soft",
+    "file": "air_slide_soft.wav",
+    "title": "digital_whoosh_soft.wav",
+    "source_pack": "Freesound (fs:71852)",
+    "author": "ludvique",
+    "license": "CC0",
+    "attribution_required": false,
+    "source_url": "https://freesound.org/s/71852/",
+    "duration_sec": 0.795,
+    "peak_time_sec": 0.3513,
+    "peak_ratio": 0.442,
+    "centroid_hz": 803.3,
+    "stereo_width": 1.011,
+    "vocal_core_ratio": 0.579,
+    "band": "side",
+    "rms_db": -22.69,
+    "peak_db": -8.72,
+    "size_bytes": 152684
+  },
+  {
     "slot": "bass_drop",
     "file": "bass_drop.wav",
     "title": "Sound Design Sub Drop 1",
@@ -11,7 +31,13 @@
     "duration_sec": 1.01,
     "rms_db": -16.85,
     "peak_db": -10.6,
-    "size_bytes": 193964
+    "size_bytes": 193964,
+    "peak_time_sec": 0.0495,
+    "peak_ratio": 0.049,
+    "centroid_hz": 263.9,
+    "stereo_width": 0.286,
+    "vocal_core_ratio": 0.016,
+    "band": "low"
   },
   {
     "slot": "bubble_pop",
@@ -22,8 +48,14 @@
     "source_url": "https://kenney.nl/assets/interface-sounds",
     "duration_sec": 0.1,
     "rms_db": -26.7,
-    "peak_db": -6.4,
-    "size_bytes": 19156
+    "peak_db": -6.38,
+    "size_bytes": 19156,
+    "peak_time_sec": 0.0018,
+    "peak_ratio": 0.02,
+    "centroid_hz": 7897.9,
+    "stereo_width": 0.0,
+    "vocal_core_ratio": 0.684,
+    "band": "air"
   },
   {
     "slot": "bumper_hit",
@@ -37,7 +69,13 @@
     "duration_sec": 1.305,
     "rms_db": -22.49,
     "peak_db": -8.2,
-    "size_bytes": 250604
+    "size_bytes": 250604,
+    "peak_time_sec": 0.1955,
+    "peak_ratio": 0.149,
+    "centroid_hz": 2186.1,
+    "stereo_width": 0.355,
+    "vocal_core_ratio": 0.136,
+    "band": "low"
   },
   {
     "slot": "camera_shutter",
@@ -51,7 +89,33 @@
     "duration_sec": 0.345,
     "rms_db": -28.42,
     "peak_db": -8.69,
-    "size_bytes": 66284
+    "size_bytes": 66284,
+    "peak_time_sec": 0.2576,
+    "peak_ratio": 0.748,
+    "centroid_hz": 5333.3,
+    "stereo_width": 0.758,
+    "vocal_core_ratio": 0.303,
+    "band": "side"
+  },
+  {
+    "slot": "card_snap_crisp",
+    "file": "card_snap_crisp.wav",
+    "title": "Poker card flick",
+    "source_pack": "Mixkit (mk:2002)",
+    "author": "Mixkit",
+    "license": "Mixkit Free",
+    "attribution_required": false,
+    "source_url": "https://mixkit.co/free-sound-effects/discover/poker-card-flick/",
+    "duration_sec": 0.26,
+    "peak_time_sec": 0.151,
+    "peak_ratio": 0.581,
+    "centroid_hz": 4818.8,
+    "stereo_width": 0.4,
+    "vocal_core_ratio": 0.851,
+    "band": "side",
+    "rms_db": -34.73,
+    "peak_db": -8.66,
+    "size_bytes": 49964
   },
   {
     "slot": "cash_chime",
@@ -61,9 +125,15 @@
     "license": "CC0 1.0 Universal",
     "source_url": "https://kenney.nl/assets/interface-sounds",
     "duration_sec": 0.103,
-    "rms_db": -24.8,
-    "peak_db": -6.4,
-    "size_bytes": 19840
+    "rms_db": -24.78,
+    "peak_db": -6.38,
+    "size_bytes": 19840,
+    "peak_time_sec": 0.0022,
+    "peak_ratio": 0.019,
+    "centroid_hz": 2889.1,
+    "stereo_width": 0.0,
+    "vocal_core_ratio": 0.842,
+    "band": "air"
   },
   {
     "slot": "clock_tick",
@@ -74,8 +144,14 @@
     "source_url": "https://kenney.nl/assets/interface-sounds",
     "duration_sec": 0.036,
     "rms_db": -21.0,
-    "peak_db": -6.9,
-    "size_bytes": 6944
+    "peak_db": -6.89,
+    "size_bytes": 6944,
+    "peak_time_sec": 0.028,
+    "peak_ratio": 0.779,
+    "centroid_hz": 3829.5,
+    "stereo_width": 0.0,
+    "vocal_core_ratio": 0.052,
+    "band": "air"
   },
   {
     "slot": "coin_cascade",
@@ -85,9 +161,15 @@
     "license": "CC0 1.0 Universal",
     "source_url": "https://kenney.nl/assets/rpg-audio",
     "duration_sec": 0.699,
-    "rms_db": -34.4,
-    "peak_db": -6.4,
-    "size_bytes": 134232
+    "rms_db": -34.78,
+    "peak_db": -6.88,
+    "size_bytes": 134232,
+    "peak_time_sec": 0.1029,
+    "peak_ratio": 0.147,
+    "centroid_hz": 8506.2,
+    "stereo_width": 0.305,
+    "vocal_core_ratio": 0.026,
+    "band": "side"
   },
   {
     "slot": "digital_telemetry",
@@ -101,7 +183,13 @@
     "duration_sec": 0.445,
     "rms_db": -20.57,
     "peak_db": -7.15,
-    "size_bytes": 85484
+    "size_bytes": 85484,
+    "peak_time_sec": 0.1295,
+    "peak_ratio": 0.29,
+    "centroid_hz": 1525.1,
+    "stereo_width": 0.0,
+    "vocal_core_ratio": 0.999,
+    "band": "air"
   },
   {
     "slot": "error_buzz",
@@ -112,8 +200,14 @@
     "source_url": "https://kenney.nl/assets/interface-sounds",
     "duration_sec": 0.179,
     "rms_db": -20.5,
-    "peak_db": -7.7,
-    "size_bytes": 34468
+    "peak_db": -7.67,
+    "size_bytes": 34468,
+    "peak_time_sec": 0.0177,
+    "peak_ratio": 0.1,
+    "centroid_hz": 1436.7,
+    "stereo_width": 0.0,
+    "vocal_core_ratio": 0.123,
+    "band": "low"
   },
   {
     "slot": "glass_ting",
@@ -123,9 +217,15 @@
     "license": "CC0 1.0 Universal",
     "source_url": "https://kenney.nl/assets/interface-sounds",
     "duration_sec": 0.23,
-    "rms_db": -22.2,
-    "peak_db": -6.4,
-    "size_bytes": 44256
+    "rms_db": -22.24,
+    "peak_db": -6.38,
+    "size_bytes": 44256,
+    "peak_time_sec": 0.002,
+    "peak_ratio": 0.009,
+    "centroid_hz": 1860.4,
+    "stereo_width": 0.0,
+    "vocal_core_ratio": 0.997,
+    "band": "air"
   },
   {
     "slot": "glitch_spark",
@@ -139,7 +239,13 @@
     "duration_sec": 0.48,
     "rms_db": -28.05,
     "peak_db": -7.11,
-    "size_bytes": 92204
+    "size_bytes": 92204,
+    "peak_time_sec": 0.2517,
+    "peak_ratio": 0.525,
+    "centroid_hz": 7799.0,
+    "stereo_width": 0.0,
+    "vocal_core_ratio": 0.592,
+    "band": "air"
   },
   {
     "slot": "heartbeat_pulse",
@@ -153,7 +259,13 @@
     "duration_sec": 0.805,
     "rms_db": -19.2,
     "peak_db": -7.96,
-    "size_bytes": 154604
+    "size_bytes": 154604,
+    "peak_time_sec": 0.0288,
+    "peak_ratio": 0.036,
+    "centroid_hz": 140.7,
+    "stereo_width": 0.289,
+    "vocal_core_ratio": 0.002,
+    "band": "low"
   },
   {
     "slot": "highlight_chime",
@@ -165,7 +277,13 @@
     "duration_sec": 0.29,
     "rms_db": -20.5,
     "peak_db": -9.5,
-    "size_bytes": 55696
+    "size_bytes": 55696,
+    "peak_time_sec": 0.002,
+    "peak_ratio": 0.007,
+    "centroid_hz": 612.3,
+    "stereo_width": 0.0,
+    "vocal_core_ratio": 0.998,
+    "band": "air"
   },
   {
     "slot": "keyboard_burst",
@@ -174,7 +292,16 @@
     "source_pack": "Wikimedia Commons",
     "license": "CC0",
     "source_url": "https://commons.wikimedia.org/wiki/File:IBM_M2_sound.ogg",
-    "size_bytes": 124844
+    "size_bytes": 124844,
+    "duration_sec": 0.65,
+    "peak_time_sec": 0.3748,
+    "peak_ratio": 0.577,
+    "centroid_hz": 2945.1,
+    "stereo_width": 0.051,
+    "vocal_core_ratio": 0.721,
+    "band": "air",
+    "rms_db": -29.38,
+    "peak_db": -6.42
   },
   {
     "slot": "laser_zap",
@@ -188,7 +315,13 @@
     "duration_sec": 0.224,
     "rms_db": -19.14,
     "peak_db": -6.7,
-    "size_bytes": 43100
+    "size_bytes": 43100,
+    "peak_time_sec": 0.0395,
+    "peak_ratio": 0.178,
+    "centroid_hz": 7046.3,
+    "stereo_width": 0.0,
+    "vocal_core_ratio": 0.393,
+    "band": "air"
   },
   {
     "slot": "magic_shimmer",
@@ -202,7 +335,13 @@
     "duration_sec": 0.69,
     "rms_db": -22.72,
     "peak_db": -8.72,
-    "size_bytes": 132524
+    "size_bytes": 132524,
+    "peak_time_sec": 0.2574,
+    "peak_ratio": 0.372,
+    "centroid_hz": 10286.3,
+    "stereo_width": 0.802,
+    "vocal_core_ratio": 0.0,
+    "band": "side"
   },
   {
     "slot": "marker_swipe",
@@ -213,8 +352,34 @@
     "source_url": "https://kenney.nl/assets/interface-sounds",
     "duration_sec": 0.139,
     "rms_db": -21.0,
-    "peak_db": -9.4,
-    "size_bytes": 26796
+    "peak_db": -9.36,
+    "size_bytes": 26796,
+    "peak_time_sec": 0.0202,
+    "peak_ratio": 0.144,
+    "centroid_hz": 7492.1,
+    "stereo_width": 0.0,
+    "vocal_core_ratio": 0.444,
+    "band": "air"
+  },
+  {
+    "slot": "micro_pop_soft",
+    "file": "micro_pop_soft.wav",
+    "title": "Quick Clack",
+    "source_pack": "Freesound (fs:443328)",
+    "author": "effectator",
+    "license": "CC0",
+    "attribution_required": false,
+    "source_url": "https://freesound.org/s/443328/",
+    "duration_sec": 0.17,
+    "peak_time_sec": 0.0015,
+    "peak_ratio": 0.006,
+    "centroid_hz": 4149.9,
+    "stereo_width": 0.0,
+    "vocal_core_ratio": 0.29,
+    "band": "air",
+    "rms_db": -31.52,
+    "peak_db": -7.85,
+    "size_bytes": 32684
   },
   {
     "slot": "msg_pop",
@@ -224,9 +389,15 @@
     "license": "CC0 1.0 Universal",
     "source_url": "https://kenney.nl/assets/interface-sounds",
     "duration_sec": 0.122,
-    "rms_db": -21.5,
-    "peak_db": -6.4,
-    "size_bytes": 23424
+    "rms_db": -21.48,
+    "peak_db": -6.38,
+    "size_bytes": 23424,
+    "peak_time_sec": 0.0025,
+    "peak_ratio": 0.016,
+    "centroid_hz": 728.4,
+    "stereo_width": 0.0,
+    "vocal_core_ratio": 0.984,
+    "band": "air"
   },
   {
     "slot": "page_flip",
@@ -236,9 +407,15 @@
     "license": "CC0 1.0 Universal",
     "source_url": "https://kenney.nl/assets/rpg-audio",
     "duration_sec": 0.427,
-    "rms_db": -35.1,
-    "peak_db": -6.4,
-    "size_bytes": 81984
+    "rms_db": -35.39,
+    "peak_db": -7.87,
+    "size_bytes": 81984,
+    "peak_time_sec": 0.0378,
+    "peak_ratio": 0.089,
+    "centroid_hz": 6345.6,
+    "stereo_width": 0.28,
+    "vocal_core_ratio": 0.353,
+    "band": "side"
   },
   {
     "slot": "paper_rustle",
@@ -248,9 +425,15 @@
     "license": "CC0 1.0 Universal",
     "source_url": "https://kenney.nl/assets/rpg-audio",
     "duration_sec": 0.558,
-    "rms_db": -27.6,
-    "peak_db": -6.4,
-    "size_bytes": 107148
+    "rms_db": -29.26,
+    "peak_db": -7.09,
+    "size_bytes": 107148,
+    "peak_time_sec": 0.0967,
+    "peak_ratio": 0.174,
+    "centroid_hz": 2457.8,
+    "stereo_width": 0.67,
+    "vocal_core_ratio": 0.609,
+    "band": "side"
   },
   {
     "slot": "pen_click",
@@ -260,9 +443,15 @@
     "license": "CC0 1.0 Universal",
     "source_url": "https://kenney.nl/assets/interface-sounds",
     "duration_sec": 0.184,
-    "rms_db": -24.6,
-    "peak_db": -6.4,
-    "size_bytes": 35464
+    "rms_db": -24.57,
+    "peak_db": -6.38,
+    "size_bytes": 35464,
+    "peak_time_sec": 0.1103,
+    "peak_ratio": 0.596,
+    "centroid_hz": 2395.1,
+    "stereo_width": 0.0,
+    "vocal_core_ratio": 0.99,
+    "band": "air"
   },
   {
     "slot": "pop_card",
@@ -273,8 +462,14 @@
     "source_url": "https://kenney.nl/assets/interface-sounds",
     "duration_sec": 0.136,
     "rms_db": -20.5,
-    "peak_db": -7.1,
-    "size_bytes": 26240
+    "peak_db": -7.12,
+    "size_bytes": 26240,
+    "peak_time_sec": 0.0073,
+    "peak_ratio": 0.051,
+    "centroid_hz": 4277.6,
+    "stereo_width": 0.0,
+    "vocal_core_ratio": 0.915,
+    "band": "air"
   },
   {
     "slot": "riser_hit",
@@ -288,7 +483,13 @@
     "duration_sec": 1.6,
     "rms_db": -24.69,
     "peak_db": -7.92,
-    "size_bytes": 307244
+    "size_bytes": 307244,
+    "peak_time_sec": 0.9185,
+    "peak_ratio": 0.574,
+    "centroid_hz": 904.5,
+    "stereo_width": 0.911,
+    "vocal_core_ratio": 0.068,
+    "band": "low"
   },
   {
     "slot": "scan_ping",
@@ -302,7 +503,13 @@
     "duration_sec": 1.0,
     "rms_db": -22.33,
     "peak_db": -9.06,
-    "size_bytes": 192044
+    "size_bytes": 192044,
+    "peak_time_sec": 0.1219,
+    "peak_ratio": 0.122,
+    "centroid_hz": 1184.4,
+    "stereo_width": 0.0,
+    "vocal_core_ratio": 0.999,
+    "band": "air"
   },
   {
     "slot": "shutter_burst",
@@ -316,7 +523,13 @@
     "duration_sec": 1.296,
     "rms_db": -33.26,
     "peak_db": -7.32,
-    "size_bytes": 248924
+    "size_bytes": 248924,
+    "peak_time_sec": 1.1734,
+    "peak_ratio": 0.905,
+    "centroid_hz": 9066.5,
+    "stereo_width": 0.0,
+    "vocal_core_ratio": 0.196,
+    "band": "air"
   },
   {
     "slot": "soft_thud",
@@ -326,9 +539,15 @@
     "license": "CC0 1.0 Universal",
     "source_url": "https://kenney.nl/assets/impact-sounds",
     "duration_sec": 0.17,
-    "rms_db": -19.8,
-    "peak_db": -6.4,
-    "size_bytes": 32724
+    "rms_db": -19.84,
+    "peak_db": -6.38,
+    "size_bytes": 32724,
+    "peak_time_sec": 0.0082,
+    "peak_ratio": 0.047,
+    "centroid_hz": 163.6,
+    "stereo_width": 0.0,
+    "vocal_core_ratio": 0.006,
+    "band": "low"
   },
   {
     "slot": "stamp_slam",
@@ -338,9 +557,15 @@
     "license": "CC0 1.0 Universal",
     "source_url": "https://kenney.nl/assets/impact-sounds",
     "duration_sec": 0.197,
-    "rms_db": -22.8,
-    "peak_db": -6.4,
-    "size_bytes": 37868
+    "rms_db": -22.81,
+    "peak_db": -6.38,
+    "size_bytes": 37868,
+    "peak_time_sec": 0.0075,
+    "peak_ratio": 0.036,
+    "centroid_hz": 170.9,
+    "stereo_width": 0.0,
+    "vocal_core_ratio": 0.006,
+    "band": "low"
   },
   {
     "slot": "strike_slash",
@@ -350,9 +575,15 @@
     "license": "CC0 1.0 Universal",
     "source_url": "https://kenney.nl/assets/rpg-audio",
     "duration_sec": 0.32,
-    "rms_db": -25.9,
-    "peak_db": -6.4,
-    "size_bytes": 61480
+    "rms_db": -26.29,
+    "peak_db": -8.06,
+    "size_bytes": 61480,
+    "peak_time_sec": 0.1204,
+    "peak_ratio": 0.375,
+    "centroid_hz": 7654.5,
+    "stereo_width": 0.323,
+    "vocal_core_ratio": 0.175,
+    "band": "side"
   },
   {
     "slot": "success_chord",
@@ -362,21 +593,35 @@
     "license": "CC0 1.0 Universal",
     "source_url": "https://kenney.nl/assets/interface-sounds",
     "duration_sec": 0.322,
-    "rms_db": -20.7,
-    "peak_db": -6.4,
-    "size_bytes": 61872
+    "rms_db": -20.72,
+    "peak_db": -6.38,
+    "size_bytes": 61872,
+    "peak_time_sec": 0.002,
+    "peak_ratio": 0.006,
+    "centroid_hz": 3343.8,
+    "stereo_width": 0.0,
+    "vocal_core_ratio": 0.941,
+    "band": "air"
   },
   {
     "slot": "swoosh_reverse",
     "file": "swoosh_reverse.wav",
-    "title": "close_001.ogg",
-    "source_pack": "Kenney Interface Sounds (CC0 1.0)",
-    "license": "CC0 1.0 Universal",
-    "source_url": "https://kenney.nl/assets/interface-sounds",
-    "duration_sec": 0.148,
-    "rms_db": -20.5,
-    "peak_db": -7.5,
-    "size_bytes": 28420
+    "title": "Backwards Whoosh",
+    "source_pack": "Freesound (fs:446010)",
+    "author": "SlavicMagic",
+    "license": "CC0",
+    "attribution_required": false,
+    "source_url": "https://freesound.org/s/446010/",
+    "duration_sec": 0.54,
+    "peak_time_sec": 0.3994,
+    "peak_ratio": 0.739,
+    "centroid_hz": 1959.0,
+    "stereo_width": 0.467,
+    "vocal_core_ratio": 0.082,
+    "band": "low",
+    "rms_db": -24.49,
+    "peak_db": -8.92,
+    "size_bytes": 103724
   },
   {
     "slot": "tick_roll",
@@ -386,9 +631,15 @@
     "license": "CC0 1.0 Universal",
     "source_url": "https://kenney.nl/assets/interface-sounds",
     "duration_sec": 0.045,
-    "rms_db": -26.3,
-    "peak_db": -6.4,
-    "size_bytes": 8684
+    "rms_db": -26.25,
+    "peak_db": -6.38,
+    "size_bytes": 8684,
+    "peak_time_sec": 0.001,
+    "peak_ratio": 0.022,
+    "centroid_hz": 10072.2,
+    "stereo_width": 0.0,
+    "vocal_core_ratio": 0.188,
+    "band": "air"
   },
   {
     "slot": "ui_click",
@@ -398,9 +649,15 @@
     "license": "CC0 1.0 Universal",
     "source_url": "https://kenney.nl/assets/interface-sounds",
     "duration_sec": 0.071,
-    "rms_db": -27.6,
-    "peak_db": -6.4,
-    "size_bytes": 13620
+    "rms_db": -27.61,
+    "peak_db": -6.38,
+    "size_bytes": 13620,
+    "peak_time_sec": 0.0011,
+    "peak_ratio": 0.014,
+    "centroid_hz": 4395.6,
+    "stereo_width": 0.0,
+    "vocal_core_ratio": 0.68,
+    "band": "air"
   },
   {
     "slot": "warm_swell",
@@ -414,7 +671,13 @@
     "duration_sec": 1.6,
     "rms_db": -22.41,
     "peak_db": -6.23,
-    "size_bytes": 307244
+    "size_bytes": 307244,
+    "peak_time_sec": 0.4078,
+    "peak_ratio": 0.255,
+    "centroid_hz": 1040.9,
+    "stereo_width": 0.251,
+    "vocal_core_ratio": 0.984,
+    "band": "side"
   },
   {
     "slot": "whip_pan",
@@ -428,19 +691,33 @@
     "duration_sec": 0.165,
     "rms_db": -24.38,
     "peak_db": -8.34,
-    "size_bytes": 31724
+    "size_bytes": 31724,
+    "peak_time_sec": 0.0558,
+    "peak_ratio": 0.339,
+    "centroid_hz": 2917.8,
+    "stereo_width": 0.001,
+    "vocal_core_ratio": 0.926,
+    "band": "air"
   },
   {
     "slot": "whoosh_cut",
     "file": "whoosh_cut.wav",
-    "title": "open_001.ogg",
-    "source_pack": "Kenney Interface Sounds (CC0 1.0)",
-    "license": "CC0 1.0 Universal",
-    "source_url": "https://kenney.nl/assets/interface-sounds",
-    "duration_sec": 0.148,
-    "rms_db": -20.5,
-    "peak_db": -7.8,
-    "size_bytes": 28368
+    "title": "SWOSH-01 44.1kHz",
+    "source_pack": "Freesound (fs:59988)",
+    "author": "qubodup",
+    "license": "CC0",
+    "attribution_required": false,
+    "source_url": "https://freesound.org/s/59988/",
+    "duration_sec": 0.267,
+    "peak_time_sec": 0.0589,
+    "peak_ratio": 0.221,
+    "centroid_hz": 1313.3,
+    "stereo_width": 0.194,
+    "vocal_core_ratio": 0.313,
+    "band": "low",
+    "rms_db": -26.21,
+    "peak_db": -9.37,
+    "size_bytes": 51276
   },
   {
     "slot": "wood_tap",
@@ -450,8 +727,14 @@
     "license": "CC0 1.0 Universal",
     "source_url": "https://kenney.nl/assets/impact-sounds",
     "duration_sec": 0.115,
-    "rms_db": -23.4,
-    "peak_db": -6.4,
-    "size_bytes": 22200
+    "rms_db": -23.39,
+    "peak_db": -6.38,
+    "size_bytes": 22200,
+    "peak_time_sec": 0.0032,
+    "peak_ratio": 0.026,
+    "centroid_hz": 391.5,
+    "stereo_width": 0.0,
+    "vocal_core_ratio": 0.811,
+    "band": "air"
   }
 ]

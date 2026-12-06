@@ -329,8 +329,12 @@ def _make_broll_clip_and_mask(
     cw: int,
     ch: int,
 ) -> tuple[ClipSettings, dict[str, Any] | None, float]:
-    """计算剪映独立 B-roll 片段的 ClipSettings、圆角蒙版与基准缩放比。"""
-    bx, by, bw, bh = clip["box"]
+    """计算剪映独立 B-roll 片段的 ClipSettings、圆角蒙版与基准缩放比（使用自适应求解后的 box）。"""
+    if clip.get("box_xyxy") and len(clip["box_xyxy"]) == 4:
+        x0, y0, x1, y1 = [float(v) for v in clip["box_xyxy"]]
+        bx, by, bw, bh = x0, y0, max(4.0, x1 - x0), max(4.0, y1 - y0)
+    else:
+        bx, by, bw, bh = [float(v) for v in clip["box"]]
     fit_w, fit_h = _fit_display_size(mat_w, mat_h, cw, ch)
     if clip.get("fit") == "contain":
         base_scale = min(bw / max(1.0, fit_w), bh / max(1.0, fit_h))
@@ -341,7 +345,7 @@ def _make_broll_clip_and_mask(
     cy = by + bh * 0.5
     tx = (cx - cw * 0.5) / (cw * 0.5)
     ty = (ch * 0.5 - cy) / (ch * 0.5)
-    alpha = 1.0 - float(clip.get("dim", 0.0)) * 0.4 if clip["layout"] == "bg_dim" else 1.0
+    alpha = 1.0 - float(clip.get("dim", 0.0)) * 0.4 if clip["layout"] in ("bg_dim", "ambient_bg") else 1.0
 
     need_mask = (bw < cw - 2) or (bh < ch - 2) or (int(clip.get("radius", 0)) > 1)
     mask_cfg: dict[str, Any] | None = None
@@ -445,6 +449,25 @@ def _append_broll_layer_tracks(
             end_scale = base_scale * (1.0 + float(clip["ken_burns_rate"]) * (src_dur_us / US_PER_SEC))
             vseg.add_keyframe(KeyframeProperty.uniform_scale, 0, base_scale)
             vseg.add_keyframe(KeyframeProperty.uniform_scale, src_dur_us, end_scale)
+
+        # 若存在 box_keys 画框变位，写入剪映位置与缩放关键帧
+        bkeys = clip.get("keys") or []
+        if len(bkeys) > 1:
+            fit_w, fit_h = _fit_display_size(mat.width, mat.height, cw, ch)
+            for kf_idx, bk in enumerate(bkeys):
+                kx0, ky0, kx1, ky1 = [float(v) for v in bk["box"]]
+                kw, kh = max(4.0, kx1 - kx0), max(4.0, ky1 - ky0)
+                k_sc = min(kw / max(1.0, fit_w), kh / max(1.0, fit_h)) if clip.get("fit") == "contain" else max(kw / max(1.0, fit_w), kh / max(1.0, fit_h))
+                k_tx = ((kx0 + kw * 0.5) - cw * 0.5) / (cw * 0.5)
+                k_ty = (ch * 0.5 - (ky0 + kh * 0.5)) / (ch * 0.5)
+                rel_t = max(0.0, float(bk["t"]) - float(clip["start"]))
+                t_off_us = min(src_dur_us, _sec_to_us(rel_t))
+                if kf_idx > 0 and bk.get("dur_ms"):
+                    t_off_us = min(src_dur_us, _sec_to_us(rel_t + float(bk["dur_ms"]) / 1000.0))
+                vseg.add_keyframe(KeyframeProperty.position_x, t_off_us, k_tx)
+                vseg.add_keyframe(KeyframeProperty.position_y, t_off_us, k_ty)
+                if mat.material_type != "photo" or float(clip.get("ken_burns_rate", 0.0)) <= 0.0005:
+                    vseg.add_keyframe(KeyframeProperty.uniform_scale, t_off_us, k_sc)
 
         # 淡入淡出关键帧（透明度）
         fi_us = _sec_to_us(float(clip.get("fade_in", 0.0)))

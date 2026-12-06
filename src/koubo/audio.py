@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import json
+import math
+import re
 import subprocess
+import tempfile
+import warnings
 import wave
 from collections import Counter
 from pathlib import Path
@@ -27,6 +31,7 @@ _SFX_PRIORITY: dict[str, int] = {
     "glitch_spark": 7,
     "paper_rustle": 7,
     "marker_swipe": 7,
+    "card_snap_crisp": 7,
     "cash_chime": 6,
     "coin_cascade": 6,
     "success_chord": 6,
@@ -41,6 +46,7 @@ _SFX_PRIORITY: dict[str, int] = {
     "glass_ting": 5,
     "error_buzz": 5,
     "msg_pop": 5,
+    "air_slide_soft": 5,
     "bubble_pop": 4,
     "page_flip": 4,
     "whip_pan": 4,
@@ -48,6 +54,7 @@ _SFX_PRIORITY: dict[str, int] = {
     "whoosh_cut": 4,
     "soft_thud": 4,
     "clock_tick": 4,
+    "micro_pop_soft": 4,
     "pen_click": 3,
     "ui_click": 3,
     "wood_tap": 3,
@@ -63,6 +70,9 @@ _SFX_ROLE_SCALE: dict[str, float] = {
     "pen_click": 0.68,
     "tick_roll": 0.62,
     "clock_tick": 0.66,
+    "micro_pop_soft": 0.64,
+    "card_snap_crisp": 0.80,
+    "air_slide_soft": 0.76,
     "msg_pop": 0.74,
     "bubble_pop": 0.72,
     "soft_thud": 0.84,
@@ -104,6 +114,9 @@ _PITCH_VARIATION_ALLOWED = {
     "pen_click",
     "tick_roll",
     "clock_tick",
+    "micro_pop_soft",
+    "card_snap_crisp",
+    "air_slide_soft",
     "msg_pop",
     "bubble_pop",
     "whoosh_cut",
@@ -121,14 +134,279 @@ _PITCH_VARIATION_ALLOWED = {
     "glitch_spark",
 }
 
+# 音效频段安全通道分类（<220Hz low / 3.2-7.5kHz air / 宽立体声侧翼 side）
+_SFX_BAND_MAP: dict[str, str] = {
+    "soft_thud": "low",
+    "bass_drop": "low",
+    "bumper_hit": "low",
+    "heartbeat_pulse": "low",
+    "stamp_slam": "low",
+    "clock_tick": "air",
+    "tick_roll": "air",
+    "micro_pop_soft": "air",
+    "card_snap_crisp": "air",
+    "ui_click": "air",
+    "pen_click": "air",
+    "wood_tap": "air",
+    "page_flip": "air",
+    "paper_rustle": "air",
+    "camera_shutter": "air",
+    "shutter_burst": "air",
+    "keyboard_burst": "air",
+    "marker_swipe": "air",
+    "glass_ting": "air",
+    "cash_chime": "air",
+    "coin_cascade": "air",
+    "bubble_pop": "air",
+    "msg_pop": "air",
+    "pop_card": "air",
+    "whoosh_cut": "side",
+    "swoosh_reverse": "side",
+    "air_slide_soft": "side",
+    "whip_pan": "side",
+    "riser_hit": "side",
+    "warm_swell": "side",
+    "magic_shimmer": "side",
+    "highlight_chime": "side",
+    "success_chord": "side",
+    "scan_ping": "side",
+    "digital_telemetry": "side",
+    "laser_zap": "side",
+    "glitch_spark": "side",
+    "strike_slash": "side",
+    "error_buzz": "side",
+}
+
+# 长尾音效集合（>0.65s 尾音，禁止两段长尾音相互叠糊）
+_LONG_TAIL_SFX = {"warm_swell", "riser_hit", "magic_shimmer", "bumper_hit", "bass_drop", "shutter_burst", "heartbeat_pulse"}
+
+# 高优先级语义音效（说话期退让 -4.0dB，装饰音退让 -6.5dB）
+_SEMANTIC_PRIORITY_SFX = {
+    "riser_hit",
+    "bumper_hit",
+    "stamp_slam",
+    "bass_drop",
+    "camera_shutter",
+    "shutter_burst",
+    "strike_slash",
+    "card_snap_crisp",
+    "cash_chime",
+    "coin_cascade",
+    "success_chord",
+    "highlight_chime",
+}
+
 BGM_STYLE_MAP: dict[str, str] = {
     "tech_groove": "bgm_groove_tech",
     "groove_tech": "bgm_groove_tech",
+    "funk_tech_groove": "bgm_groove_tech",
     "business_pulse": "bgm_business_pulse",
+    "news_house_pulse": "bgm_business_pulse",
     "warm_story": "bgm_warm_story",
+    "editorial_felt_piano": "bgm_warm_story",
     "cinematic_epic": "bgm_cinematic_epic",
+    "cinematic_strings_lift": "bgm_cinematic_epic",
     "clean_minimal": "bgm_clean_minimal",
+    "minimal_ambient_pad": "bgm_clean_minimal",
+    "indie_vibe_clean": "bgm_indie_vibe",
+    "indie_vibe": "bgm_indie_vibe",
+    "phonk_showreel_drop": "bgm_phonk_showreel",
+    "phonk_showreel": "bgm_phonk_showreel",
+    "nudisco_ui_demo": "bgm_nudisco_ui",
+    "nudisco_ui": "bgm_nudisco_ui",
 }
+
+# BGM 段落能量映射（intro / body / breakdown / climax / showreel）
+BGM_SECTION_ENERGY_GAIN: dict[str, float] = {
+    "intro": 0.90,
+    "body": 1.00,
+    "breakdown": 0.72,
+    "climax": 1.18,
+    "showreel": 1.55,
+}
+
+# EBU R128 母带响度档位（对标 V1–V7 实测目标）
+MASTER_PROFILES: dict[str, dict[str, Any]] = {
+    "viral_explainer": {
+        "target_lufs": -11.5,
+        "tolerance_lu": 0.8,
+        "lra_min": 1.5,
+        "lra_max": 3.5,
+        "max_tp_dbtp": -1.0,
+        "bgm_under_voice_db": -16.0,
+        "comp_ratio": 2.2,
+        "comp_threshold_db": -18.0,
+    },
+    "editorial_cinema": {
+        "target_lufs": -13.5,
+        "tolerance_lu": 0.8,
+        "lra_min": 2.0,
+        "lra_max": 4.5,
+        "max_tp_dbtp": -1.2,
+        "bgm_under_voice_db": -19.5,
+        "comp_ratio": 1.6,
+        "comp_threshold_db": -20.0,
+    },
+    "music_showcase": {
+        "target_lufs": -13.0,
+        "tolerance_lu": 0.8,
+        "lra_min": 1.5,
+        "lra_max": 6.0,
+        "max_tp_dbtp": -1.0,
+        "bgm_under_voice_db": 0.0,
+        "comp_ratio": 1.3,
+        "comp_threshold_db": -16.0,
+    },
+}
+
+# 契约 X5：动效 <-> 音效 8 大核心配方 + 3 辅助微配方（单一代码真源）
+RECIPES: dict[str, dict[str, Any]] = {
+    "kinetic_char_pop_burst": {
+        "kind": "burst",
+        "slot": "micro_pop_soft",
+        "fallback_slot": "wood_tap",
+        "align": "peak",
+        "lead_ms": -10.0,
+        "gain": 0.42,
+        "max_steps": 6,
+        "pitch_ramp_pct": 3.0,
+        "pan_alt": 0.18,
+        "band": "air",
+        "pre_air_slot": "air_slide_soft",
+        "pre_air_offset_ms": -60.0,
+        "pre_air_gain": 0.28,
+        "final_slot": "wood_tap",
+    },
+    "card_flip_3d_compound": {
+        "kind": "compound",
+        "align": "peak",
+        "lead_ms": 0.0,
+        "band": "compound",
+        "second_card_db": -3.0,
+        "second_card_rate": 1.05,
+        "second_card_pan_offset": 0.22,
+        "layers": [
+            {"name": "air_slide_soft", "fallback": "whoosh_cut", "offset_ms": -110.0, "align": "peak", "gain": 0.65, "pan": -0.25, "band": "side"},
+            {"name": "card_snap_crisp", "fallback": "page_flip", "offset_ms": -15.0, "align": "peak", "gain": 0.58, "pan": -0.20, "band": "air"},
+            {"name": "soft_thud", "fallback": "soft_thud", "offset_ms": 15.0, "align": "peak", "gain": 0.50, "pan": -0.20, "band": "low"},
+        ],
+    },
+    "card_3d_lift_stack": {
+        "kind": "compound",
+        "align": "peak",
+        "lead_ms": -15.0,
+        "band": "side",
+        "lift_slot": "swoosh_reverse",
+        "lift_offset_ms": 0.0,
+        "lift_gain": 0.72,
+        "pill_slot": "micro_pop_soft",
+        "pill_fallback": "clock_tick",
+        "pill_gain": 0.36,
+        "pill_max_steps": 4,
+        "pill_pitch_ramp_pct": 2.5,
+        "pill_pan_alt": 0.16,
+        "layers": [
+            {"name": "swoosh_reverse", "fallback": "air_slide_soft", "offset_ms": 0.0, "align": "peak", "gain": 0.72, "pan": 0.0, "band": "side"},
+        ],
+    },
+    "framed_media_glide": {
+        "kind": "single",
+        "slot": "air_slide_soft",
+        "fallback_slot": "whoosh_cut",
+        "align": "peak",
+        "lead_ms": -15.0,
+        "gain": 0.62,
+        "band": "side",
+    },
+    "timeline_node_cascade": {
+        "kind": "burst",
+        "slot": "clock_tick",
+        "fallback_slot": "wood_tap",
+        "align": "peak",
+        "lead_ms": -10.0,
+        "gain": 0.42,
+        "max_steps": 5,
+        "pitch_ramp_pct": 4.0,
+        "pan_alt": 0.15,
+        "entry_slot": "air_slide_soft",
+        "entry_gain": 0.58,
+        "lock_slot": "highlight_chime",
+        "lock_gain": 0.62,
+        "band": "air",
+    },
+    "hook_bg_drift_reveal": {
+        "kind": "compound",
+        "align": "peak",
+        "lead_ms": -20.0,
+        "band": "compound",
+        "layers": [
+            {"name": "air_slide_soft", "fallback": "whoosh_cut", "offset_ms": 0.0, "align": "peak", "gain": 0.62, "pan": 0.0, "band": "side"},
+            {"name": "soft_thud", "fallback": "soft_thud", "offset_ms": -20.0, "align": "peak", "gain": 0.68, "pan": 0.0, "band": "low"},
+        ],
+    },
+    "section_riser_hit": {
+        "kind": "single",
+        "slot": "riser_hit",
+        "fallback_slot": "riser_hit",
+        "align": "peak",
+        "lead_ms": -15.0,
+        "gain": 0.80,
+        "band": "side",
+    },
+    "news_pause_stinger": {
+        "kind": "single",
+        "slot": "whoosh_cut",
+        "fallback_slot": "air_slide_soft",
+        "align": "peak",
+        "lead_ms": -35.0,
+        "gain": 0.72,
+        "band": "side",
+    },
+    "semantic_foley_accent": {
+        "kind": "single",
+        "slot": "camera_shutter",
+        "fallback_slot": "stamp_slam",
+        "align": "peak",
+        "lead_ms": -15.0,
+        "gain": 0.82,
+        "band": "air",
+    },
+    "counter_roll_ticks": {
+        "kind": "burst",
+        "slot": "clock_tick",
+        "fallback_slot": "tick_roll",
+        "align": "peak",
+        "lead_ms": -10.0,
+        "gain": 0.38,
+        "max_steps": 5,
+        "pitch_ramp_pct": 3.0,
+        "pan_alt": 0.12,
+        "lock_slot": "wood_tap",
+        "lock_gain": 0.55,
+        "band": "air",
+    },
+    "micro_tick": {
+        "kind": "single",
+        "slot": "clock_tick",
+        "fallback_slot": "micro_pop_soft",
+        "align": "peak",
+        "lead_ms": -10.0,
+        "gain": 0.36,
+        "band": "air",
+    },
+    "bubble_soft": {
+        "kind": "single",
+        "slot": "micro_pop_soft",
+        "fallback_slot": "bubble_pop",
+        "align": "peak",
+        "lead_ms": -10.0,
+        "gain": 0.34,
+        "band": "air",
+    },
+}
+
+_SFX_PEAK_CACHE: dict[tuple[str, int], float] = {}
+_SFX_MANIFEST_CACHE: dict[str, tuple[int, dict[str, dict[str, Any]]]] = {}
 
 
 def _write_stereo_wav(path: Path, samples: np.ndarray, sample_rate: int = SAMPLE_RATE) -> None:
@@ -656,6 +934,73 @@ def _synth_bgm_clean_minimal(sr: int = SAMPLE_RATE) -> np.ndarray:
     stereo = np.column_stack([left, right])
     peak = float(np.max(np.abs(stereo))) or 1.0
     return (stereo * (0.70 / peak)).astype(np.float32)
+
+
+def _synth_bgm_indie_vibe(sr: int = SAMPLE_RATE) -> np.ndarray:
+    """120 BPM 轻盈科技独立电子回退曲（带高频空气感，优先被 custom 真实曲目覆盖）。"""
+    return _synth_bgm_groove_tech(sr)
+
+
+def _synth_bgm_phonk_showreel(sr: int = SAMPLE_RATE) -> np.ndarray:
+    """128 BPM 展示高燃电子回退曲（优先被 custom 真实曲目覆盖）。"""
+    return _synth_bgm_cinematic_epic(sr)
+
+
+def _synth_bgm_nudisco_ui(sr: int = SAMPLE_RATE) -> np.ndarray:
+    """120 BPM 律动 UI 演示回退曲（优先被 custom 真实曲目覆盖）。"""
+    return _synth_bgm_business_pulse(sr)
+
+
+def _synth_micro_pop_soft(sr: int = SAMPLE_RATE) -> np.ndarray:
+    """0.065s 极轻阻尼木质微弹（适合 5 字逐个弹出与胶囊级联，避开人声核心中频）。"""
+    dur = 0.065
+    n = int(round(dur * sr))
+    t = np.arange(n, dtype=np.float64) / sr
+    rng = np.random.default_rng(701)
+    f_sweep = 420.0 + 180.0 * np.exp(-90.0 * t)
+    body = np.sin(2.0 * np.pi * f_sweep * t) * np.exp(-62.0 * t)
+    click = _bandpass_fft(_pink_noise(rng, n), sr, 4200.0, 900.0) * np.exp(-180.0 * t) * 0.45
+    attack = np.minimum(1.0, t / 0.002)
+    sig = attack * (0.75 * body + click)
+    # 轻微立体声展开（Haas 2.5ms）
+    shift = max(1, int(0.0025 * sr))
+    r_ch = np.pad(sig[:-shift], (shift, 0))
+    return _calibrate_sfx(np.column_stack([sig, r_ch]), sr, target_rms=0.14, max_peak=0.52, lowpass_hz=6800.0, room_mix=0.08)
+
+
+def _synth_card_snap_crisp(sr: int = SAMPLE_RATE) -> np.ndarray:
+    """0.09s 3D 翻牌清脆纸塑扣合（主能 3.5–5.5 kHz + 极短低频触感，避开人声中频）。"""
+    dur = 0.09
+    n = int(round(dur * sr))
+    t = np.arange(n, dtype=np.float64) / sr
+    rng = np.random.default_rng(702)
+    snap_hi = _bandpass_fft(_pink_noise(rng, n), sr, 4300.0, 1100.0) * np.exp(-95.0 * t)
+    flick_mid = _bandpass_fft(_pink_noise(rng, n), sr, 1800.0, 450.0) * np.exp(-130.0 * t) * 0.28
+    thump = np.sin(2.0 * np.pi * 160.0 * t) * np.exp(-85.0 * t) * 0.35
+    attack = np.minimum(1.0, t / 0.0015)
+    l = attack * (snap_hi + flick_mid + thump)
+    r = attack * (_bandpass_fft(_pink_noise(rng, n), sr, 4500.0, 1100.0) * np.exp(-92.0 * t) + flick_mid * 0.9 + thump)
+    return _calibrate_sfx(np.column_stack([l, r]), sr, target_rms=0.16, max_peak=0.60, lowpass_hz=7400.0, room_mix=0.10)
+
+
+def _synth_air_slide_soft(sr: int = SAMPLE_RATE) -> np.ndarray:
+    """0.36s 宽立体声丝滑空气侧滑（主能 300–2200Hz，中频轻挖，平滑钟形包络，峰值居中）。"""
+    dur = 0.36
+    n = int(round(dur * sr))
+    t = np.arange(n, dtype=np.float64) / sr
+    rng = np.random.default_rng(703)
+    env = np.sin(np.pi * (t / dur)) ** 1.65
+    # 双独立粉红噪声通道构建自然宽立体声空气感
+    n_l = _pink_noise(rng, n)
+    n_r = _pink_noise(rng, n)
+    air_l = _bandpass_fft(n_l, sr, 920.0, 620.0) + 0.35 * _bandpass_fft(n_l, sr, 2400.0, 800.0)
+    air_r = _bandpass_fft(n_r, sr, 980.0, 640.0) + 0.35 * _bandpass_fft(n_r, sr, 2600.0, 820.0)
+    # 左右微扫像，增强横移空间感
+    pan_l = np.linspace(1.12, 0.88, n)
+    pan_r = np.linspace(0.88, 1.12, n)
+    l = env * air_l * pan_l
+    r = env * air_r * pan_r
+    return _calibrate_sfx(np.column_stack([l, r]), sr, target_rms=0.16, max_peak=0.58, lowpass_hz=3200.0, room_mix=0.16)
 
 
 # =====================================================================
@@ -1235,14 +1580,84 @@ def _apply_vocal_pocket_eq(stereo: np.ndarray, sr: int = SAMPLE_RATE) -> np.ndar
     return out
 
 
+def _apply_stereo_width(stereo: np.ndarray, width: float = 1.0) -> np.ndarray:
+    """Mid/Side 立体声宽度控制（0.45 私密近场单声道 ~ 1.15 宽阔电影声场）。"""
+    w = float(np.clip(width, 0.0, 1.6))
+    if abs(w - 1.0) < 1e-3 or stereo.ndim != 2 or stereo.shape[1] < 2:
+        return stereo
+    mid = 0.5 * (stereo[:, 0] + stereo[:, 1])
+    side = 0.5 * (stereo[:, 0] - stereo[:, 1]) * w
+    out = np.empty_like(stereo, dtype=np.float32)
+    out[:, 0] = (mid + side).astype(np.float32)
+    out[:, 1] = (mid - side).astype(np.float32)
+    return out
+
+
+def _apply_haas_widening(clip: np.ndarray, sr: int = SAMPLE_RATE, delay_ms: float = 4.2, band: str = "side") -> np.ndarray:
+    """对纯单声道 SFX 施加 3–6ms Haas 立体声微展宽，消除与中央单声道人声重叠粘连。"""
+    if len(clip) < 64 or clip.ndim != 2 or clip.shape[1] < 2 or band == "low":
+        return clip
+    mid = 0.5 * (clip[:, 0] + clip[:, 1])
+    side = 0.5 * (clip[:, 0] - clip[:, 1])
+    m_rms = float(np.sqrt(np.mean(mid * mid)) + 1e-12)
+    s_rms = float(np.sqrt(np.mean(side * side)))
+    if s_rms / m_rms >= 0.12:
+        return clip  # 本身已是真立体声，无需人工展宽
+    delay_n = max(1, int(round(np.clip(delay_ms, 3.0, 6.0) * 0.001 * sr)))
+    if delay_n >= len(clip) // 2:
+        return clip
+    out = clip.astype(np.float32).copy()
+    delayed = np.zeros_like(out[:, 1])
+    delayed[delay_n:] = out[:-delay_n, 1]
+    # 轻微混入反相延迟高通分量，保证单声道下混不产生严重梳状抵消
+    out[:, 1] = (0.42 * out[:, 1] + 0.58 * delayed).astype(np.float32)
+    return out
+
+
+def _apply_sfx_band_separation_eq(clip: np.ndarray, band: str, sr: int = SAMPLE_RATE) -> np.ndarray:
+    """三段式频谱错峰隔离 EQ：low(<220Hz) / air(3.2–7.5kHz) / side(中频侧翼挖槽)。"""
+    n = len(clip)
+    if n < 64:
+        return clip
+    freqs = np.fft.rfftfreq(n, 1.0 / sr)
+    if band == "low":
+        dip_mid = -3.5 * np.exp(-0.5 * ((freqs - 1600.0) / 700.0) ** 2)
+        gain_c = 10.0 ** (dip_mid / 20.0)
+        out = np.empty_like(clip, dtype=np.float32)
+        for ch in range(2):
+            out[:, ch] = np.fft.irfft(np.fft.rfft(clip[:, ch].astype(np.float64)) * gain_c, n=n).astype(np.float32)
+        return out
+    if band == "air":
+        dip_vocal = -3.0 * np.exp(-0.5 * ((freqs - 1700.0) / 620.0) ** 2)
+        hi_roll = -3.5 / (1.0 + (7800.0 / np.maximum(freqs, 1.0)) ** 3.0)
+        gain_c = 10.0 ** ((dip_vocal + hi_roll) / 20.0)
+        out = np.empty_like(clip, dtype=np.float32)
+        for ch in range(2):
+            out[:, ch] = np.fft.irfft(np.fft.rfft(clip[:, ch].astype(np.float64)) * gain_c, n=n).astype(np.float32)
+        return out
+    if band == "side":
+        # 仅在 Mid 通道对人声核心带 (1.2-2.8kHz) 挖 -4dB，保留 Side 宽度绕过人声
+        mid = 0.5 * (clip[:, 0] + clip[:, 1]).astype(np.float64)
+        side = 0.5 * (clip[:, 0] - clip[:, 1]).astype(np.float64)
+        dip_mid = -4.0 * np.exp(-0.5 * ((freqs - 1950.0) / 650.0) ** 2)
+        hi_roll = -3.0 / (1.0 + (7800.0 / np.maximum(freqs, 1.0)) ** 3.0)
+        mid_eq = np.fft.irfft(np.fft.rfft(mid) * (10.0 ** ((dip_mid + hi_roll) / 20.0)), n=n)
+        side_eq = np.fft.irfft(np.fft.rfft(side) * (10.0 ** (hi_roll / 20.0)), n=n)
+        out = np.empty_like(clip, dtype=np.float32)
+        out[:, 0] = (mid_eq + side_eq).astype(np.float32)
+        out[:, 1] = (mid_eq - side_eq).astype(np.float32)
+        return out
+    return clip
+
+
 def _apply_sfx_voice_carve_eq(stereo: np.ndarray, sr: int = SAMPLE_RATE) -> np.ndarray:
-    """对 SFX 总线施加温和人声让位 EQ（2.4kHz -3dB + >7kHz 柔和高切），确保动效退居人声身后。"""
+    """对 SFX 总线施加温和人声让位 EQ（2.4kHz -3dB + >7.5kHz 柔和高切），确保动效退居人声身后。"""
     n = len(stereo)
     if n < 64:
         return stereo
     freqs = np.fft.rfftfreq(n, 1.0 / sr)
     dip_vocal = -3.2 * np.exp(-0.5 * ((freqs - 2400.0) / 780.0) ** 2)
-    hi_soft = -3.5 / (1.0 + (7000.0 / np.maximum(freqs, 1.0)) ** 3.0)
+    hi_soft = -3.5 / (1.0 + (7500.0 / np.maximum(freqs, 1.0)) ** 3.0)
     gain_curve = 10.0 ** ((dip_vocal + hi_soft) / 20.0)
     out = np.empty_like(stereo, dtype=np.float32)
     for ch in range(stereo.shape[1]):
@@ -1251,40 +1666,525 @@ def _apply_sfx_voice_carve_eq(stereo: np.ndarray, sr: int = SAMPLE_RATE) -> np.n
     return out
 
 
-def _apply_sfx_variation(clip: np.ndarray, name: str, occurrence_idx: int) -> np.ndarray:
-    """Round-Robin 物理微变体：同一种音效重复出现时微调音高/声像/呼吸，消除机械复制感。"""
-    if occurrence_idx <= 0 or len(clip) < 64:
+def _apply_sfx_variation(
+    clip: np.ndarray,
+    name: str,
+    occurrence_idx: int,
+    *,
+    explicit_rate: float | None = None,
+    explicit_pan: float | None = None,
+) -> np.ndarray:
+    """Round-Robin 物理微变体 + 显式 rate/pan 支持（支持微爆发步进升调与左右交替声像）。"""
+    if len(clip) < 64:
         return clip
     out = clip.astype(np.float32).copy()
 
-    # 1. 对拟音/触感类施加温和音高与时值微偏（±3.5%~±6%）
-    if name in _PITCH_VARIATION_ALLOWED:
+    # 1. 音高/速率调整：显式 rate 优先，否则在重复出现时做温和 Round-Robin
+    rate = float(explicit_rate) if explicit_rate is not None else 1.0
+    if explicit_rate is None and occurrence_idx > 0 and name in _PITCH_VARIATION_ALLOWED:
         rates = (1.0, 1.045, 0.96, 1.07, 0.935)
         rate = rates[occurrence_idx % len(rates)]
-        if abs(rate - 1.0) > 1e-3:
-            new_n = max(32, int(round(len(out) / rate)))
-            x_old = np.linspace(0.0, 1.0, len(out), dtype=np.float64)
-            x_new = np.linspace(0.0, 1.0, new_n, dtype=np.float64)
-            l_new = np.interp(x_new, x_old, out[:, 0])
-            r_new = np.interp(x_new, x_old, out[:, 1])
-            out = np.column_stack([l_new, r_new]).astype(np.float32)
+    if abs(rate - 1.0) > 1e-3:
+        new_n = max(32, int(round(len(out) / max(0.5, min(2.0, rate)))))
+        x_old = np.linspace(0.0, 1.0, len(out), dtype=np.float64)
+        x_new = np.linspace(0.0, 1.0, new_n, dtype=np.float64)
+        l_new = np.interp(x_new, x_old, out[:, 0])
+        r_new = np.interp(x_new, x_old, out[:, 1])
+        out = np.column_stack([l_new, r_new]).astype(np.float32)
 
-    # 2. 轻微立体声声像呼吸（-10% ~ +10%）+ 自然力度微差
-    pans = (0.0, -0.10, 0.10, -0.06, 0.06)
-    pan = pans[occurrence_idx % len(pans)]
-    out[:, 0] *= float(1.0 - pan)
-    out[:, 1] *= float(1.0 + pan)
-
-    dyn = (1.0, 0.93, 0.97, 0.90)
-    out *= float(dyn[occurrence_idx % len(dyn)])
+    # 2. 立体声声像（等功率 pan [-1..+1]）
+    if explicit_pan is not None and abs(float(explicit_pan)) > 1e-3:
+        p = float(np.clip(explicit_pan, -1.0, 1.0))
+        ang = (p + 1.0) * (math.pi * 0.25)
+        out[:, 0] *= float(math.cos(ang) * 1.41421356)
+        out[:, 1] *= float(math.sin(ang) * 1.41421356)
+    elif occurrence_idx > 0:
+        pans = (0.0, -0.10, 0.10, -0.06, 0.06)
+        pan = pans[occurrence_idx % len(pans)]
+        out[:, 0] *= float(1.0 - pan)
+        out[:, 1] *= float(1.0 + pan)
+        dyn = (1.0, 0.93, 0.97, 0.90)
+        out *= float(dyn[occurrence_idx % len(dyn)])
     return out
+
+
+# =====================================================================
+# 峰值时刻缓存、节拍网格分析与 EBU R128 响度闭环校准
+# =====================================================================
+
+
+def _load_sfx_manifest_index(custom_dir: Path = ASSETS_AUDIO_CUSTOM_DIR) -> dict[str, dict[str, Any]]:
+    manifest_p = custom_dir / "sfx_manifest.json"
+    if not manifest_p.is_file():
+        return {}
+    key = str(manifest_p.resolve())
+    mtime_ns = manifest_p.stat().st_mtime_ns
+    cached = _SFX_MANIFEST_CACHE.get(key)
+    if cached and cached[0] == mtime_ns:
+        return cached[1]
+    idx: dict[str, dict[str, Any]] = {}
+    try:
+        rows = json.loads(manifest_p.read_text(encoding="utf-8"))
+        if isinstance(rows, list):
+            for r in rows:
+                if isinstance(r, dict):
+                    sl = str(r.get("slot") or "").strip()
+                    fn = str(r.get("file") or "").strip()
+                    if sl:
+                        idx[sl] = r
+                    if fn:
+                        idx[fn] = r
+    except Exception:
+        idx = {}
+    _SFX_MANIFEST_CACHE[key] = (mtime_ns, idx)
+    return idx
+
+
+def measure_wav_peak_time(path: Path) -> float:
+    """精确测量音频文件的声学峰值时刻 peak_time_sec（秒，4 位小数，亚毫秒级）。"""
+    p = Path(path).resolve()
+    if not p.is_file():
+        return 0.0
+    st = p.stat()
+    ck = (str(p), st.st_mtime_ns)
+    if ck in _SFX_PEAK_CACHE:
+        return _SFX_PEAK_CACHE[ck]
+    try:
+        arr = _read_audio_stereo_f32(p, SAMPLE_RATE)
+        if len(arr) == 0:
+            peak_t = 0.0
+        else:
+            mono = np.mean(arr, axis=1)
+            peak_idx = int(np.argmax(np.abs(mono)))
+            peak_t = round(peak_idx / float(SAMPLE_RATE), 4)
+    except Exception:
+        peak_t = 0.0
+    _SFX_PEAK_CACHE[ck] = peak_t
+    return peak_t
+
+
+def get_sfx_peak_time(
+    name_or_path: str | Path,
+    *,
+    custom_dir: Path = ASSETS_AUDIO_CUSTOM_DIR,
+    audio_dir: Path = ASSETS_AUDIO_V3_DIR,
+) -> float:
+    """获取 SFX 槽位或文件的声学峰值时刻（优先使用 sfx_manifest.json 校验缓存，否则即时测算）。"""
+    p = Path(name_or_path)
+    if not p.is_file():
+        clean = str(name_or_path).replace(".wav", "").strip()
+        for base in (custom_dir, audio_dir):
+            cand = base / f"{clean}.wav"
+            if cand.is_file():
+                p = cand
+                break
+    if not p.is_file():
+        return 0.0
+    try:
+        idx = _load_sfx_manifest_index(custom_dir)
+        rec = idx.get(p.stem) or idx.get(p.name)
+        if rec and rec.get("peak_time_sec") is not None:
+            size_ok = int(rec.get("size_bytes") or 0) == p.stat().st_size
+            if size_ok and p.parent.resolve() == custom_dir.resolve():
+                return float(rec["peak_time_sec"])
+    except Exception:
+        pass
+    return measure_wav_peak_time(p)
+
+
+def resolve_bgm_file(
+    style_or_slot: str,
+    *,
+    custom_dir: Path = ASSETS_AUDIO_CUSTOM_DIR,
+    audio_dir: Path = ASSETS_AUDIO_V3_DIR,
+    project_dir: Path | None = None,
+    warn_on_fallback: bool = True,
+) -> tuple[Path | None, bool]:
+    """按 custom -> v3 顺序解析 BGM 文件，返回 (path, is_synth_fallback)；回退合成音时打印醒目警告。"""
+    raw = str(style_or_slot or "").strip()
+    if not raw or raw.lower() == "none":
+        return None, False
+
+    direct = Path(raw)
+    if direct.is_file():
+        return direct, False
+    if project_dir is not None:
+        for cand in (Path(project_dir) / raw, Path(project_dir) / "assets" / "audio" / raw, Path(project_dir) / "assets" / "audio" / f"{raw}.wav"):
+            if cand.is_file():
+                return cand, False
+
+    slot = BGM_STYLE_MAP.get(raw, raw if raw.startswith("bgm_") else f"bgm_{raw}")
+    if custom_dir.exists():
+        for ext in (".wav", ".mp3", ".flac", ".m4a"):
+            cand = custom_dir / f"{slot}{ext}"
+            if cand.is_file() and cand.stat().st_size > 10_000:
+                return cand, False
+
+    # 尝试确保合成回退文件存在
+    assets = ensure_default_audio_assets(audio_dir=audio_dir, custom_dir=custom_dir)
+    fb = assets.get(slot) or assets.get("bgm_groove_tech")
+    if fb is not None and fb.is_file():
+        is_custom = fb.parent.resolve() == custom_dir.resolve()
+        if not is_custom and warn_on_fallback:
+            msg = (
+                f"[WARNING][BGM] Real BGM asset missing in {custom_dir} for '{slot}'; "
+                f"falling back to muffled v3 synth loop: {fb}. Run `python scripts/fetch_bgm.py` to provision real BGM."
+            )
+            print(msg)
+            warnings.warn(msg, UserWarning, stacklevel=2)
+        return fb, (not is_custom)
+    return None, False
+
+
+def measure_ebur128(path: str | Path) -> dict[str, float | None]:
+    """调用 FFmpeg ebur128 滤镜精准测量集成响度 I (LUFS)、动态范围 LRA (LU) 与真峰 True Peak (dBTP)。"""
+    p = Path(path)
+    if not p.is_file():
+        return {"integrated_lufs": None, "lra_lu": None, "true_peak_dbtp": None}
+    ffmpeg_bin, _ = resolve_ffmpeg_binaries()
+    proc = subprocess.run(
+        [
+            ffmpeg_bin,
+            "-hide_banner",
+            "-nostats",
+            "-i",
+            str(p),
+            "-af",
+            "ebur128=peak=true",
+            "-f",
+            "null",
+            "-",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    stderr = proc.stderr or ""
+    # 只解析末尾 Summary 区块
+    sum_idx = stderr.rfind("Summary:")
+    tail = stderr[sum_idx:] if sum_idx >= 0 else stderr
+    i_lufs: float | None = None
+    lra: float | None = None
+    tp: float | None = None
+    m_i = re.search(r"I:\s*(-?[0-9]+(?:\.[0-9]+)?)\s*LUFS", tail)
+    if m_i:
+        i_lufs = float(m_i.group(1))
+    m_lra = re.search(r"LRA:\s*([0-9]+(?:\.[0-9]+)?)\s*LU", tail)
+    if m_lra:
+        lra = float(m_lra.group(1))
+    m_tp = re.search(r"Peak:\s*(-?[0-9]+(?:\.[0-9]+)?)\s*dBFS", tail)
+    if m_tp:
+        tp = float(m_tp.group(1))
+    return {
+        "integrated_lufs": round(i_lufs, 2) if i_lufs is not None else None,
+        "lra_lu": round(lra, 2) if lra is not None else None,
+        "true_peak_dbtp": round(tp, 2) if tp is not None else None,
+    }
+
+
+def _soft_peak_limit(stereo: np.ndarray, ceiling_lin: float = 0.89) -> np.ndarray:
+    """平滑软拐点真峰保护（避免硬削波谐波失真）。"""
+    peak = float(np.max(np.abs(stereo))) if stereo.size else 0.0
+    if peak <= ceiling_lin:
+        return stereo.astype(np.float32)
+    knee = ceiling_lin * 0.88
+    headroom = max(0.01, ceiling_lin - knee)
+    mag = np.abs(stereo).astype(np.float64)
+    excess = np.maximum(0.0, mag - knee)
+    limited = knee + headroom * np.tanh(excess / headroom)
+    out = np.sign(stereo) * np.where(mag > knee, limited, mag)
+    return np.clip(out, -ceiling_lin, ceiling_lin).astype(np.float32)
+
+
+def calibrate_master_loudness(
+    mix_stereo: np.ndarray,
+    sr: int = SAMPLE_RATE,
+    *,
+    profile: str = "viral_explainer",
+    target_lufs: float | None = None,
+    max_tp_dbtp: float | None = None,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """基于 FFmpeg ebur128 测量闭环微调总母带响度与真峰，精确落入所选档位容差区间。"""
+    prof = MASTER_PROFILES.get(profile, MASTER_PROFILES["viral_explainer"])
+    tgt = float(target_lufs if target_lufs is not None else prof["target_lufs"])
+    tp_cap = float(max_tp_dbtp if max_tp_dbtp is not None else prof["max_tp_dbtp"])
+    ceiling_lin = float(10.0 ** ((tp_cap - 0.15) / 20.0))
+
+    if mix_stereo.size == 0 or float(np.max(np.abs(mix_stereo))) < 1e-4:
+        return mix_stereo.astype(np.float32), {
+            "profile": profile,
+            "target_lufs": tgt,
+            "integrated_lufs": None,
+            "lra_lu": None,
+            "true_peak_dbtp": None,
+            "gain_applied_db": 0.0,
+        }
+
+    out = mix_stereo.astype(np.float32).copy()
+    # 1. viral_explainer 施加温和母带总线压限（ratio 2.2:1, threshold -18dB）以匹配手机外放紧致穿透力
+    comp_ratio = float(prof.get("comp_ratio", 1.8))
+    comp_thr = float(prof.get("comp_threshold_db", -18.0))
+    if comp_ratio > 1.35 and len(out) >= sr // 4:
+        ffmpeg_bin, _ = resolve_ffmpeg_binaries()
+        af = (
+            f"acompressor=threshold={comp_thr}dB:ratio={comp_ratio}:attack=12:release=140:knee=5:makeup=1.0,"
+            f"alimiter=limit={ceiling_lin:.4f}:attack=4:release=50:level=false"
+        )
+        proc = subprocess.run(
+            [
+                ffmpeg_bin,
+                "-v",
+                "error",
+                "-f",
+                "f32le",
+                "-ar",
+                str(sr),
+                "-ac",
+                "2",
+                "-i",
+                "pipe:0",
+                "-af",
+                af,
+                "-f",
+                "f32le",
+                "-",
+            ],
+            input=out.astype("<f4").tobytes(),
+            capture_output=True,
+        )
+        if proc.returncode == 0 and len(proc.stdout) >= 8:
+            n_f = len(proc.stdout) // 8
+            out = np.frombuffer(proc.stdout[: n_f * 8], dtype=np.float32).reshape((-1, 2)).copy()
+
+    # 2. 最多两轮 ebur128 闭环响度微调 + 真峰限幅
+    total_gain_db = 0.0
+    stats: dict[str, float | None] = {"integrated_lufs": None, "lra_lu": None, "true_peak_dbtp": None}
+    with tempfile.TemporaryDirectory(prefix="koubo_ebur128_") as tmp:
+        tmp_wav = Path(tmp) / "mix.wav"
+        for it in range(2):
+            _write_stereo_wav(tmp_wav, out, sr)
+            stats = measure_ebur128(tmp_wav)
+            cur_i = stats.get("integrated_lufs")
+            if cur_i is None or cur_i < -60.0:
+                break
+            delta_db = tgt - cur_i
+            if abs(delta_db) <= 0.35 and (stats.get("true_peak_dbtp") or -99.0) <= tp_cap:
+                break
+            # 限制单次增益幅度防止异常放大底噪
+            step_db = float(np.clip(delta_db, -12.0, 12.0))
+            total_gain_db += step_db
+            out = (out * float(10.0 ** (step_db / 20.0))).astype(np.float32)
+            out = _soft_peak_limit(out, ceiling_lin=ceiling_lin)
+            if it == 1:
+                _write_stereo_wav(tmp_wav, out, sr)
+                stats = measure_ebur128(tmp_wav)
+        # 若第二轮未重测，做最终一次精确测量
+        if stats.get("true_peak_dbtp") is not None and float(stats["true_peak_dbtp"]) > tp_cap:
+            over_db = float(stats["true_peak_dbtp"]) - (tp_cap - 0.15)
+            out = (out * float(10.0 ** (-over_db / 20.0))).astype(np.float32)
+            out = _soft_peak_limit(out, ceiling_lin=ceiling_lin)
+            _write_stereo_wav(tmp_wav, out, sr)
+            stats = measure_ebur128(tmp_wav)
+
+    return out.astype(np.float32), {
+        "profile": profile,
+        "target_lufs": tgt,
+        "integrated_lufs": stats.get("integrated_lufs"),
+        "lra_lu": stats.get("lra_lu"),
+        "true_peak_dbtp": stats.get("true_peak_dbtp"),
+        "gain_applied_db": round(total_gain_db, 2),
+    }
+
+
+def analyze_beat_grid(
+    audio_or_path: str | Path | np.ndarray,
+    sr: int = SAMPLE_RATE,
+    *,
+    bpm_min: float = 72.0,
+    bpm_max: float = 172.0,
+) -> dict[str, Any]:
+    """非人声频段（Sub 30–160Hz + HiHat 6.5–14kHz + Side）自相关 + 梳状滤波节拍网格与曲式段落分析器。
+
+    返回: {"bpm": float, "phase_s": float, "beats": list[float], "downbeats": list[float], "sections": list[dict]}
+    """
+    if isinstance(audio_or_path, (str, Path)):
+        stereo = _read_audio_stereo_f32(Path(audio_or_path), target_sr=sr)
+    else:
+        arr = np.asarray(audio_or_path, dtype=np.float32)
+        if arr.ndim == 1:
+            stereo = np.column_stack([arr, arr])
+        else:
+            stereo = arr[:, :2]
+
+    n = len(stereo)
+    duration = n / float(sr) if sr > 0 else 0.0
+    if n < sr // 2:
+        return {"bpm": 120.0, "phase_s": 0.0, "beats": [], "downbeats": [], "sections": []}
+
+    # 10ms 帧移 (100Hz 包络采样率) STFT 计算非人声多频段瞬态创新度
+    n_fft = 1024
+    hop = max(64, int(round(0.010 * sr)))  # 10ms
+    env_sr = sr / float(hop)
+    n_frames = max(0, (n - n_fft) // hop + 1)
+    if n_frames < 20:
+        return {"bpm": 120.0, "phase_s": 0.0, "beats": [], "downbeats": [], "sections": []}
+
+    window = np.hanning(n_fft).astype(np.float32)
+    mid = 0.5 * (stereo[:, 0] + stereo[:, 1])
+    side = 0.5 * (stereo[:, 0] - stereo[:, 1])
+
+    def _frame_matrix(sig: np.ndarray) -> np.ndarray:
+        return np.lib.stride_tricks.as_strided(
+            sig,
+            shape=(n_frames, n_fft),
+            strides=(sig.strides[0] * hop, sig.strides[0]),
+        ) * window[None, :]
+
+    mag_m = np.abs(np.fft.rfft(_frame_matrix(mid), axis=1))
+    mag_s = np.abs(np.fft.rfft(_frame_matrix(side), axis=1))
+    freqs = np.fft.rfftfreq(n_fft, 1.0 / sr)
+
+    sub_mask = (freqs >= 30.0) & (freqs <= 165.0)
+    hi_mask = (freqs >= 6500.0) & (freqs <= 14000.0)
+    wide_mask = (freqs >= 30.0) & (freqs <= 14000.0)
+
+    def _flux(mat: np.ndarray) -> np.ndarray:
+        if mat.shape[1] == 0:
+            return np.zeros(n_frames, dtype=np.float64)
+        log_m = np.log1p(12.0 * mat.astype(np.float64))
+        diff = np.maximum(0.0, np.diff(log_m, axis=0, prepend=log_m[:1]))
+        f = np.mean(diff, axis=1)
+        std = float(np.std(f))
+        return f / std if std > 1e-8 else np.zeros_like(f)
+
+    sub_flux = _flux(mag_m[:, sub_mask])
+    hi_flux = _flux(mag_m[:, hi_mask])
+    side_flux = _flux(mag_s[:, wide_mask])
+    wide_flux = _flux(mag_m[:, wide_mask])
+
+    # 若音频几乎全在中频（例如纯单频 Click Track 测试音），自动回退加权全频瞬态
+    non_vocal_energy = float(np.mean(mag_m[:, sub_mask | hi_mask]))
+    total_energy = float(np.mean(mag_m[:, wide_mask]) + 1e-12)
+    if non_vocal_energy / total_energy < 0.08:
+        onset = wide_flux
+    else:
+        onset = 0.45 * sub_flux + 0.25 * hi_flux + 0.15 * side_flux + 0.15 * wide_flux
+
+    onset = np.maximum(0.0, onset - float(np.median(onset)))
+    if float(np.max(onset)) < 1e-6:
+        return {"bpm": 120.0, "phase_s": 0.0, "beats": [], "downbeats": [], "sections": []}
+
+    # 自相关 + 梳状脉冲滤波器在 [bpm_min, bpm_max] 精细扫描（0.25 BPM 步进）
+    cand_bpms = np.arange(bpm_min, bpm_max + 0.01, 0.25)
+    t_env = np.arange(n_frames, dtype=np.float64) / env_sr
+    # 轻微高斯平滑 onset 容忍 ±15ms 演奏人性抖动
+    k_r = 2
+    kx = np.arange(-k_r, k_r + 1, dtype=np.float64)
+    k_g = np.exp(-0.5 * (kx / 1.1) ** 2)
+    k_g /= np.sum(k_g)
+    onset_sm = np.convolve(onset, k_g, mode="same")
+
+    # 先用自相关粗筛，再用梳状匹配精定 BPM 与相位
+    ac_full = np.correlate(onset_sm, onset_sm, mode="full")[n_frames - 1 :]
+    if ac_full[0] > 0:
+        ac_full = ac_full / ac_full[0]
+
+    best_score = -1.0
+    best_bpm = 120.0
+    for bpm in cand_bpms:
+        period_s = 60.0 / bpm
+        lag = int(round(period_s * env_sr))
+        if lag <= 2 or lag >= len(ac_full):
+            continue
+        # 结合 1 拍、2 拍与 4 拍谐波自相关得分，并对常用区间 95-145 BPM 给温和先验防止倍频跳变
+        s1 = float(ac_full[lag])
+        s2 = float(ac_full[2 * lag]) if 2 * lag < len(ac_full) else s1 * 0.6
+        s4 = float(ac_full[4 * lag]) if 4 * lag < len(ac_full) else s2 * 0.6
+        half_lag = max(1, lag // 2)
+        s_half = float(ac_full[half_lag]) if half_lag < len(ac_full) else 0.0
+        # 若半拍相关性近似等于整拍（说明实际节奏快一倍），略微惩罚低倍频
+        prior = 1.0 + 0.08 * math.exp(-0.5 * ((bpm - 118.0) / 28.0) ** 2)
+        score = (0.50 * s1 + 0.30 * s2 + 0.20 * s4 - 0.12 * max(0.0, s_half - s1 * 0.92)) * prior
+        if score > best_score:
+            best_score = score
+            best_bpm = float(bpm)
+
+    # 相位对齐：在 [0, period_s) 内以 10ms 精度寻找梳状能量最大相位
+    period_s = 60.0 / best_bpm
+    period_frames = period_s * env_sr
+    n_phase = max(1, int(round(period_frames)))
+    best_phase_f = 0
+    best_phase_score = -1.0
+    for ph in range(n_phase):
+        idxs = np.round(np.arange(ph, n_frames, period_frames)).astype(int)
+        idxs = idxs[idxs < n_frames]
+        sc = float(np.mean(onset_sm[idxs])) if len(idxs) else 0.0
+        if sc > best_phase_score:
+            best_phase_score = sc
+            best_phase_f = ph
+
+    phase_s = round(best_phase_f / env_sr, 3)
+    beats: list[float] = []
+    cur_t = phase_s
+    while cur_t < duration - 0.02:
+        beats.append(round(cur_t, 3))
+        cur_t += period_s
+
+    # 强拍（Downbeats，每 4 拍选择平均瞬态/低频最强的起始偏移）
+    downbeats: list[float] = []
+    if beats:
+        best_bar_off = 0
+        best_bar_sc = -1.0
+        for off in range(min(4, len(beats))):
+            idxs = [min(n_frames - 1, int(round(bt * env_sr))) for bt in beats[off::4]]
+            sc = float(np.mean(onset_sm[idxs] + 0.5 * sub_flux[idxs])) if idxs else 0.0
+            if sc > best_bar_sc:
+                best_bar_sc = sc
+                best_bar_off = off
+        downbeats = beats[best_bar_off::4]
+
+    # 曲式段落切换点检测（2 秒窗口频谱能量变化率 novelty 峰值，最小间隔 8 秒）
+    sections: list[dict[str, Any]] = []
+    win_sec = 2.0
+    w_f = max(10, int(round(win_sec * env_sr)))
+    if n_frames >= w_f * 3:
+        band_e = np.column_stack(
+            [
+                np.mean(mag_m[:, sub_mask], axis=1),
+                np.mean(mag_m[:, wide_mask], axis=1),
+                np.mean(mag_s[:, wide_mask], axis=1),
+            ]
+        )
+        nov = np.zeros(n_frames, dtype=np.float64)
+        for i in range(w_f, n_frames - w_f, max(1, int(0.25 * env_sr))):
+            prev_m = np.mean(band_e[i - w_f : i], axis=0)
+            next_m = np.mean(band_e[i : i + w_f], axis=0)
+            nov[i] = float(np.linalg.norm(next_m - prev_m) / (np.linalg.norm(prev_m) + 1e-6))
+        nz = nov[nov > 0]
+        thr = float(np.percentile(nz, 88)) if len(nz) > 4 else 999.0
+        last_sec_t = -99.0
+        for i in range(w_f, n_frames - w_f):
+            if nov[i] >= thr and nov[i] >= nov[max(0, i - 1)] and nov[i] >= nov[min(n_frames - 1, i + 1)]:
+                t_sec = round(i / env_sr, 2)
+                if t_sec - last_sec_t >= 8.0 and 4.0 <= t_sec <= duration - 4.0:
+                    sections.append({"t": t_sec, "novelty": round(float(nov[i]), 3)})
+                    last_sec_t = t_sec
+
+    return {
+        "bpm": round(best_bpm, 1),
+        "phase_s": phase_s,
+        "beats": beats,
+        "downbeats": downbeats,
+        "sections": sections,
+    }
 
 
 def ensure_default_audio_assets(
     audio_dir: Path = ASSETS_AUDIO_V3_DIR,
     custom_dir: Path = ASSETS_AUDIO_CUSTOM_DIR,
 ) -> dict[str, Path]:
-    """确保新版 v3 多风格 BGM（5 套）与 36 类多材质微音效 WAV 资产存在；优先覆盖本地 custom 真实 Foley。"""
+    """确保多风格 BGM（8 套）与 39 类多材质微音效 WAV 资产存在；优先命中本地 custom 真实录音。"""
     audio_dir.mkdir(parents=True, exist_ok=True)
     builders = {
         "bgm_groove_tech": _synth_bgm_groove_tech,
@@ -1292,6 +2192,9 @@ def ensure_default_audio_assets(
         "bgm_warm_story": _synth_bgm_warm_story,
         "bgm_cinematic_epic": _synth_bgm_cinematic_epic,
         "bgm_clean_minimal": _synth_bgm_clean_minimal,
+        "bgm_indie_vibe": _synth_bgm_indie_vibe,
+        "bgm_phonk_showreel": _synth_bgm_phonk_showreel,
+        "bgm_nudisco_ui": _synth_bgm_nudisco_ui,
         "wood_tap": _synth_wood_tap,
         "soft_thud": _synth_soft_thud,
         "pop_card": _synth_pop_card,
@@ -1328,10 +2231,13 @@ def ensure_default_audio_assets(
         "shutter_burst": _synth_shutter_burst,
         "magic_shimmer": _synth_magic_shimmer,
         "heartbeat_pulse": _synth_heartbeat_pulse,
+        "micro_pop_soft": _synth_micro_pop_soft,
+        "card_snap_crisp": _synth_card_snap_crisp,
+        "air_slide_soft": _synth_air_slide_soft,
     }
     paths: dict[str, Path] = {}
     for name, fn in builders.items():
-        # 若用户在 assets/audio/custom/ 放入了真实录音素材，自动优先使用
+        # 若在 assets/audio/custom/ 存在真实录音素材，自动优先使用
         custom_hit: Path | None = None
         if custom_dir.exists():
             for ext in (".wav", ".mp3", ".flac", ".m4a"):
@@ -1370,33 +2276,83 @@ def get_custom_audio_summary(custom_dir: Path = ASSETS_AUDIO_CUSTOM_DIR) -> dict
     }
 
 
+def _snap_bgm_switch_time(
+    t: float,
+    chapters: list[dict[str, Any]],
+    pause_windows: list[tuple[float, float]] | None,
+) -> float:
+    """将 BGM 段落切换点自动吸附至章节起点（±2.0s）或附近 >=0.35s 停顿气口（±1.5s）。"""
+    best_t = t
+    best_d = 2.05
+    for ch in chapters or []:
+        ct = float(ch.get("start", -99.0))
+        if ct > 0.3 and abs(ct - t) < best_d:
+            best_d = abs(ct - t)
+            best_t = ct
+    if best_d <= 2.0:
+        return round(best_t, 3)
+
+    best_p = t
+    best_pd = 1.55
+    for p_st, p_ed in pause_windows or []:
+        if (p_ed - p_st) >= 0.35:
+            mid = 0.5 * (p_st + p_ed)
+            if abs(mid - t) < best_pd:
+                best_pd = abs(mid - t)
+                best_p = mid
+    if best_pd <= 1.5:
+        return round(best_p, 3)
+    return round(t, 3)
+
+
 def resolve_bgm_plan(
     storyboard: dict[str, Any],
     duration: float,
     audio_dir: Path = ASSETS_AUDIO_V3_DIR,
+    *,
+    custom_dir: Path = ASSETS_AUDIO_CUSTOM_DIR,
+    pause_windows: list[tuple[float, float]] | None = None,
+    warn_on_fallback: bool = True,
 ) -> list[dict[str, Any]]:
-    """解析单风格或多情绪分段 BGM 计划（每段包含 start, end, path, volume, style）。"""
-    assets = ensure_default_audio_assets(audio_dir)
+    """解析单风格或多情绪分段 BGM 计划（优先 custom 真实曲目、支持 section_energy/stereo_width 与智能切点吸附）。"""
     audio_cfg = storyboard.get("audio") or {}
     if not bool(audio_cfg.get("bgm_enabled", True)):
         return []
     default_vol = float(audio_cfg.get("bgm_volume", 0.14))
+    chapters = storyboard.get("chapters") or []
 
     raw_segs = audio_cfg.get("bgm_segments")
     if isinstance(raw_segs, list) and raw_segs:
+        sorted_segs = sorted(raw_segs, key=lambda x: float(x.get("start", 0.0)))
         plan: list[dict[str, Any]] = []
-        for seg in sorted(raw_segs, key=lambda x: float(x.get("start", 0.0))):
+        for idx_s, seg in enumerate(sorted_segs):
             st = max(0.0, float(seg.get("start", 0.0)))
             ed = min(duration, float(seg.get("end", duration)))
+            if idx_s > 0 and seg.get("snap", True) and (chapters or pause_windows):
+                snapped = _snap_bgm_switch_time(st, chapters, pause_windows)
+                if plan and snapped > float(plan[-1]["start"]) + 0.5 and snapped < ed - 0.5:
+                    plan[-1]["end"] = snapped
+                    st = snapped
             if ed - st < 0.5:
                 continue
             custom_p = seg.get("path")
             style = str(seg.get("style", "business_pulse"))
             if custom_p and Path(custom_p).is_file():
-                p = Path(custom_p)
+                p: Path | None = Path(custom_p)
+                is_fb = False
             else:
-                key = BGM_STYLE_MAP.get(style, style if style in assets else "bgm_groove_tech")
-                p = assets.get(key, assets["bgm_groove_tech"])
+                p, is_fb = resolve_bgm_file(
+                    style,
+                    custom_dir=custom_dir,
+                    audio_dir=audio_dir,
+                    warn_on_fallback=warn_on_fallback,
+                )
+            if p is None or not p.is_file():
+                continue
+            energy = str(seg.get("section_energy") or "body").lower().strip()
+            if energy not in BGM_SECTION_ENERGY_GAIN:
+                energy = "body"
+            sw = float(np.clip(float(seg.get("stereo_width", 1.0)), 0.45, 1.15))
             plan.append(
                 {
                     "start": round(st, 3),
@@ -1404,6 +2360,9 @@ def resolve_bgm_plan(
                     "path": str(p),
                     "volume": float(seg.get("volume", default_vol)),
                     "style": style,
+                    "section_energy": energy,
+                    "stereo_width": round(sw, 3),
+                    "is_synth_fallback": is_fb,
                 }
             )
         if plan:
@@ -1412,11 +2371,16 @@ def resolve_bgm_plan(
     custom_bgm = audio_cfg.get("bgm_path")
     style = str(audio_cfg.get("bgm_style", "tech_groove"))
     if custom_bgm and Path(custom_bgm).is_file():
-        bgm_path = Path(custom_bgm)
+        bgm_path: Path | None = Path(custom_bgm)
+        is_fb = False
     else:
-        key = BGM_STYLE_MAP.get(style, style if style in assets else "bgm_groove_tech")
-        bgm_path = assets.get(key, assets["bgm_groove_tech"])
-    if default_vol <= 0.0 or not bgm_path.is_file():
+        bgm_path, is_fb = resolve_bgm_file(
+            style,
+            custom_dir=custom_dir,
+            audio_dir=audio_dir,
+            warn_on_fallback=warn_on_fallback,
+        )
+    if default_vol <= 0.0 or bgm_path is None or not bgm_path.is_file():
         return []
     return [
         {
@@ -1425,6 +2389,9 @@ def resolve_bgm_plan(
             "path": str(bgm_path),
             "volume": default_vol,
             "style": style,
+            "section_energy": str(audio_cfg.get("section_energy") or "body"),
+            "stereo_width": float(np.clip(float(audio_cfg.get("stereo_width", 1.0)), 0.45, 1.15)),
+            "is_synth_fallback": is_fb,
         }
     ]
 
@@ -1838,14 +2805,667 @@ def _resolve_custom_sfx_file(raw_ref: str, project_dir: Path | None) -> Path | N
     return None
 
 
+def _extract_silence_intervals(storyboard: dict[str, Any]) -> list[tuple[float, float]]:
+    """收集标记了 sfx_silence: true 的镜头区间（金句/口语模仿绝对留白区）。"""
+    out: list[tuple[float, float]] = []
+    for sc in storyboard.get("scenes") or []:
+        if not isinstance(sc, dict):
+            continue
+        data = sc.get("data") or {}
+        if bool(sc.get("sfx_silence")) or bool(data.get("sfx_silence")):
+            st = float(sc.get("start", 0.0))
+            ed = float(sc.get("end", st))
+            if ed > st:
+                out.append((st, ed))
+    return out
+
+
+def _in_intervals(t: float, intervals: list[tuple[float, float]]) -> bool:
+    return any(st <= t <= ed for st, ed in intervals)
+
+
+def _has_pause_before(
+    t: float,
+    storyboard: dict[str, Any],
+    pause_windows: list[tuple[float, float]] | None = None,
+    min_pause_sec: float = 0.45,
+) -> bool:
+    """检查时刻 t 前方是否存在 >= min_pause_sec 的停顿气口（用于决定 section_riser_hit vs news_pause_stinger）。"""
+    for p_st, p_ed in pause_windows or []:
+        if (p_ed - p_st) >= min_pause_sec and -0.25 <= (t - p_ed) <= 0.65:
+            return True
+    audio_cfg = storyboard.get("audio") or {}
+    for pw in audio_cfg.get("pause_windows") or []:
+        if isinstance(pw, dict):
+            p_st, p_ed = float(pw.get("start", 0.0)), float(pw.get("end", 0.0))
+        elif isinstance(pw, (list, tuple)) and len(pw) >= 2:
+            p_st, p_ed = float(pw[0]), float(pw[1])
+        else:
+            continue
+        if (p_ed - p_st) >= min_pause_sec and -0.25 <= (t - p_ed) <= 0.65:
+            return True
+    subs = storyboard.get("subtitles") or []
+    if isinstance(subs, list) and subs:
+        prev_end: float | None = None
+        for s in subs:
+            if not isinstance(s, dict):
+                continue
+            s_st = float(s.get("start", 0.0))
+            s_ed = float(s.get("end", 0.0))
+            if s_st >= t - 0.15:
+                if prev_end is not None and (s_st - prev_end) >= min_pause_sec:
+                    return True
+                break
+            prev_end = max(prev_end or 0.0, s_ed)
+    return False
+
+
+def derive_motion_cues(
+    storyboard: dict[str, Any],
+    *,
+    duration: float | None = None,
+    pause_windows: list[tuple[float, float]] | None = None,
+) -> list[dict[str, Any]]:
+    """契约 X5 自动推导器：读取 7 个新原语时间锚点与 enter_transition，输出高精准 SFX 配方 cues。"""
+    derived: list[dict[str, Any]] = []
+    scenes = storyboard.get("scenes") or []
+    media_layout = storyboard.get("_media_layout") or {}
+    media_clips_by_id = {
+        str(c.get("id")): c for c in (storyboard.get("media_clips") or []) if isinstance(c, dict) and c.get("id")
+    }
+    prev_theme: str | None = None
+
+    for idx, sc in enumerate(scenes):
+        if not isinstance(sc, dict):
+            continue
+        st = float(sc.get("start", 0.0))
+        ed = float(sc.get("end", st))
+        tpl = str(sc.get("template", "")).strip()
+        theme = str(sc.get("theme", "")).strip()
+        data = sc.get("data") or {}
+        if not isinstance(data, dict):
+            data = {}
+        is_silent = bool(sc.get("sfx_silence")) or bool(data.get("sfx_silence"))
+
+        # 0. 转场语法（enter_transition: radial_wipe / curtain_up 明暗翻转）
+        trans = sc.get("enter_transition")
+        if isinstance(trans, dict) and not is_silent and st > 0.15:
+            kind = str(trans.get("kind") or "").lower().strip()
+            if kind in ("radial_wipe", "curtain_up"):
+                if _has_pause_before(st, storyboard, pause_windows=pause_windows, min_pause_sec=0.45):
+                    derived.append({
+                        "t": st,
+                        "recipe": "news_pause_stinger",
+                        "group_id": f"x5_trans_{idx}",
+                        "_derived": True,
+                        "reason": f"x5_scene_{idx}_{kind}_stinger",
+                    })
+                else:
+                    derived.append({
+                        "t": st,
+                        "recipe": "section_riser_hit",
+                        "group_id": f"x5_trans_{idx}",
+                        "_derived": True,
+                        "reason": f"x5_scene_{idx}_{kind}_riser",
+                    })
+        prev_theme = theme or prev_theme
+
+        if is_silent:
+            continue
+
+        # 1. kinetic_stamp_pop -> kinetic_char_pop_burst / counter_roll_ticks / bubble_soft
+        if tpl == "kinetic_stamp_pop":
+            tokens = data.get("tokens")
+            steps: list[float] = []
+            if isinstance(tokens, list) and tokens:
+                for tk in tokens:
+                    if isinstance(tk, dict) and tk.get("at") is not None:
+                        steps.append(float(tk["at"]))
+            elif data.get("start_at") is not None:
+                start_at = float(data["start_at"])
+                stagger = float(data.get("stagger_ms") or 90.0) / 1000.0
+                text = str(data.get("text") or "")
+                n_tok = max(1, min(6, len(text.strip()) or 4))
+                steps = [round(start_at + i * stagger, 4) for i in range(n_tok)]
+            if steps:
+                derived.append({
+                    "t": steps[0],
+                    "recipe": "kinetic_char_pop_burst",
+                    "steps": steps[:6],
+                    "group_id": f"x5_stamp_{idx}",
+                    "_derived": True,
+                    "reason": f"x5_scene_{idx}_kinetic_stamp",
+                })
+            counter = data.get("counter")
+            if isinstance(counter, dict) and counter.get("at") is not None:
+                c_at = float(counter["at"])
+                c_dur = max(0.3, float(counter.get("dur_ms") or 1000.0) / 1000.0)
+                c_steps = [round(c_at + c_dur * f, 4) for f in (0.05, 0.25, 0.48, 0.72, 0.96)]
+                derived.append({
+                    "t": c_at,
+                    "recipe": "counter_roll_ticks",
+                    "steps": c_steps,
+                    "group_id": f"x5_counter_{idx}",
+                    "_derived": True,
+                    "reason": f"x5_scene_{idx}_counter_roll",
+                })
+            if data.get("subline_at") is not None:
+                derived.append({
+                    "t": float(data["subline_at"]),
+                    "recipe": "bubble_soft",
+                    "_derived": True,
+                    "reason": f"x5_scene_{idx}_subline",
+                })
+
+        # 2. card_stack_3d -> card_3d_lift_stack
+        elif tpl == "card_stack_3d":
+            lift_t = data.get("separate_at") if data.get("separate_at") is not None else data.get("tilt_at")
+            if lift_t is None:
+                lift_t = st + 0.15
+            pills_steps: list[float] = []
+            if data.get("pills_at") is not None:
+                p_at = float(data["pills_at"])
+                p_stag = float(data.get("pill_stagger_ms") or 100.0) / 1000.0
+                n_pills = min(4, max(1, len(data.get("layers") or [1, 2, 3])))
+                pills_steps = [round(p_at + i * p_stag, 4) for i in range(n_pills)]
+            derived.append({
+                "t": float(lift_t),
+                "recipe": "card_3d_lift_stack",
+                "steps": pills_steps,
+                "group_id": f"x5_stack_{idx}",
+                "_derived": True,
+                "reason": f"x5_scene_{idx}_card_stack",
+            })
+
+        # 3. card_flip_reveal -> card_flip_3d_compound (第 2 张起自动 -3dB / rate 1.05 / 声像偏移) + zoom_handoff
+        elif tpl == "card_flip_reveal":
+            raw_flip = data.get("flip_at")
+            flip_ms = float(data.get("flip_ms") or 400.0)
+            stagger_ms = float(data.get("stagger_ms") or 200.0)
+            cards = data.get("cards")
+            variant = str(data.get("variant") or "pair").lower()
+            n_cards = len(cards) if isinstance(cards, list) and cards else (1 if variant == "single" else (3 if variant == "triple" else 2))
+            flip_times: list[float] = []
+            if isinstance(raw_flip, list) and raw_flip:
+                flip_times = [float(x) for x in raw_flip]
+            elif raw_flip is not None:
+                base_f = float(raw_flip)
+                flip_times = [round(base_f + k * (stagger_ms / 1000.0), 4) for k in range(n_cards)]
+            for k, ft in enumerate(flip_times):
+                t_apex = round(ft + (flip_ms * 0.5 / 1000.0), 4)
+                derived.append({
+                    "t": t_apex,
+                    "recipe": "card_flip_3d_compound",
+                    "card_index": k,
+                    "group_id": f"x5_flip_{idx}_c{k}",
+                    "_derived": True,
+                    "reason": f"x5_scene_{idx}_card_flip_{k}",
+                })
+            zh = data.get("zoom_handoff")
+            if isinstance(zh, dict) and zh.get("at") is not None:
+                derived.append({
+                    "t": float(zh["at"]),
+                    "recipe": "framed_media_glide",
+                    "gain": 0.58,
+                    "_derived": True,
+                    "reason": f"x5_scene_{idx}_zoom_handoff",
+                })
+
+        # 4. framed_media_callout -> framed_media_glide / micro_tick / bubble_soft
+        elif tpl == "framed_media_callout":
+            clip_id = str(data.get("clip_id") or "")
+            glide_t = st
+            if clip_id and clip_id in media_layout and media_layout[clip_id].get("start") is not None:
+                glide_t = float(media_layout[clip_id]["start"])
+            elif clip_id and clip_id in media_clips_by_id and media_clips_by_id[clip_id].get("start") is not None:
+                glide_t = float(media_clips_by_id[clip_id]["start"])
+            derived.append({
+                "t": glide_t,
+                "recipe": "framed_media_glide",
+                "_derived": True,
+                "reason": f"x5_scene_{idx}_framed_glide",
+            })
+            pills = data.get("pills")
+            if isinstance(pills, list):
+                p_times = [float(p["at"]) for p in pills if isinstance(p, dict) and p.get("at") is not None]
+                if len(p_times) >= 2:
+                    derived.append({
+                        "t": p_times[0],
+                        "recipe": "micro_tick",
+                        "steps": p_times[:6],
+                        "group_id": f"x5_pills_{idx}",
+                        "_derived": True,
+                        "reason": f"x5_scene_{idx}_pills_ticks",
+                    })
+                elif len(p_times) == 1:
+                    derived.append({
+                        "t": p_times[0],
+                        "recipe": "micro_tick",
+                        "_derived": True,
+                        "reason": f"x5_scene_{idx}_pill_0",
+                    })
+            outer = data.get("outer")
+            if isinstance(outer, dict):
+                callout = outer.get("callout")
+                if isinstance(callout, dict) and callout.get("at") is not None:
+                    derived.append({
+                        "t": float(callout["at"]),
+                        "recipe": "bubble_soft",
+                        "_derived": True,
+                        "reason": f"x5_scene_{idx}_outer_callout",
+                    })
+
+        # 5. parallax_wall_hero -> hook_bg_drift_reveal + kinetic_char_pop_burst + shift/kpi
+        elif tpl == "parallax_wall_hero":
+            title = data.get("title")
+            t_steps: list[float] = []
+            if isinstance(title, dict) and isinstance(title.get("tokens"), list):
+                t_steps = [float(tk["at"]) for tk in title["tokens"] if isinstance(tk, dict) and tk.get("at") is not None]
+            # 优先将开屏空气滑音峰值对齐至主标题首字落点（如 0.4s/1.2s），确保 0s 附近既有零前导气流感又无负预滚滞后
+            if t_steps:
+                hero_t = t_steps[0]
+            elif data.get("eyebrow_at") is not None:
+                hero_t = float(data["eyebrow_at"])
+            else:
+                hero_t = st
+            derived.append({
+                "t": hero_t,
+                "recipe": "hook_bg_drift_reveal",
+                "group_id": f"x5_hero_{idx}",
+                "_derived": True,
+                "reason": f"x5_scene_{idx}_parallax_hook",
+            })
+            if t_steps:
+                derived.append({
+                    "t": t_steps[0],
+                    "recipe": "kinetic_char_pop_burst",
+                    "steps": t_steps[:6],
+                    "group_id": f"x5_hero_title_{idx}",
+                    "_derived": True,
+                    "reason": f"x5_scene_{idx}_hero_title_burst",
+                })
+            shift = data.get("shift")
+            if isinstance(shift, dict) and shift.get("at") is not None:
+                derived.append({
+                    "t": float(shift["at"]),
+                    "recipe": "framed_media_glide",
+                    "gain": 0.45,
+                    "_derived": True,
+                    "reason": f"x5_scene_{idx}_hero_shift",
+                })
+            kpi = data.get("kpi_card")
+            if isinstance(kpi, dict) and kpi.get("at") is not None:
+                derived.append({
+                    "t": float(kpi["at"]),
+                    "recipe": "bubble_soft",
+                    "_derived": True,
+                    "reason": f"x5_scene_{idx}_hero_kpi",
+                })
+
+        # 6. timeline_graph_flow -> timeline_node_cascade
+        elif tpl == "timeline_graph_flow":
+            node_ts: list[float] = []
+            for arr_key in ("nodes", "edges", "groups"):
+                arr = data.get(arr_key)
+                if isinstance(arr, list):
+                    for item in arr:
+                        if isinstance(item, dict) and item.get("at") is not None:
+                            node_ts.append(float(item["at"]))
+            node_ts = sorted(set(round(x, 4) for x in node_ts))
+            if node_ts:
+                derived.append({
+                    "t": node_ts[0],
+                    "recipe": "timeline_node_cascade",
+                    "steps": node_ts[:5],
+                    "group_id": f"x5_timeline_{idx}",
+                    "_derived": True,
+                    "reason": f"x5_scene_{idx}_timeline_cascade",
+                })
+
+        # 7. asymmetric_focus_morph -> framed_media_glide (低增益)
+        elif tpl == "asymmetric_focus_morph":
+            fks = data.get("focus_keys")
+            if isinstance(fks, list):
+                for fk_i, fk in enumerate(fks):
+                    if isinstance(fk, dict) and fk.get("t") is not None:
+                        derived.append({
+                            "t": float(fk["t"]),
+                            "recipe": "framed_media_glide",
+                            "gain": 0.44,
+                            "_derived": True,
+                            "reason": f"x5_scene_{idx}_focus_morph_{fk_i}",
+                        })
+
+    if duration is not None:
+        derived = [c for c in derived if 0.0 <= float(c.get("t", 0.0)) <= duration]
+
+    # 通用 t=0 预滚护栏：绝不输出任何 t + lead_ms/1000 - peak_time_sec < 0 的自动推导 cue
+    def _slot_preroll(slot_name: str, anchor_t: float, lead_ms_val: float, rate_val: float = 1.0, align_val: str | None = None) -> float:
+        pk = get_sfx_peak_time(slot_name)
+        eff_align = align_val if align_val in ("peak", "start") else ("peak" if pk > 0.04 else "start")
+        eff_pk = (pk / max(0.5, rate_val)) if eff_align == "peak" else 0.0
+        return anchor_t + (lead_ms_val / 1000.0) - eff_pk
+
+    guarded: list[dict[str, Any]] = []
+    for cue in derived:
+        recipe_id = str(cue.get("recipe") or "").strip()
+        recipe = RECIPES.get(recipe_id) if recipe_id else None
+        base_t = float(cue.get("t", 0.0))
+
+        # 1) 复合配方（如 hook_bg_drift_reveal / card_flip_3d_compound / card_3d_lift_stack）
+        if recipe is not None and recipe.get("kind") == "compound":
+            lead_ms_c = float(cue.get("lead_ms", 0.0))
+            valid_layers: list[dict[str, Any]] = []
+            for lay in recipe.get("layers") or []:
+                l_slot = str(lay["name"])
+                l_t = base_t + float(lay.get("offset_ms", 0.0)) / 1000.0
+                l_align = cue.get("align", lay.get("align", "peak"))
+                l_rate = float(lay.get("rate", 1.0))
+                if _slot_preroll(l_slot, l_t, lead_ms_c, l_rate, l_align) >= 0.0:
+                    valid_layers.append(dict(lay))
+                elif l_slot == "air_slide_soft" and _slot_preroll("whoosh_cut", l_t, lead_ms_c, l_rate, "peak") >= 0.0:
+                    # 近 t=0 处用更短起音的宽频立体声 whoosh_cut 替代长预滚 air_slide_soft，保持峰值精准超前
+                    swapped = dict(lay)
+                    swapped["name"] = "whoosh_cut"
+                    swapped["align"] = "peak"
+                    valid_layers.append(swapped)
+            valid_steps = [
+                float(st_t)
+                for st_t in (cue.get("steps") or [])
+                if _slot_preroll(str(recipe.get("pill_slot") or "micro_pop_soft"), float(st_t), -10.0, 1.0, "peak") >= 0.0
+            ]
+            if valid_layers:
+                c_out = dict(cue)
+                if len(valid_layers) != len(recipe.get("layers") or []) or any(
+                    a["name"] != b["name"] for a, b in zip(valid_layers, recipe.get("layers") or [])
+                ):
+                    c_out["layers"] = valid_layers
+                if cue.get("steps") is not None:
+                    c_out["steps"] = valid_steps
+                guarded.append(c_out)
+            elif valid_steps:
+                c_out = dict(cue)
+                c_out["steps"] = valid_steps
+                c_out.pop("recipe", None)
+                c_out["name"] = str(recipe.get("pill_slot") or "micro_pop_soft")
+                guarded.append(c_out)
+            continue
+
+        # 2) 微爆发序列（steps）
+        raw_steps = cue.get("steps")
+        if isinstance(raw_steps, list) and raw_steps:
+            slot_s = str(cue.get("name") or (recipe or {}).get("slot") or "micro_pop_soft")
+            lead_s = float(cue.get("lead_ms", (recipe or {}).get("lead_ms", -10.0)))
+            align_s = cue.get("align", (recipe or {}).get("align", "peak"))
+            ok_steps = [float(st_t) for st_t in raw_steps if _slot_preroll(slot_s, float(st_t), lead_s, 1.0, align_s) >= 0.0]
+            if ok_steps:
+                c_out = dict(cue)
+                c_out["t"] = ok_steps[0]
+                c_out["steps"] = ok_steps
+                guarded.append(c_out)
+            continue
+
+        # 3) 单发配方 / 单发 cue
+        slot_1 = str(cue.get("name") or (recipe or {}).get("slot") or "")
+        lead_1 = float(cue.get("lead_ms", (recipe or {}).get("lead_ms", -20.0)))
+        align_1 = cue.get("align", (recipe or {}).get("align"))
+        if slot_1 and _slot_preroll(slot_1, base_t, lead_1, float(cue.get("rate", 1.0)), align_1) >= 0.0:
+            guarded.append(cue)
+        elif slot_1 == "air_slide_soft" and _slot_preroll("whoosh_cut", base_t, lead_1, 1.0, "peak") >= 0.0:
+            c_out = dict(cue)
+            c_out["name"] = "whoosh_cut"
+            c_out["align"] = "peak"
+            c_out.pop("recipe", None)
+            guarded.append(c_out)
+        # 否则预滚 < 0（无法在 t=0 前完成预滚），跳过该自动推导 cue
+
+    return guarded
+
+
+def _expand_cue_to_primitives(
+    cue: dict[str, Any],
+    *,
+    cue_idx: int,
+    assets: dict[str, Path],
+    project_dir: Path | None = None,
+) -> list[dict[str, Any]]:
+    """将单条 sfx_cue（单发 / recipe / steps 微爆发 / layers 复合层 / 旧版 volume 键）展开为标准原语列表。"""
+    if not isinstance(cue, dict):
+        return []
+    base_t = float(cue.get("t", 0.0))
+    recipe_id = str(cue.get("recipe") or "").strip()
+    recipe = RECIPES.get(recipe_id) if recipe_id else None
+    is_explicit = bool(cue.get("explicit", not bool(cue.get("_derived"))))
+
+    # 兼容旧版 volume 键 -> 读作 gain 并发出警告
+    used_legacy_volume = False
+    if "gain" not in cue and "volume" in cue:
+        warnings.warn(
+            f"sfx_cues[{cue_idx}] uses legacy 'volume' key; reading as 'gain'. Please migrate to 'gain'.",
+            DeprecationWarning,
+            stacklevel=3,
+        )
+        raw_gain: float | None = float(cue["volume"])
+        used_legacy_volume = True
+    elif "gain" in cue:
+        raw_gain = float(cue["gain"])
+    else:
+        raw_gain = None
+
+    group_id = str(cue.get("group_id") or cue.get("burst_group") or (f"grp_{cue_idx}" if (cue.get("steps") or cue.get("layers") or recipe) else ""))
+    reason_base = str(cue.get("reason") or f"cue_{cue_idx}_{recipe_id or cue.get('name') or cue.get('sfx') or 'sfx'}")
+
+    def _pick_slot(primary: str, fallback: str = "") -> str:
+        if primary in assets:
+            return primary
+        if fallback and fallback in assets:
+            return fallback
+        return primary
+
+    items: list[dict[str, Any]] = []
+
+    # 情形 A：显式 layers 复合层
+    raw_layers = cue.get("layers")
+    if isinstance(raw_layers, list) and raw_layers:
+        card_index = int(cue.get("card_index", 0))
+        gain_mult = (10.0 ** (-3.0 * card_index / 20.0)) if card_index > 0 else 1.0
+        rate_mult = (1.0 + 0.05 * card_index) if card_index > 0 else 1.0
+        pan_shift = (0.22 * card_index) if card_index > 0 else 0.0
+        for l_i, lay in enumerate(raw_layers):
+            if not isinstance(lay, dict):
+                continue
+            l_name = _pick_slot(str(lay.get("name") or lay.get("sfx") or ""), str(lay.get("fallback") or ""))
+            l_off_ms = float(lay.get("offset_ms", 0.0))
+            l_gain_raw = lay.get("gain", lay.get("volume", raw_gain if raw_gain is not None else 0.65))
+            if "gain" not in lay and "volume" in lay:
+                used_legacy_volume = True
+                warnings.warn(f"sfx_cues[{cue_idx}].layers[{l_i}] uses legacy 'volume' key.", DeprecationWarning, stacklevel=3)
+            l_pan = float(np.clip(float(lay.get("pan", cue.get("pan", 0.0))) + pan_shift, -1.0, 1.0))
+            l_rate = float(lay.get("rate", cue.get("rate", 1.0))) * rate_mult
+            items.append({
+                "anchor_t": base_t + l_off_ms / 1000.0,
+                "name": l_name,
+                "path_raw": str(lay.get("path") or lay.get("file") or ""),
+                "rel_gain": float(l_gain_raw) * gain_mult,
+                "align": lay.get("align", cue.get("align")),
+                "lead_ms": float(lay.get("lead_ms", 0.0)),  # layers 已由 offset_ms 表达精确偏移
+                "pan": l_pan,
+                "rate": round(l_rate, 4),
+                "band": str(lay.get("band") or _SFX_BAND_MAP.get(l_name, "side")),
+                "group_id": group_id or f"cmp_{cue_idx}",
+                "burst": False,
+                "compound": True,
+                "explicit": is_explicit,
+                "legacy_volume": used_legacy_volume,
+                "reason": f"{reason_base}_L{l_i}_{l_name}",
+            })
+        return items
+
+    # 情形 B：配方展开（card_flip_3d_compound / card_3d_lift_stack / hook_bg_drift_reveal 等复合配方）
+    if recipe is not None and recipe.get("kind") == "compound":
+        card_index = int(cue.get("card_index", 0))
+        second_db = float(recipe.get("second_card_db", -3.0))
+        second_rate = float(recipe.get("second_card_rate", 1.05))
+        second_pan = float(recipe.get("second_card_pan_offset", 0.22))
+        gain_mult = (10.0 ** (second_db / 20.0)) ** card_index if card_index > 0 else 1.0
+        if raw_gain is not None:
+            gain_mult *= raw_gain
+        rate_mult = (second_rate ** card_index) if card_index > 0 else 1.0
+        pan_shift = (second_pan * card_index) if card_index > 0 else 0.0
+        for l_i, lay in enumerate(recipe.get("layers") or []):
+            l_name = _pick_slot(str(lay["name"]), str(lay.get("fallback") or ""))
+            l_off_ms = float(lay.get("offset_ms", 0.0))
+            l_pan = float(np.clip(float(lay.get("pan", 0.0)) + pan_shift, -1.0, 1.0))
+            l_rate = float(lay.get("rate", 1.0)) * rate_mult
+            items.append({
+                "anchor_t": base_t + l_off_ms / 1000.0,
+                "name": l_name,
+                "path_raw": "",
+                "rel_gain": float(lay.get("gain", 0.60)) * gain_mult,
+                "align": cue.get("align", lay.get("align", "peak")),
+                "lead_ms": float(cue.get("lead_ms", 0.0)),
+                "pan": l_pan,
+                "rate": round(l_rate, 4),
+                "band": str(lay.get("band") or _SFX_BAND_MAP.get(l_name, "side")),
+                "group_id": group_id or f"rec_{cue_idx}",
+                "burst": False,
+                "compound": True,
+                "explicit": is_explicit,
+                "legacy_volume": used_legacy_volume,
+                "reason": f"{reason_base}_L{l_i}_{l_name}",
+            })
+        # card_3d_lift_stack 附加胶囊微爆发 steps
+        raw_steps = cue.get("steps")
+        if isinstance(raw_steps, list) and raw_steps and recipe.get("pill_slot"):
+            p_slot = _pick_slot(str(recipe["pill_slot"]), str(recipe.get("pill_fallback") or "clock_tick"))
+            p_cap = int(recipe.get("pill_max_steps", 4))
+            p_ramp = float(recipe.get("pill_pitch_ramp_pct", 2.5))
+            p_pan = float(recipe.get("pill_pan_alt", 0.16))
+            for s_i, st_t in enumerate(raw_steps[:p_cap]):
+                items.append({
+                    "anchor_t": float(st_t),
+                    "name": p_slot,
+                    "path_raw": "",
+                    "rel_gain": float(recipe.get("pill_gain", 0.36)) * (0.94 ** s_i),
+                    "align": "peak",
+                    "lead_ms": -10.0,
+                    "pan": (-p_pan if s_i % 2 == 0 else p_pan),
+                    "rate": round(1.0 + s_i * (p_ramp / 100.0), 4),
+                    "band": "air",
+                    "group_id": f"{group_id or f'rec_{cue_idx}'}_pills",
+                    "burst": True,
+                    "compound": False,
+                    "explicit": is_explicit,
+                    "legacy_volume": used_legacy_volume,
+                    "reason": f"{reason_base}_pill_{s_i}",
+                })
+        return items
+
+    # 情形 C：steps 微爆发序列（显式或 burst 配方，上限 6 声，豁免 min_gap / same_cd）
+    raw_steps = cue.get("steps")
+    if isinstance(raw_steps, list) and raw_steps:
+        max_steps = min(6, int((recipe or {}).get("max_steps", 6)))
+        step_times = [float(x) for x in raw_steps[:max_steps]]
+        slot_req = str(cue.get("name") or cue.get("sfx") or (recipe or {}).get("slot") or "micro_pop_soft")
+        slot_fb = str((recipe or {}).get("fallback_slot") or "wood_tap")
+        slot_name = _pick_slot(slot_req, slot_fb)
+        step_gain = float(raw_gain if raw_gain is not None else (recipe or {}).get("gain", 0.42))
+        pitch_ramp = float(cue.get("pitch_ramp_pct", (recipe or {}).get("pitch_ramp_pct", 3.0)))
+        pan_alt = float(cue.get("pan_alt", (recipe or {}).get("pan_alt", 0.18)))
+        align_val = cue.get("align", (recipe or {}).get("align", "peak"))
+        lead_val = float(cue.get("lead_ms", (recipe or {}).get("lead_ms", -10.0)))
+        base_rate = float(cue.get("rate", 1.0))
+        grp = group_id or f"burst_{cue_idx}"
+
+        # 可选前置微空气铺垫（如 timeline_node_cascade）
+        if recipe and recipe.get("entry_slot") and step_times:
+            e_slot = _pick_slot(str(recipe["entry_slot"]), "whoosh_cut")
+            items.append({
+                "anchor_t": max(0.0, step_times[0] - 0.12),
+                "name": e_slot,
+                "path_raw": "",
+                "rel_gain": float(recipe.get("entry_gain", 0.55)),
+                "align": "peak",
+                "lead_ms": -15.0,
+                "pan": 0.0,
+                "rate": 1.0,
+                "band": "side",
+                "group_id": grp,
+                "burst": True,
+                "compound": False,
+                "explicit": is_explicit,
+                "legacy_volume": used_legacy_volume,
+                "reason": f"{reason_base}_entry",
+            })
+
+        for s_i, st_t in enumerate(step_times):
+            use_slot = slot_name
+            use_rate = round(base_rate * (1.0 + s_i * (pitch_ramp / 100.0)), 4)
+            use_pan = float(np.clip(-pan_alt if s_i % 2 == 0 else pan_alt, -1.0, 1.0))
+            if recipe and recipe.get("lock_slot") and s_i == len(step_times) - 1 and len(step_times) >= 3:
+                use_slot = _pick_slot(str(recipe["lock_slot"]), slot_name)
+                use_rate = 1.0
+                use_pan = 0.0
+                cur_gain = float(recipe.get("lock_gain", step_gain * 1.25))
+            else:
+                cur_gain = step_gain
+            items.append({
+                "anchor_t": st_t,
+                "name": use_slot,
+                "path_raw": str(cue.get("path") or cue.get("file") or ""),
+                "rel_gain": cur_gain,
+                "align": align_val,
+                "lead_ms": lead_val,
+                "pan": use_pan,
+                "rate": use_rate,
+                "band": str((recipe or {}).get("band") or _SFX_BAND_MAP.get(use_slot, "air")),
+                "group_id": grp,
+                "burst": True,
+                "compound": False,
+                "explicit": is_explicit,
+                "legacy_volume": used_legacy_volume,
+                "reason": f"{reason_base}_step_{s_i}",
+            })
+        return items
+
+    # 情形 D：单发 cue（含 single recipe 或普通 cue）
+    slot_req = str(cue.get("name") or cue.get("sfx") or (recipe or {}).get("slot") or "").strip()
+    slot_fb = str((recipe or {}).get("fallback_slot") or "")
+    slot_name = _pick_slot(slot_req, slot_fb) if slot_req else ""
+    eff_gain = float(raw_gain if raw_gain is not None else (recipe or {}).get("gain", 0.95))
+    align_val = cue.get("align", (recipe or {}).get("align"))
+    lead_default = float((recipe or {}).get("lead_ms", -20.0)) if recipe else (float(cue["lead_ms"]) if "lead_ms" in cue else None)
+    items.append({
+        "anchor_t": base_t,
+        "name": slot_name,
+        "path_raw": str(cue.get("path") or cue.get("file") or ""),
+        "rel_gain": eff_gain,
+        "align": align_val,
+        "lead_ms": lead_default,
+        "pan": float(cue.get("pan", 0.0)),
+        "rate": float(cue.get("rate", 1.0)),
+        "band": str(cue.get("band") or (recipe or {}).get("band") or _SFX_BAND_MAP.get(slot_name, "air")),
+        "group_id": group_id or None,
+        "burst": False,
+        "compound": False,
+        "explicit": is_explicit,
+        "legacy_volume": used_legacy_volume,
+        "reason": reason_base,
+    })
+    return items
+
+
 def build_sfx_events(
     storyboard: dict[str, Any],
     duration: float,
     audio_dir: Path = ASSETS_AUDIO_V3_DIR,
     project_dir: Path | None = None,
+    *,
+    custom_dir: Path = ASSETS_AUDIO_CUSTOM_DIR,
+    pause_windows: list[tuple[float, float]] | None = None,
 ) -> list[dict[str, Any]]:
-    """根据叙事内容、BGM 情绪氛围与真实素材轨生成克制、多样化、贴合语义的微音效清单（支持项目专属 assets/sfx/）。"""
-    assets = dict(ensure_default_audio_assets(audio_dir))
+    """根据叙事内容、契约 X5 动效锚点配方、峰值预滚对齐与 6 条克制红线生成精准微音效清单。"""
+    assets = dict(ensure_default_audio_assets(audio_dir=audio_dir, custom_dir=custom_dir))
     assets.update(_scan_project_sfx_assets(project_dir))
     audio_cfg = storyboard.get("audio") or {}
     if not bool(audio_cfg.get("sfx_enabled", True)):
@@ -1865,7 +3485,15 @@ def build_sfx_events(
     if master_sfx <= 0.001:
         return []
 
-    bgm_plan = resolve_bgm_plan(storyboard, duration, audio_dir=audio_dir)
+    bgm_plan = resolve_bgm_plan(
+        storyboard,
+        duration,
+        audio_dir=audio_dir,
+        custom_dir=custom_dir,
+        pause_windows=pause_windows,
+        warn_on_fallback=False,
+    )
+    silence_intervals = _extract_silence_intervals(storyboard)
     candidates: list[dict[str, Any]] = []
 
     def push(
@@ -1878,20 +3506,87 @@ def build_sfx_events(
         priority_bonus: int = 0,
         cooldown_sec: float | None = None,
         explicit_path: Path | None = None,
+        align: str | None = None,
+        lead_ms: float | None = None,
+        pan: float = 0.0,
+        rate: float = 1.0,
+        band: str | None = None,
+        group_id: str | None = None,
+        burst: bool = False,
+        compound: bool = False,
+        allow_zero: bool = False,
+        allow_negative_preroll: bool = True,
+        legacy_volume: bool = False,
     ) -> None:
-        if t < 0.04 or t > max(0.08, duration - 0.12):
+        anchor_t = float(t)
+        if not allow_zero and anchor_t < 0.04:
+            return
+        if anchor_t < 0.0 or anchor_t > max(0.08, duration - 0.05):
+            return
+        if not explicit and _in_intervals(anchor_t, silence_intervals):
             return
         resolved_path = explicit_path or assets.get(name)
         if resolved_path is None:
             return
+
+        peak_t = get_sfx_peak_time(resolved_path, custom_dir=custom_dir, audio_dir=audio_dir)
+        eff_rate = max(0.5, min(2.0, float(rate)))
+        eff_peak_t = peak_t / eff_rate
+
+        # 默认峰值对齐规则：只要 peak_time_sec > 0.04 即默认 align="peak"；显式 align 优先
+        if align in ("peak", "start"):
+            eff_align = align
+        else:
+            eff_align = "peak" if peak_t > 0.04 else "start"
+
+        if lead_ms is not None:
+            eff_lead_ms = float(lead_ms)
+        elif eff_align == "peak":
+            eff_lead_ms = -20.0
+        else:
+            eff_lead_ms = 0.0
+
+        if eff_align == "peak":
+            raw_place = anchor_t + (eff_lead_ms / 1000.0) - eff_peak_t
+        else:
+            raw_place = anchor_t + (eff_lead_ms / 1000.0)
+
+        trim_start_sec = 0.0
+        if raw_place < 0.0:
+            if not allow_negative_preroll:
+                return
+            trim_start_sec = round(-raw_place, 4)
+            place_t = 0.0
+        else:
+            place_t = raw_place
+
+        if place_t >= duration - 0.02:
+            return
+
         role_scale = _SFX_ROLE_SCALE.get(name, 0.80)
-        eff_gain = min(0.32, max(0.03, rel_gain * role_scale * master_sfx))
+        eff_gain = min(0.32, max(0.015, rel_gain * role_scale * master_sfx))
+        eff_band = band or _SFX_BAND_MAP.get(name, "air")
+        peak_offset_ms = round(((raw_place + eff_peak_t) - anchor_t) * 1000.0, 2)
+
         candidates.append(
             {
-                "time": round(float(t), 3),
+                "time": round(place_t, 4),
+                "anchor_time": round(anchor_t, 4),
+                "trim_start_sec": trim_start_sec,
+                "peak_time_sec": round(eff_peak_t, 4),
+                "align": eff_align,
+                "lead_ms": round(eff_lead_ms, 2),
+                "effective_peak_offset_ms": peak_offset_ms,
                 "name": name,
                 "path": str(resolved_path),
                 "gain": round(eff_gain, 4),
+                "pan": round(float(np.clip(pan, -1.0, 1.0)), 3),
+                "rate": round(eff_rate, 4),
+                "band": eff_band,
+                "group_id": group_id,
+                "burst": burst,
+                "compound": compound,
+                "legacy_volume": legacy_volume,
                 "priority": _SFX_PRIORITY.get(name, 4 if explicit_path else 2) + (6 if explicit else 0) + priority_bonus,
                 "explicit": explicit,
                 "cooldown_sec": cooldown_sec,
@@ -1899,54 +3594,125 @@ def build_sfx_events(
             }
         )
 
-    # 1. 显式内容点睛 SFX（由导演按台词内容精准指定，优先级最高；支持 name/sfx 键、项目 assets/sfx/ stem 或显式 path）
+    # 1. 显式内容点睛 SFX（支持 recipe / steps 微爆发 / layers 复合层 / peak 对齐 / 旧版 volume 兼容）
     explicit_times: list[float] = []
     for c_idx, cue in enumerate(audio_cfg.get("sfx_cues") or []):
-        cname = str(cue.get("name") or cue.get("sfx") or "").strip()
-        cpath_raw = str(cue.get("path") or cue.get("file") or "").strip()
-        ct = float(cue.get("t", 0.0))
-        resolved_custom = _resolve_custom_sfx_file(cpath_raw, project_dir) if cpath_raw else None
-        if resolved_custom is None and cname and cname not in assets:
-            resolved_custom = _resolve_custom_sfx_file(cname, project_dir)
+        expanded = _expand_cue_to_primitives(cue, cue_idx=c_idx, assets=assets, project_dir=project_dir)
+        for item in expanded:
+            ct = float(item["anchor_t"])
+            cname = str(item["name"]).strip()
+            cpath_raw = str(item["path_raw"]).strip()
+            resolved_custom = _resolve_custom_sfx_file(cpath_raw, project_dir) if cpath_raw else None
+            if resolved_custom is None and cname and cname not in assets:
+                resolved_custom = _resolve_custom_sfx_file(cname, project_dir)
 
-        if resolved_custom is not None:
-            label = cname if (cname and "/" not in cname and "\\" not in cname) else resolved_custom.stem
-            explicit_times.append(ct)
-            push(
-                ct,
-                label,
-                min(1.10, float(cue.get("gain", 0.95))),
-                f"cue_{c_idx}_{label}",
-                explicit=True,
-                explicit_path=resolved_custom,
-            )
-        elif cname in assets:
-            explicit_times.append(ct)
-            # 即使显式指定了 pop_card，也升级为温润 wood_tap 避免廉价电子感
-            mapped = "wood_tap" if (policy != "legacy" and cname == "pop_card") else cname
-            push(
-                ct,
-                mapped,
-                min(1.10, float(cue.get("gain", 0.95))),
-                f"cue_{c_idx}_{mapped}",
-                explicit=True,
-                cooldown_sec=1.4 if mapped == "strike_slash" else None,
-            )
+            if resolved_custom is not None:
+                label = cname if (cname and "/" not in cname and "\\" not in cname) else resolved_custom.stem
+                explicit_times.append(ct)
+                push(
+                    ct,
+                    label,
+                    min(1.10, float(item["rel_gain"])),
+                    item["reason"],
+                    explicit=True,
+                    explicit_path=resolved_custom,
+                    align=item["align"],
+                    lead_ms=item["lead_ms"],
+                    pan=item["pan"],
+                    rate=item["rate"],
+                    band=item["band"],
+                    group_id=item["group_id"],
+                    burst=item["burst"],
+                    compound=item["compound"],
+                    allow_zero=True,
+                    legacy_volume=item["legacy_volume"],
+                )
+            elif cname in assets:
+                explicit_times.append(ct)
+                mapped = "wood_tap" if (policy != "legacy" and cname == "pop_card") else cname
+                push(
+                    ct,
+                    mapped,
+                    min(1.10, float(item["rel_gain"])),
+                    item["reason"],
+                    explicit=True,
+                    cooldown_sec=1.4 if mapped == "strike_slash" else None,
+                    align=item["align"],
+                    lead_ms=item["lead_ms"],
+                    pan=item["pan"],
+                    rate=item["rate"],
+                    band=item["band"],
+                    group_id=item["group_id"],
+                    burst=item["burst"],
+                    compound=item["compound"],
+                    allow_zero=True,
+                    legacy_volume=item["legacy_volume"],
+                )
 
     def _near_explicit(t: float, window: float = 0.75) -> bool:
         return any(abs(t - et) < window for et in explicit_times)
 
-    # 2. 原生真实媒体轨 media_clips（按真实素材语义匹配极轻质感过渡）
-    for m_idx, clip in enumerate(storyboard.get("media_clips") or []):
+    # 1b. 契约 X5 自动推导（7 大新原语 + enter_transition），以显式 cue 优先避免重复
+    x5_derived_times: list[float] = []
+    for d_idx, dcue in enumerate(derive_motion_cues(storyboard, duration=duration, pause_windows=pause_windows)):
+        dt = float(dcue.get("t", 0.0))
+        if _near_explicit(dt, 0.45):
+            continue
+        expanded = _expand_cue_to_primitives(dcue, cue_idx=1000 + d_idx, assets=assets, project_dir=project_dir)
+        for item in expanded:
+            cname = str(item["name"]).strip()
+            if cname not in assets:
+                continue
+            ct = float(item["anchor_t"])
+            x5_derived_times.append(ct)
+            push(
+                ct,
+                cname,
+                min(1.05, float(item["rel_gain"])),
+                item["reason"],
+                explicit=False,
+                priority_bonus=3,
+                align=item["align"],
+                lead_ms=item["lead_ms"],
+                pan=item["pan"],
+                rate=item["rate"],
+                band=item["band"],
+                group_id=item["group_id"],
+                burst=item["burst"],
+                compound=item["compound"],
+                allow_zero=True,
+                allow_negative_preroll=False,
+            )
+
+    def _near_explicit_or_x5(t: float, window: float = 0.65) -> bool:
+        return _near_explicit(t, window) or any(abs(t - xt) < window for xt in x5_derived_times)
+
+    # 2. 原生真实媒体轨 media_clips（<1s 框内快速换图强制降级为 micro_tick，严禁 Whoosh）
+    raw_clips = sorted(
+        [c for c in (storyboard.get("media_clips") or []) if isinstance(c, dict)],
+        key=lambda c: float(c.get("start", 0.0)),
+    )
+    prev_clip_st = -99.0
+    for m_idx, clip in enumerate(raw_clips):
         st = float(clip.get("start", 0.0))
-        if st < 0.35 or _near_explicit(st, 0.8):
+        clip_gap = st - prev_clip_st
+        prev_clip_st = st
+        if st < 0.35 or _near_explicit_or_x5(st, 0.65):
             continue
         layout = str(clip.get("layout", "full"))
         mtype = str(clip.get("media_type", "photo"))
         mood = _mood_at_time(bgm_plan, st)
+        # 克制铁律 #6：框内快速换图（< 1.0s/张）只允许 micro_tick，严禁 Whoosh
+        if clip_gap < 1.0 and layout != "ambient_bg":
+            tick_slot = "clock_tick" if "clock_tick" in assets else "micro_pop_soft"
+            push(st, tick_slot, 0.36, f"media_{m_idx}_rapid_micro_tick", align="peak", lead_ms=-10.0, band="air")
+            continue
         if layout == "full" and mtype == "video":
             snd = "warm_swell" if mood == "warm_story" else "swoosh_reverse"
             push(st, snd, 0.82, f"media_{m_idx}_video_full", priority_bonus=2)
+        elif layout in ("framed_center", "framed_left", "framed_right", "split_left", "split_right", "editorial_float", "device_phone"):
+            snd = "air_slide_soft" if "air_slide_soft" in assets else "whoosh_cut"
+            push(st, snd, 0.62, f"media_{m_idx}_framed_glide", priority_bonus=1, align="peak", lead_ms=-15.0, band="side")
         elif layout == "overlay" and mtype == "receipt":
             push(st, "paper_rustle", 0.78, f"media_{m_idx}_receipt_overlay", priority_bonus=2)
         elif layout == "right_panel":
@@ -1972,13 +3738,13 @@ def build_sfx_events(
         prev_zoom = float(person_kfs[i - 1].get("zoom", 1.0))
         if policy != "legacy":
             if cur_mode == prev_mode:
-                if is_ultra and cur_zoom > prev_zoom + 0.05 and t - last_cam_sfx_t >= 1.8 and not _near_explicit(t, 0.5):
+                if is_ultra and cur_zoom > prev_zoom + 0.05 and t - last_cam_sfx_t >= 1.8 and not _near_explicit_or_x5(t, 0.5):
                     push(t, "whip_pan", 0.68, f"person_punch_zoom_{i}", cooldown_sec=1.6)
                     last_cam_sfx_t = t
                 continue
             if cur_mode == "full" and not is_ultra:
                 continue
-            if t - last_cam_sfx_t < cam_cd or _near_explicit(t, 0.65):
+            if t - last_cam_sfx_t < cam_cd or _near_explicit_or_x5(t, 0.65):
                 continue
             mood = _mood_at_time(bgm_plan, t)
             snd = "warm_swell" if mood == "warm_story" else ("whip_pan" if is_rich and cam_alt % 2 == 0 else ("whoosh_cut" if cam_alt % 2 == 0 else "swoosh_reverse"))
@@ -1988,12 +3754,21 @@ def build_sfx_events(
         else:
             push(t, "whoosh_cut", 0.78, f"person_{cur_mode}")
 
-    # 4. 叙事场景与内容关键转折（支持 42 套视觉模板专属材质音色映射）
+    # 4. 叙事场景与内容关键转折（兼容 57+ 旧模板与新 7 大语法原语）
     scenes = storyboard.get("scenes") or []
     last_scene_enter_t = -99.0
     enter_cycle = ("wood_tap", "soft_thud", "swoosh_reverse", "glass_ting", "page_flip", "pen_click")
     enter_cycle_idx = 0
     enter_gap_min = 0.75 if is_ultra else (2.0 if is_rich else 6.0)
+    x5_templates = {
+        "kinetic_stamp_pop",
+        "card_stack_3d",
+        "card_flip_reveal",
+        "framed_media_callout",
+        "parallax_wall_hero",
+        "timeline_graph_flow",
+        "asymmetric_focus_morph",
+    }
 
     tpl_enter_map: dict[str, str] = {
         "quote": "highlight_chime",
@@ -2032,6 +3807,12 @@ def build_sfx_events(
         data = sc.get("data") or {}
         mood = _mood_at_time(bgm_plan, st)
 
+        if bool(sc.get("sfx_silence")) or (isinstance(data, dict) and bool(data.get("sfx_silence"))):
+            continue
+        # 新 7 大语法原语已由契约 X5 derive_motion_cues 精准编排，除非显式声明 scene.sfx 文件路径，否则不叠加机械入场音
+        if tpl in x5_templates and not (isinstance(sc.get("sfx"), str) and sc.get("sfx") not in ("", "none")):
+            continue
+
         if tpl == "chapter_bumper":
             push(st, "bumper_hit", 0.98, f"scene_{idx}_bumper", priority_bonus=3)
             last_scene_enter_t = st
@@ -2039,7 +3820,7 @@ def build_sfx_events(
 
         # 4a. 场景入场
         custom_sfx = sc.get("sfx")
-        if custom_sfx != "none" and not _near_explicit(st, 0.55 if is_rich else 0.7):
+        if custom_sfx != "none" and not _near_explicit_or_x5(st, 0.55 if is_rich else 0.7):
             chosen_enter: str | None = None
             chosen_enter_path: Path | None = None
             if isinstance(custom_sfx, str) and custom_sfx not in assets:
@@ -2095,7 +3876,6 @@ def build_sfx_events(
                 has_semantic_inside = True
             rows = [float(x) for x in (data.get("rows_at") or [])]
             if rows:
-                # 仅点首行入库，不再每行嘀嘀嘀
                 push(rows[0], "tick_roll", 0.72, f"scene_{idx}_row_first")
                 if len(rows) >= 3:
                     push(rows[-1], "wood_tap", 0.72, f"scene_{idx}_row_last")
@@ -2116,7 +3896,6 @@ def build_sfx_events(
 
         elif tpl in ("chat_battle", "social_feed_sim"):
             beats = [float(x) for x in (data.get("beats") or [])]
-            # 聊天模拟只对最多 3 条间隔 >= 1.5s 的核心气泡配轻柔水滴音
             last_msg_t = -99.0
             msg_cnt = 0
             for k, r in enumerate(beats):
@@ -2129,7 +3908,6 @@ def build_sfx_events(
                 push(float(data["strike_at"]), "strike_slash", 0.90, f"scene_{idx}_chat_strike", priority_bonus=2)
 
         elif tpl == "letter_ui":
-            # 温情信件幕：只给展信翻纸 + 终局印章暖托，彻底消除 7 声塑料 pop_card
             if data.get("letter_at") is not None and not _near_explicit(float(data["letter_at"]), 0.6):
                 push(float(data["letter_at"]), "paper_rustle", 0.86, f"scene_{idx}_letter_open", priority_bonus=2)
             if data.get("stamp_at") is not None and not _near_explicit(float(data["stamp_at"]), 0.6):
@@ -2207,7 +3985,6 @@ def build_sfx_events(
                 has_semantic_inside = True
 
         else:
-            # 通用/定制模板：优先识别语义时间点（strike / snap / letter / seal / roll）
             for k_name in ("strike_at", "strike1_at", "strike2_at"):
                 v = data.get(k_name)
                 if isinstance(v, (int, float)) and not _near_explicit(float(v), 0.5):
@@ -2220,7 +3997,6 @@ def build_sfx_events(
                 push(float(data["roll_at"]), "tick_roll", 0.70, f"scene_{idx}_roll")
                 has_semantic_inside = True
 
-            # 常规 beats/reveal_at/active_at/anim_at：支持 curated / rich / ultra 三档密度
             if policy == "legacy":
                 step_sfx = str(sc.get("step_sfx", "wood_tap"))
                 if step_sfx not in assets:
@@ -2264,46 +4040,89 @@ def build_sfx_events(
                             if adapted:
                                 push(pt, adapted, 0.72, f"scene_{idx}_accent_{p_i}")
 
-    # 5. 防撞 + 同音冷却 + 三档密度门控（curated / rich / ultra）
+    # 5. 防撞 + 同音冷却 + 微爆发/复合层豁免 + 并发与长尾重叠护栏
     min_gap = 0.20 if policy == "legacy" else (0.24 if is_ultra else (0.38 if is_rich else 0.65))
     explicit_min_gap = 0.22 if is_ultra else 0.35
     default_same_cooldown = 0.8 if policy == "legacy" else (1.3 if is_ultra else (2.4 if is_rich else 4.5))
 
-    # 高优先级优先占位
-    candidates.sort(key=lambda item: (-item["priority"], item["time"]))
+    candidates.sort(key=lambda item: (-item["priority"], item["anchor_time"], item["time"]))
     selected: list[dict[str, Any]] = []
 
     for item in candidates:
-        t = item["time"]
+        t_anchor = item["anchor_time"]
+        t_place = item["time"]
         name = item["name"]
         is_exp = bool(item["explicit"])
-        gap_need = explicit_min_gap if is_exp else min_gap
+        is_burst = bool(item.get("burst"))
+        is_compound = bool(item.get("compound"))
+        grp = item.get("group_id")
 
-        # 全局时间间隔防撞
-        if any(abs(t - kept["time"]) < gap_need for kept in selected):
-            continue
+        # 同组微爆发 (burst_group) 或复合层 (compound) 豁免全局 min_gap 与 same_cd
+        same_group_bypass = bool(grp and (is_burst or is_compound))
 
-        # 同类音效防机械复读冷却（显式指定且带专用冷却的除外）
-        same_cd = item["cooldown_sec"] if item["cooldown_sec"] is not None else (1.4 if is_exp else default_same_cooldown)
-        if any(kept["name"] == name and abs(t - kept["time"]) < same_cd for kept in selected):
-            continue
+        if not same_group_bypass:
+            gap_need = explicit_min_gap if is_exp else min_gap
+            if any(abs(t_anchor - kept["anchor_time"]) < gap_need for kept in selected):
+                continue
+            same_cd = item["cooldown_sec"] if item["cooldown_sec"] is not None else (1.4 if is_exp else default_same_cooldown)
+            if any(kept["name"] == name and abs(t_anchor - kept["anchor_time"]) < same_cd for kept in selected):
+                continue
+        else:
+            # 即便是微爆发组，也对组外无关低优事件保持并发约束（同组内部全额放行）
+            if is_burst:
+                same_grp_count = sum(1 for kept in selected if kept.get("group_id") == grp)
+                if same_grp_count >= 7:  # 至多 1 entry + 6 burst steps
+                    continue
+
+        # 并发护栏：任意 100ms 窗口内非同一 compound 组最多 2 个同时发声
+        if not is_compound:
+            concurrent = [
+                kept for kept in selected
+                if abs(t_place - kept["time"]) < 0.10 and not (grp and kept.get("group_id") == grp)
+            ]
+            if len(concurrent) >= 2:
+                continue
+
+        # 长尾护栏：禁止两段长尾音在 0.65s 内相互叠糊（同 compound 组除外）
+        if name in _LONG_TAIL_SFX and not is_compound:
+            if any(
+                kept["name"] in _LONG_TAIL_SFX
+                and abs(t_place - kept["time"]) < 0.65
+                and not (grp and kept.get("group_id") == grp)
+                for kept in selected
+            ):
+                continue
 
         selected.append(item)
 
-    # 6. 非 legacy 模式按档位施加节奏上限（curated: 18/min, rich: 45/min, ultra: 80/min）
+    # 6. 非 legacy 模式按簇（cluster）施加密度预算（同一 burst/compound 组计作 1 簇）
     if policy != "legacy":
-        per_min_cap = 80.0 if is_ultra else (45.0 if is_rich else 18.0)
-        max_total = max(6, int(round(duration / 60.0 * per_min_cap)))
-        if len(selected) > max_total:
-            must_keep = [e for e in selected if e["explicit"] or e["name"] in ("bumper_hit", "riser_hit", "stamp_slam", "camera_shutter")]
-            optional = [e for e in selected if e not in must_keep]
-            optional.sort(key=lambda item: (-item["priority"], item["time"]))
-            remain = max(0, max_total - len(must_keep))
-            selected = must_keep + optional[:remain]
+        per_min_cap = 80.0 if is_ultra else (45.0 if is_rich else 22.0)
+        max_clusters = max(6, int(round(duration / 60.0 * per_min_cap)))
 
-    selected.sort(key=lambda item: item["time"])
+        def _cluster_key(ev: dict[str, Any], idx_k: int) -> str:
+            return str(ev["group_id"]) if ev.get("group_id") else f"solo_{idx_k}"
 
-    # 7. 为每次出现写入 occurrence 索引（供混音阶段做 Round-Robin 物理微变体）
+        cluster_map: dict[str, list[dict[str, Any]]] = {}
+        for k_i, ev in enumerate(selected):
+            ck = _cluster_key(ev, k_i)
+            cluster_map.setdefault(ck, []).append(ev)
+
+        if len(cluster_map) > max_clusters:
+            must_keys = {
+                ck
+                for ck, evs in cluster_map.items()
+                if any(e["explicit"] or e["name"] in ("bumper_hit", "riser_hit", "stamp_slam", "camera_shutter") for e in evs)
+            }
+            opt_keys = [ck for ck in cluster_map.keys() if ck not in must_keys]
+            opt_keys.sort(key=lambda ck: (-max(e["priority"] for e in cluster_map[ck]), min(e["anchor_time"] for e in cluster_map[ck])))
+            remain = max(0, max_clusters - len(must_keys))
+            keep_keys = must_keys | set(opt_keys[:remain])
+            selected = [e for ck in keep_keys for e in cluster_map[ck]]
+
+    selected.sort(key=lambda item: (item["time"], item["anchor_time"]))
+
+    # 7. 写入 occurrence 索引与完整峰值对齐元数据
     occ_counter: Counter[str] = Counter()
     cleaned: list[dict[str, Any]] = []
     for item in selected:
@@ -2312,9 +4131,22 @@ def build_sfx_events(
         cleaned.append(
             {
                 "time": item["time"],
+                "anchor_time": item["anchor_time"],
+                "trim_start_sec": item["trim_start_sec"],
+                "peak_time_sec": item["peak_time_sec"],
+                "align": item["align"],
+                "lead_ms": item["lead_ms"],
+                "effective_peak_offset_ms": item["effective_peak_offset_ms"],
                 "name": item["name"],
                 "path": item["path"],
                 "gain": item["gain"],
+                "pan": item["pan"],
+                "rate": item["rate"],
+                "band": item["band"],
+                "group_id": item["group_id"],
+                "burst": item["burst"],
+                "compound": item["compound"],
+                "legacy_volume": item["legacy_volume"],
                 "occurrence": occ,
                 "reason": item["reason"],
             }
@@ -2336,17 +4168,180 @@ def _compute_voice_activity(voice_stereo: np.ndarray, sr: int) -> np.ndarray:
 
     # 自适应锚定在人声真实电平（不再写死绝对阈值，兼容不同响度）
     p90 = float(np.percentile(block_rms, 90)) if len(block_rms) else 0.15
-    low_t = max(0.015, p90 * 0.18)
-    high_t = max(low_t + 0.03, p90 * 0.65)
+    low_t = max(0.012, p90 * 0.16)
+    high_t = max(low_t + 0.025, p90 * 0.62)
     active = np.clip((block_rms - low_t) / (high_t - low_t), 0.0, 1.0)
 
     smoothed = np.empty_like(active)
     cur = 0.0
     for i, val in enumerate(active):
-        alpha = 0.55 if val > cur else 0.12
+        alpha = 0.58 if val > cur else 0.16
         cur = cur + (float(val) - cur) * alpha
         smoothed[i] = cur
     return np.repeat(smoothed, win)[:n].astype(np.float32)
+
+
+def _detect_voice_pauses(voice_stereo: np.ndarray, sr: int = SAMPLE_RATE, min_dur: float = 0.25) -> list[tuple[float, float]]:
+    """从人声活跃度包络中提取连续停顿区间 [(start_s, end_s), ...]。"""
+    n = len(voice_stereo)
+    if n == 0:
+        return []
+    hop = max(1, int(0.010 * sr))  # 10ms 分辨率
+    mono = np.mean(voice_stereo, axis=1).astype(np.float64)
+    n_blk = n // hop
+    if n_blk == 0:
+        return []
+    blks = mono[: n_blk * hop].reshape((n_blk, hop))
+    rms = np.sqrt(np.mean(blks * blks, axis=1))
+    p90 = float(np.percentile(rms, 90)) if len(rms) else 0.15
+    if p90 < 0.005:
+        return [(0.0, n / float(sr))]
+    thr = max(0.012, p90 * 0.18)
+    quiet = rms < thr
+
+    pauses: list[tuple[float, float]] = []
+    in_q = False
+    q0 = 0
+    for i, is_q in enumerate(quiet):
+        if is_q and not in_q:
+            in_q = True
+            q0 = i
+        elif not is_q and in_q:
+            dur = (i - q0) * (hop / float(sr))
+            if dur >= min_dur:
+                pauses.append((round(q0 * hop / float(sr), 3), round(i * hop / float(sr), 3)))
+            in_q = False
+    if in_q:
+        dur = (n_blk - q0) * (hop / float(sr))
+        if dur >= min_dur:
+            pauses.append((round(q0 * hop / float(sr), 3), round(n / float(sr), 3)))
+    return pauses
+
+
+def compute_lookahead_ducking_envelope(
+    voice_stereo: np.ndarray,
+    sr: int = SAMPLE_RATE,
+    base_vol: float = 1.0,
+    *,
+    lookahead_ms: float = 40.0,
+    attack_ms: float = 35.0,
+    short_release_ms: float = 180.0,
+    long_release_ms: float = 280.0,
+    fade_in_sec: float = 0.15,
+    fade_out_sec: float = 1.2,
+    return_showreel_mask: bool = False,
+) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
+    """前瞻式非对称动态闪避（40ms 前瞻 / 35ms 起压 / 三档停顿抬升 + >=1.5s 展示段释放 Vocal Pocket）。
+
+    停顿抬升分档（对标 V1/V2/V3/V5）：
+    - 0.25–0.45s（短气口）：+4.0 dB（+3.5~4.5dB）
+    - 0.45–1.00s（章节/新闻停顿）：+7.5 dB（+6.0~9.5dB）
+    - 1.00–1.50s（长呼吸段）：+9.5 dB
+    - >= 1.50s（纯展示/Showreel 间奏）：+12.0 dB（+10~14dB）+ 同步淡除人声频段挖槽
+    """
+    n = len(voice_stereo)
+    if n == 0:
+        empty = np.ones((0, 1), dtype=np.float32) * base_vol
+        return (empty, np.zeros((0, 1), dtype=np.float32)) if return_showreel_mask else empty
+
+    hop = max(1, int(0.010 * sr))  # 10ms 控制率
+    dt_ms = hop * 1000.0 / float(sr)
+    n_blk = int(math.ceil(n / float(hop)))
+    pad_n = n_blk * hop - n
+    mono = np.mean(voice_stereo, axis=1).astype(np.float64)
+    if pad_n > 0:
+        mono = np.pad(mono, (0, pad_n))
+    rms = np.sqrt(np.mean(mono.reshape((n_blk, hop)) ** 2, axis=1))
+
+    p90 = float(np.percentile(rms, 90)) if len(rms) else 0.15
+    if p90 < 0.005:
+        # 零旁白纯音乐展示模式
+        env = np.ones((n, 1), dtype=np.float32) * float(base_vol)
+        sr_mask = np.ones((n, 1), dtype=np.float32)
+        return (env, sr_mask) if return_showreel_mask else env
+
+    low_t = max(0.012, p90 * 0.16)
+    high_t = max(low_t + 0.025, p90 * 0.58)
+    raw_active = np.clip((rms - low_t) / (high_t - low_t), 0.0, 1.0)
+
+    # 40ms 前瞻：把人声活跃信号提前移位，使 BGM 在第一个辅音字头前 40ms 就先压下去
+    la_blks = max(1, int(round(lookahead_ms / dt_ms)))
+    lookahead_active = np.copy(raw_active)
+    for k in range(1, la_blks + 1):
+        lookahead_active[:-k] = np.maximum(lookahead_active[:-k], raw_active[k:])
+
+    # 识别连续静音停顿段并按时长赋予分档目标抬升（dB）
+    quiet = lookahead_active < 0.22
+    target_boost_db = np.zeros(n_blk, dtype=np.float64)
+    target_rel_ms = np.full(n_blk, short_release_ms, dtype=np.float64)
+    showreel_blk = np.zeros(n_blk, dtype=np.float64)
+
+    i = 0
+    while i < n_blk:
+        if not quiet[i]:
+            i += 1
+            continue
+        j = i
+        while j < n_blk and quiet[j]:
+            j += 1
+        dur_s = (j - i) * (dt_ms / 1000.0)
+        if dur_s >= 1.50:
+            target_boost_db[i:j] = 12.0
+            target_rel_ms[i:j] = long_release_ms
+            showreel_blk[i:j] = 1.0
+        elif dur_s >= 1.00:
+            target_boost_db[i:j] = 9.5
+            target_rel_ms[i:j] = long_release_ms
+            showreel_blk[i:j] = 0.5
+        elif dur_s >= 0.45:
+            target_boost_db[i:j] = 7.5
+            target_rel_ms[i:j] = 0.5 * (short_release_ms + long_release_ms)
+        elif dur_s >= 0.25:
+            target_boost_db[i:j] = 4.0
+            target_rel_ms[i:j] = short_release_ms
+        # < 0.25s 微停顿保持 0 dB，防止抽搐泵浦
+        i = j
+
+    target_lin = 10.0 ** (target_boost_db / 20.0)
+    alpha_att = 1.0 - math.exp(-dt_ms / max(5.0, attack_ms))
+
+    sm_lin = np.empty(n_blk, dtype=np.float64)
+    sm_sr = np.empty(n_blk, dtype=np.float64)
+    cur = float(target_lin[0])
+    cur_sr = float(showreel_blk[0])
+    for idx_b in range(n_blk):
+        tgt = float(target_lin[idx_b])
+        if tgt < cur:
+            # 人声到来 -> 快速起压 35ms
+            cur = cur + (tgt - cur) * alpha_att
+        else:
+            # 进入停顿 -> 按短/长停顿平滑释放 180 / 280ms
+            alpha_rel = 1.0 - math.exp(-dt_ms / max(20.0, float(target_rel_ms[idx_b])))
+            cur = cur + (tgt - cur) * alpha_rel
+        sm_lin[idx_b] = cur
+
+        sr_t = float(showreel_blk[idx_b])
+        sr_alpha = alpha_att if sr_t < cur_sr else (1.0 - math.exp(-dt_ms / max(40.0, long_release_ms)))
+        cur_sr = cur_sr + (sr_t - cur_sr) * sr_alpha
+        sm_sr[idx_b] = cur_sr
+
+    # 线性插值回采样级包络（完全无阶梯拉链噪声）
+    x_blk = np.arange(n_blk, dtype=np.float64) * hop
+    x_smp = np.arange(n, dtype=np.float64)
+    env = (np.interp(x_smp, x_blk, sm_lin) * float(base_vol)).astype(np.float32)
+    sr_mask = np.interp(x_smp, x_blk, sm_sr).astype(np.float32)
+
+    fi = min(n, int(max(0.0, fade_in_sec) * sr))
+    if fi > 1:
+        env[:fi] *= np.linspace(0.35, 1.0, fi, dtype=np.float32)
+    fo = min(n, int(max(0.0, fade_out_sec) * sr))
+    if fo > 1:
+        t_out = np.linspace(0.0, np.pi / 2.0, fo, dtype=np.float32)
+        env[-fo:] *= np.cos(t_out)
+
+    if return_showreel_mask:
+        return env[:, None], sr_mask[:, None]
+    return env[:, None]
 
 
 def _compute_ducking_envelope(
@@ -2355,22 +4350,58 @@ def _compute_ducking_envelope(
     base_vol: float,
     idle_boost: float = 1.35,
 ) -> np.ndarray:
-    """根据增强后的人声包络计算 BGM 自适应闪避增益曲线。"""
-    n = len(voice_stereo)
-    if n == 0:
-        return np.ones((0, 1), dtype=np.float32) * base_vol
+    """根据增强后的人声包络计算 BGM 自适应闪避增益曲线（已升级为前瞻式分档停顿闪避）。"""
+    return compute_lookahead_ducking_envelope(voice_stereo, sr, base_vol=base_vol)
 
-    activity = _compute_voice_activity(voice_stereo, sr)
-    env = (base_vol * (idle_boost - (idle_boost - 1.0) * activity)).astype(np.float32)
 
-    fi = min(n, int(0.45 * sr))
-    if fi > 0:
-        env[:fi] *= np.linspace(0.25, 1.0, fi, dtype=np.float32)
-    fo = min(n, int(1.5 * sr))
-    if fo > 0:
-        t_out = np.linspace(0.0, np.pi / 2.0, fo, dtype=np.float32)
-        env[-fo:] *= np.cos(t_out)
-    return env[:, None]
+def _write_bgm_credits_file(
+    out_dir: Path,
+    bgm_plan: list[dict[str, Any]],
+    custom_dir: Path = ASSETS_AUDIO_CUSTOM_DIR,
+) -> Path | None:
+    """汇总本片所用 CC-BY 真实 BGM 的署名信息并输出 output/credits.txt。"""
+    manifest_p = custom_dir / "manifest.json"
+    meta_by_file: dict[str, dict[str, Any]] = {}
+    if manifest_p.is_file():
+        try:
+            rows = json.loads(manifest_p.read_text(encoding="utf-8"))
+            if isinstance(rows, list):
+                for r in rows:
+                    if isinstance(r, dict):
+                        if r.get("file"):
+                            meta_by_file[str(r["file"])] = r
+                        if r.get("slot"):
+                            meta_by_file[str(r["slot"])] = r
+        except Exception:
+            pass
+
+    lines: list[str] = ["# Audio & BGM Credits (Auto-AiVidio)", ""]
+    seen: set[str] = set()
+    for seg in bgm_plan:
+        p = Path(str(seg.get("path") or ""))
+        if not p.name or p.name in seen:
+            continue
+        seen.add(p.name)
+        info = meta_by_file.get(p.name) or meta_by_file.get(p.stem)
+        if info and not seg.get("is_synth_fallback"):
+            title = info.get("title") or p.stem
+            artist = info.get("artist") or "Unknown"
+            lic = info.get("license") or "CC-BY 3.0"
+            src_url = info.get("source_url") or ""
+            lines.append(f"- BGM [{info.get('slot', p.stem)}]: \"{title}\" by {artist} | License: {lic}")
+            if src_url:
+                lines.append(f"  Source: {src_url}")
+        elif seg.get("is_synth_fallback"):
+            lines.append(f"- BGM [{p.stem}]: Auto-AiVidio built-in synth fallback ({p.name})")
+        else:
+            lines.append(f"- BGM [{p.stem}]: Local custom track ({p.name})")
+
+    if len(lines) <= 2:
+        return None
+    credits_path = out_dir / "credits.txt"
+    credits_path.parent.mkdir(parents=True, exist_ok=True)
+    credits_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return credits_path
 
 
 def render_mixed_audio(
@@ -2382,13 +4413,17 @@ def render_mixed_audio(
     export_stems: bool = True,
     project_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """将自适应降噪人声 + 挖槽闪避多情绪 BGM + 人声优先让位拟真微音效混合输出为 48kHz WAV，并可选同步导出三路独立分轨。"""
+    """将自适应降噪人声 + 前瞻闪避真实多段 BGM + 峰值对齐宽声场微音效混合输出，并执行 EBU R128 响度闭环校准。"""
     ensure_default_audio_assets()
     eff_project_dir = Path(project_dir) if project_dir is not None else (cut_video_path.parent if cut_video_path.is_file() else None)
     if voice_out_path is None:
         voice_out_path = out_wav_path.parent / "assets" / "voice_mastered.wav"
 
     audio_cfg = storyboard.get("audio") or {}
+    meta_audio = ((storyboard.get("meta") or {}).get("audio") or {}) if isinstance(storyboard.get("meta"), dict) else {}
+    master_profile = str(audio_cfg.get("master_profile") or meta_audio.get("master_profile") or "viral_explainer").lower().strip()
+    prof_spec = MASTER_PROFILES.get(master_profile, MASTER_PROFILES["viral_explainer"])
+
     voice, voice_metrics = extract_mastered_voice(
         cut_video_path,
         out_voice_wav=voice_out_path,
@@ -2398,18 +4433,26 @@ def render_mixed_audio(
     )
     actual_dur = len(voice) / SAMPLE_RATE
     voice_activity = _compute_voice_activity(voice, SAMPLE_RATE)
+    pause_windows = _detect_voice_pauses(voice, SAMPLE_RATE, min_dur=0.25)
     mix = voice.copy()
 
-    # 1. BGM 总线（人声频段挖槽 + 温和自适应闪避，音量自动压在安全铺底区间）
-    bgm_plan = resolve_bgm_plan(storyboard, actual_dur)
+    # 1. BGM 总线（custom 真实曲目优先 + 智能切点吸附 + 段落能量/声场宽度 + 40ms 前瞻分档闪避 + 展示段释放挖槽）
+    bgm_plan = resolve_bgm_plan(storyboard, actual_dur, pause_windows=pause_windows)
     bgm_enabled = len(bgm_plan) > 0
+    any_synth_fallback = any(bool(seg.get("is_synth_fallback")) for seg in bgm_plan)
     bgm_vol = float(audio_cfg.get("bgm_volume", 0.14))
+    bgm_fade_in_sec = float(audio_cfg.get("bgm_fade_in_sec", meta_audio.get("bgm_fade_in_sec", 0.15)))
     bgm_ducked = np.zeros_like(mix, dtype=np.float32)
 
     if bgm_enabled:
-        bgm_bus = np.zeros_like(mix, dtype=np.float32)
+        bgm_bus_raw = np.zeros_like(mix, dtype=np.float32)
         xfade_sec = float(audio_cfg.get("bgm_crossfade_sec", 1.2))
         xfade_n = max(1, int(round(xfade_sec * SAMPLE_RATE)))
+        # 根据档位标定口播活跃期 BGM 相对人声基准（viral_explainer -15..-17dB / editorial_cinema -18..-21dB）
+        voice_mono_rms = float(np.sqrt(np.mean(voice[:, 0] ** 2)))
+        target_under_db = float(prof_spec.get("bgm_under_voice_db", -16.0))
+        profile_bgm_scale = float(10.0 ** ((target_under_db + 16.0) / 20.0)) if target_under_db < 0 else 1.0
+
         for idx_b, seg in enumerate(bgm_plan):
             seg_path = Path(seg["path"])
             if not seg_path.is_file():
@@ -2424,47 +4467,90 @@ def render_mixed_audio(
                 continue
             reps = int(np.ceil(seg_n / len(loop_arr)))
             tiled = np.tile(loop_arr, (reps, 1))[:seg_n].astype(np.float32)
-            # 轻度收敛过高 bgm_volume，防止背景音乐和底噪浑在一起抢人声
-            seg_vol = min(0.18, float(seg["volume"]) * 0.78)
+
+            # 按段落 stereo_width (0.45-1.15) 塑造声场宽度弧线
+            sw = float(seg.get("stereo_width", 1.0))
+            if abs(sw - 1.0) > 1e-3:
+                tiled = _apply_stereo_width(tiled, sw)
+
+            # 按真实 RMS 轻微归一化 BGM 曲目，避免不同真实曲目原始响度差异导致铺底忽大忽小
+            seg_rms = float(np.sqrt(np.mean(tiled * tiled)) + 1e-9)
+            norm_scale = float(np.clip(0.16 / seg_rms, 0.45, 2.0)) if voice_mono_rms > 0.005 else 1.0
+            energy_mult = BGM_SECTION_ENERGY_GAIN.get(str(seg.get("section_energy", "body")), 1.0)
+            seg_vol = min(0.24, float(seg["volume"]) * norm_scale * profile_bgm_scale * energy_mult)
+
             env_seg = np.ones((seg_n, 1), dtype=np.float32) * seg_vol
-            fi = min(seg_n // 3, xfade_n if idx_b > 0 else int(0.45 * SAMPLE_RATE))
-            fo = min(seg_n // 3, xfade_n if idx_b < len(bgm_plan) - 1 else int(1.5 * SAMPLE_RATE))
+            fi = min(seg_n // 3, xfade_n if idx_b > 0 else int(max(0.05, bgm_fade_in_sec) * SAMPLE_RATE))
+            fo = min(seg_n // 3, xfade_n if idx_b < len(bgm_plan) - 1 else int(1.2 * SAMPLE_RATE))
             if fi > 1:
                 env_seg[:fi] *= np.linspace(0.0, 1.0, fi, dtype=np.float32)[:, None]
             if fo > 1:
                 env_seg[-fo:] *= np.cos(np.linspace(0.0, np.pi / 2.0, fo, dtype=np.float32))[:, None]
-            bgm_bus[s0:s1] += tiled * env_seg
+            bgm_bus_raw[s0:s1] += tiled * env_seg
 
-        bgm_bus = _apply_vocal_pocket_eq(bgm_bus, SAMPLE_RATE)
-        duck_norm = _compute_ducking_envelope(voice, SAMPLE_RATE, base_vol=1.0, idle_boost=1.32)
-        bgm_ducked = (bgm_bus * duck_norm).astype(np.float32)
+        bgm_bus_pocket = _apply_vocal_pocket_eq(bgm_bus_raw, SAMPLE_RATE)
+        duck_norm, showreel_mask = compute_lookahead_ducking_envelope(
+            voice,
+            SAMPLE_RATE,
+            base_vol=1.0,
+            fade_in_sec=bgm_fade_in_sec,
+            return_showreel_mask=True,
+        )
+        # 在 >=1.5s 纯展示间奏窗口中平滑淡除 Vocal Pocket 挖槽，还原本真全频音乐质感
+        bgm_blended = bgm_bus_pocket * (1.0 - showreel_mask) + bgm_bus_raw * showreel_mask
+        bgm_ducked = (bgm_blended * duck_norm).astype(np.float32)
         mix += bgm_ducked
 
     bgm_path = Path(bgm_plan[0]["path"]) if bgm_plan else None
+    credits_path = _write_bgm_credits_file(out_wav_path.parent, bgm_plan) if bgm_enabled else None
 
-    # 2. 独立 SFX 总线：Round-Robin 物理微变体 + 实时人声活跃闪避 + 人声频段让位 EQ + 峰值护栏
-    events = build_sfx_events(storyboard, actual_dur, project_dir=eff_project_dir)
+    # 2. 独立 SFX 总线：峰值预滚对齐 + Haas 单声道微展宽 + 三通道频谱分离 + 分级人声活跃闪避 + 安全护栏
+    events = build_sfx_events(storyboard, actual_dur, project_dir=eff_project_dir, pause_windows=pause_windows)
     sfx_bus = np.zeros_like(mix, dtype=np.float32)
     sfx_cache: dict[str, np.ndarray] = {}
     for ev in events:
         p = ev["path"]
         if p not in sfx_cache:
             sfx_cache[p] = _read_audio_stereo_f32(Path(p), SAMPLE_RATE)
-        clip = _apply_sfx_variation(sfx_cache[p], ev["name"], int(ev.get("occurrence", 0)))
+        raw_clip = sfx_cache[p]
+        band = str(ev.get("band") or _SFX_BAND_MAP.get(ev["name"], "air"))
+        # 25 条单声道素材自动施加 3–6ms Haas 立体声微展宽
+        clip = _apply_haas_widening(raw_clip, SAMPLE_RATE, delay_ms=4.2, band=band)
+        ev_rate = float(ev.get("rate", 1.0))
+        ev_pan = float(ev.get("pan", 0.0))
+        has_custom_rp = abs(ev_rate - 1.0) > 1e-3 or abs(ev_pan) > 1e-3 or bool(ev.get("burst")) or bool(ev.get("compound"))
+        clip = _apply_sfx_variation(
+            clip,
+            ev["name"],
+            int(ev.get("occurrence", 0)),
+            explicit_rate=ev_rate if has_custom_rp else None,
+            explicit_pan=ev_pan if has_custom_rp else None,
+        )
+        clip = _apply_sfx_band_separation_eq(clip, band, SAMPLE_RATE)
+
+        trim_s = float(ev.get("trim_start_sec", 0.0))
+        if trim_s > 0.0:
+            trim_i = int(round(trim_s * SAMPLE_RATE))
+            if trim_i >= len(clip):
+                continue
+            clip = clip[trim_i:]
+
         s0 = int(round(ev["time"] * SAMPLE_RATE))
-        if s0 >= len(mix):
+        if s0 < 0 or s0 >= len(mix):
             continue
         take = min(len(clip), len(mix) - s0)
         if take > 0:
-            # 人物正在清晰说话时，动效自动再向后退让约 -4.2dB，气口处自然凸显
+            # 双阈值分级退让：说话期装饰音退让 -6.5dB (0.47x)，重语义/转场退让 -4.0dB (0.63x)，气口全开
             act_slice = voice_activity[s0 : s0 + take]
-            duck_sfx = (1.0 - 0.38 * act_slice)[:, None]
+            is_sem = ev["name"] in _SEMANTIC_PRIORITY_SFX or bool(ev.get("compound"))
+            duck_depth = 0.37 if is_sem else 0.53
+            duck_sfx = (1.0 - duck_depth * act_slice)[:, None]
             sfx_bus[s0 : s0 + take] += clip[:take] * float(ev["gain"]) * duck_sfx
 
     sfx_peak = 0.0
     if len(events) > 0:
         sfx_bus = _apply_sfx_voice_carve_eq(sfx_bus, SAMPLE_RATE)
-        # 物理硬护栏：确保 SFX 峰值绝不超过人声 p95 有效峰值的 75%（杜绝喧宾夺主）
+        # 物理硬护栏：确保 SFX 峰值绝不超过人声 p95 有效峰值的 72%（杜绝喧宾夺主）
         voice_abs = np.abs(voice[:, 0])
         v_active = voice_abs[voice_abs > 0.015]
         voice_ref_peak = float(np.percentile(v_active, 95)) if len(v_active) > 100 else 0.30
@@ -2475,14 +4561,13 @@ def render_mixed_audio(
         sfx_peak = float(np.max(np.abs(sfx_bus)))
         mix += sfx_bus
 
-    # 3. 温柔总线 True Peak 安全保护（锁定在 -1.1 dBFS 内，为 AAC 编码瞬态过冲留出余量，杜绝 0.0 dB 削波）
-    peak = float(np.max(np.abs(mix)))
-    if peak > 0.86:
-        knee = 0.82
-        mag = np.abs(mix)
-        excess = np.maximum(0.0, mag - knee)
-        limited = knee + 0.06 * np.tanh(excess / 0.06)
-        mix = (np.sign(mix) * np.where(mag > knee, limited, mag)).astype(np.float32)
+    # 3. EBU R128 母带响度闭环校准与 True Peak 安全天花板
+    ebur_stats: dict[str, Any]
+    if master_profile in MASTER_PROFILES and not bool(audio_cfg.get("skip_ebur128", False)):
+        mix, ebur_stats = calibrate_master_loudness(mix, SAMPLE_RATE, profile=master_profile)
+    else:
+        mix = _soft_peak_limit(mix, ceiling_lin=0.88)
+        ebur_stats = {"profile": master_profile, "integrated_lufs": None, "lra_lu": None, "true_peak_dbtp": None}
 
     _write_stereo_wav(out_wav_path, mix.astype(np.float32), SAMPLE_RATE)
     events_path = out_wav_path.with_name("sfx_events.json")
@@ -2512,7 +4597,11 @@ def render_mixed_audio(
         "voice_metrics": voice_metrics,
         "bgm_path": str(bgm_path) if bgm_enabled else None,
         "bgm_enabled": bgm_enabled,
+        "bgm_fallback_synth": any_synth_fallback,
         "bgm_volume": bgm_vol,
+        "credits_path": str(credits_path) if credits_path else None,
+        "master_profile": master_profile,
+        "ebur128": ebur_stats,
         "sfx_count": len(events),
         "sfx_types_used": len({e["name"] for e in events}),
         "sfx_peak_level": round(sfx_peak, 4),

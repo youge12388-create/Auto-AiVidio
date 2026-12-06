@@ -1,4 +1,4 @@
-"""按口播视频内容语义自动拆解、自有素材优先匹配与 51 套高定特效/36 类音效智能适配模块。"""
+"""按口播视频内容语义自动拆解、自有素材优先匹配与全量可组合动效原语/音效智能适配模块。"""
 
 from __future__ import annotations
 
@@ -21,9 +21,17 @@ from .stock import (
     seed_local_library_from_workspace,
 )
 
-# 51 套开箱即用动态舞台特效原语全景目录（含语义分类与适用场景；优先高定白紫 SaaS 与极简研报组件）
+# 开箱即用动态舞台特效原语全景目录（含语义分类与适用场景；按品类与配方加权，不锁死单一母版）
 STAGE_EFFECT_CATALOG: list[dict[str, Any]] = [
-    # --- S. 标杆级白紫 SaaS 极简高定组件（6 套 · 最高审美优先级） ---
+    # --- 0. 5 轴可组合核心语法原语（7 套 · 全令牌驱动，亮暗双极性自适应） ---
+    {"id": "kinetic_stamp_pop", "category": "grammar", "title": "语素分组盖章弹簧动效字与数字滚动", "fit": ["hook", "emphasis", "statement", "number"]},
+    {"id": "card_stack_3d", "category": "grammar", "title": "3D 轴测磨砂玻璃叠层与浮动图例", "fit": ["architecture", "layers", "workflow", "stack"]},
+    {"id": "card_flip_reveal", "category": "grammar", "title": "真 3D 双面翻牌揭示（文字→画面与角标）", "fit": ["myth", "reversal", "compare", "reveal"]},
+    {"id": "framed_media_callout", "category": "grammar", "title": "自适应画框媒体伴讲与内外多级排版", "fit": ["evidence", "media", "showcase", "demo"]},
+    {"id": "parallax_wall_hero", "category": "grammar", "title": "斜向视差卡片墙钩子与倾斜 KPI 看板", "fit": ["hook", "gallery", "multi_media", "growth"]},
+    {"id": "timeline_graph_flow", "category": "grammar", "title": "时间轴/刻度图谱/节点树/流向弧与路径对比", "fit": ["history", "framework", "workflow", "roadmap"]},
+    {"id": "asymmetric_focus_morph", "category": "grammar", "title": "双卡/三卡不对称焦点宽幅形变对比", "fit": ["compare", "tradeoff", "options", "ranking"]},
+    # --- S. 极简 SaaS 组件（6 套 · 与其他品类平等竞争） ---
     {"id": "saas_hero_metric", "category": "saas_premium", "title": "白紫 SaaS 极致留白巨物数字宣言页", "fit": ["hook", "number", "brand", "statement"]},
     {"id": "saas_compare_flow", "category": "saas_premium", "title": "白紫 SaaS 左右范式演进对比流转卡", "fit": ["compare", "before_after", "upgrade", "myth"]},
     {"id": "saas_receipt_verdict", "category": "saas_premium", "title": "白紫 SaaS 实测清单一览小票与巨字定论", "fit": ["summary", "verdict", "list", "roi"]},
@@ -258,9 +266,12 @@ def get_engine_capabilities() -> dict[str, Any]:
     local_imgs = list_local_library_assets(kind="image")
     custom_audio = get_custom_audio_summary()
     sfx_sources = get_sfx_sources_status()
+    from .themes import list_themes
     return {
         "stage_effects_count": len(STAGE_EFFECT_CATALOG),
         "stage_effects": STAGE_EFFECT_CATALOG,
+        "themes_count": len(list_themes()),
+        "themes": list_themes(),
         "sfx_count": len(SFX_CATALOG),
         "sfx_catalog": SFX_CATALOG,
         "custom_audio": custom_audio,
@@ -304,32 +315,33 @@ def _pick_template_for_text(
     used_recent: list[str],
     pacing: str,
 ) -> tuple[str, str]:
-    """结合台词句式特征与领域簇，从 51 套特效中智能挑选不重样的视觉原语与音效。"""
+    """结合台词句式特征与领域簇，从全量舞台原语目录中智能挑选不重样的视觉原语与音效。"""
     t = text.strip()
     candidates: list[tuple[str, str]] = []
 
     if slot_idx == 0:
-        if re.search(r"(照片|图片|案例|作品|skill|技能|拍了|一组)", t, re.I):
-            candidates.append(("ar_spatial_orbit_3d", "magic_shimmer"))
-        candidates.extend([("person_callout", "whip_pan"), ("kinetic_typo_stomp", "bass_drop")])
+        if re.search(r"(照片|图片|案例|作品|skill|技能|拍了|一组|条视频|发了)", t, re.I):
+            candidates.extend([("parallax_wall_hero", "magic_shimmer"), ("ar_spatial_orbit_3d", "magic_shimmer")])
+        candidates.extend([("kinetic_stamp_pop", "bass_drop"), ("person_callout", "whip_pan")])
     elif slot_idx == total_slots - 1 and total_slots >= 4:
-        candidates.extend([("stamp_verdict_seal", "stamp_slam"), ("person_callout", "success_chord")])
+        candidates.extend([("kinetic_stamp_pop", "stamp_slam"), ("stamp_verdict_seal", "stamp_slam"), ("person_callout", "success_chord")])
 
-    # 3D 空间与 Shader 强视觉语义联想
+    # 可组合语法原语与 3D 强视觉语义联想
     if re.search(r"(照片|相册|画廊|案例集|一组|拍了|加上这个\s*skill|环绕)", t, re.I):
-        candidates.append(("ar_spatial_orbit_3d", "magic_shimmer"))
+        candidates.extend([("parallax_wall_hero", "magic_shimmer"), ("ar_spatial_orbit_3d", "magic_shimmer")])
     if re.search(r"(命令行|终端|提示词|输入|安装|运行|一键|skill|agent|claude|codex)", t, re.I):
         candidates.append(("vision_curved_terminal_3d", "keyboard_burst"))
     if re.search(r"(上色|调色|显影|光影|旋焦|丁达尔|原理|模糊|高清|画质|特效|shader)", t, re.I):
         candidates.append(("shader_tyndall_reveal", "riser_hit"))
     if re.search(r"(架构|分层|底层|工作流|模块|管线|引擎|三层)", t, re.I):
-        candidates.append(("bento_glass_stack_3d", "laser_zap"))
+        candidates.extend([("card_stack_3d", "laser_zap"), ("bento_glass_stack_3d", "laser_zap")])
     if re.search(r"(对比|盘点|方案|矩阵|多维|卡组|挑选)", t, re.I):
-        candidates.append(("spatial_carousel_deck_3d", "page_flip"))
+        candidates.extend([("asymmetric_focus_morph", "page_flip"), ("spatial_carousel_deck_3d", "page_flip")])
 
     # 句式结构强信号优先
     if re.search(r"(不是|误区|以为|其实|恰恰相反|错了|别再|淘汰)", t):
         candidates.extend([
+            ("card_flip_reveal", "page_flip"),
             ("myth_buster", "strike_slash"),
             ("danmaku_barrage_storm", "bubble_pop"),
             ("before_after_wipe", "whip_pan"),
@@ -342,6 +354,7 @@ def _pick_template_for_text(
         ])
     if re.search(r"(\d+\s*[%倍万亿秒小时天元块]|\d{2,})", t):
         candidates.extend([
+            ("kinetic_stamp_pop", "riser_hit"),
             ("prism_metric_monolith_3d", "riser_hit"),
             ("counter_equation", "cash_chime"),
             ("particle_converge", "riser_hit"),
@@ -350,13 +363,16 @@ def _pick_template_for_text(
         ])
     if re.search(r"(对比|相比|碾压|差距|以前|现在|传统|vs|VS|天平|权衡)", t):
         candidates.extend([
+            ("asymmetric_focus_morph", "soft_thud"),
+            ("card_flip_reveal", "page_flip"),
             ("paper_balance_scale", "soft_thud"),
             ("speed_race", "clock_tick"),
             ("before_after_wipe", "whip_pan"),
             ("compare", "wood_tap"),
         ])
-    if re.search(r"(第一步|第二步|首先|接着|然后|最后|流程|闭环|交接|全自动|流水线)", t):
+    if re.search(r"(第一步|第二步|首先|接着|然后|最后|流程|闭环|交接|全自动|流水线|时间线|演进|历史|脉络)", t):
         candidates.extend([
+            ("timeline_graph_flow", "pen_click"),
             ("sticker_relay_handoff", "pop_card"),
             ("pipeline", "digital_telemetry"),
             ("timeline_evolution", "pen_click"),
@@ -379,20 +395,20 @@ def _pick_template_for_text(
         for tpl in cl.get("templates", []):
             candidates.append((tpl, cl.get("sfx", "wood_tap")))
 
-    # 高质感丰富度轮换池（优先融入真 3D WebGL 原语，确保不单调）
+    # 高质感丰富度轮换池（平衡 5 轴语法原语与 3D/信息图原语，避免模板锁死）
     rich_rotation = [
+        ("kinetic_stamp_pop", "glass_ting"),
+        ("card_flip_reveal", "page_flip"),
+        ("card_stack_3d", "laser_zap"),
+        ("timeline_graph_flow", "pen_click"),
+        ("asymmetric_focus_morph", "soft_thud"),
+        ("parallax_wall_hero", "magic_shimmer"),
         ("floating_wing_badges", "glass_ting"),
         ("vision_curved_terminal_3d", "ui_click"),
         ("bento_glass_stack_3d", "laser_zap"),
         ("spatial_carousel_deck_3d", "page_flip"),
         ("prism_metric_monolith_3d", "riser_hit"),
-        ("shader_tyndall_reveal", "magic_shimmer"),
         ("magazine_editorial_split", "paper_rustle"),
-        ("masonry_media_collage", "shutter_burst"),
-        ("mindmap_burst", "laser_zap"),
-        ("spotlight_x_ray", "scan_ping"),
-        ("phone_mockup_reels", "ui_click"),
-        ("kinetic_typo_stomp", "whip_pan"),
     ]
     offset = (slot_idx * 3) % len(rich_rotation)
     candidates.extend(rich_rotation[offset:] + rich_rotation[:offset])

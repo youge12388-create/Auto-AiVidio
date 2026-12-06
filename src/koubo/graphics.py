@@ -15,7 +15,9 @@ import cv2
 import numpy as np
 from playwright.sync_api import sync_playwright
 
-from .config import DEFAULT_HEIGHT, DEFAULT_WIDTH, STAGE_HTML_PATH, resolve_canvas_size
+from .config import DEFAULT_FPS, DEFAULT_HEIGHT, DEFAULT_WIDTH, ROOT_DIR, STAGE_HTML_PATH, TOP_BAR_HEIGHT, resolve_canvas_size
+from .framecache import collect_stage_video_refs, extract_video_frames, frame_uri_pattern
+from . import media as _media_mod
 
 _TRANSPARENT_CSS = """
 html.koubo-bg-transparent,
@@ -105,6 +107,131 @@ def _inject_stage_plugins(page: Any, css_texts: Sequence[str], js_texts: Sequenc
     for js in js_texts:
         if js.strip():
             page.add_script_tag(content=js)
+
+
+_WAIT_IMAGES_JS = """() => Promise.all(Array.from(document.images).map(img =>
+    img.complete
+        ? (img.decode ? img.decode().catch(() => {}) : Promise.resolve())
+        : new Promise(r => { img.onload = img.onerror = r; })
+))"""
+
+
+def _estimate_storyboard_duration(storyboard: dict[str, Any]) -> float:
+    meta = storyboard.get("meta") or {}
+    dur = float(meta.get("duration", 0.0) or 0.0)
+    for sc in storyboard.get("scenes") or []:
+        dur = max(dur, float(sc.get("end", 0.0) or 0.0))
+    for mc in storyboard.get("media_clips") or []:
+        dur = max(dur, float(mc.get("end", 0.0) or 0.0))
+    return max(dur, 1.0)
+
+
+def _fallback_media_layout_payload(
+    storyboard: dict[str, Any],
+    base_dir: Path | None,
+    width: int,
+    height: int,
+    topbar_h: int,
+) -> dict[str, Any]:
+    """当 media.build_media_layout_payload 尚未就绪时按契约 X3 构造 _media_layout 兜底。"""
+    proj = Path(base_dir).resolve() if base_dir is not None else ROOT_DIR
+    dur = _estimate_storyboard_duration(storyboard)
+    clips = _media_mod.normalize_media_clips(
+        proj,
+        storyboard,
+        duration=dur,
+        canvas_w=width,
+        canvas_h=height,
+        topbar_h=topbar_h,
+    )
+    layout_map: dict[str, Any] = {}
+    for c in clips:
+        if c.get("keys"):
+            keys = c["keys"]
+        else:
+            bx, by, bw, bh = c["box"]
+            box_xyxy = [int(bx), int(by), int(bx + bw), int(by + bh)]
+            keys = [{"t": round(float(c["start"]), 4), "box": box_xyxy, "inner": list(box_xyxy)}]
+        layout_map[c["id"]] = {
+            "start": round(float(c["start"]), 4),
+            "end": round(float(c["end"]), 4),
+            "layout": c["layout"],
+            "frame": c.get("frame", "none"),
+            "radius": int(c.get("radius", 0)),
+            "keys": keys,
+            "src_w": int(c.get("src_width", 0)),
+            "src_h": int(c.get("src_height", 0)),
+            "upscale": round(float(c.get("upscale", 1.0)), 4),
+        }
+    return layout_map
+
+
+def prepare_storyboard_payload(
+    storyboard: dict[str, Any],
+    base_dir: Path | None = None,
+    canvas_w: int | None = None,
+    canvas_h: int | None = None,
+    extract_stage_videos: bool = True,
+) -> tuple[dict[str, Any], list[tuple[float, float]]]:
+    """构建传给 window.loadStoryboard 的增强载荷（注入契约 X3 _media_layout 与契约 X4 _stage_video）。"""
+    meta = dict(storyboard.get("meta") or {})
+    if base_dir is not None and not meta.get("base_uri"):
+        meta["base_uri"] = Path(base_dir).resolve().as_uri()
+    width, height, _ = resolve_canvas_size(meta)
+    if canvas_w is not None:
+        width = int(canvas_w)
+    if canvas_h is not None:
+        height = int(canvas_h)
+    meta["width"] = width
+    meta["height"] = height
+    fps = int(meta.get("fps", DEFAULT_FPS) or DEFAULT_FPS)
+
+    sb_payload = dict(storyboard)
+    sb_payload["meta"] = meta
+
+    # 契约 X3：注入 _media_layout（Python 为权威布局求解器，JS 仅镜像读取）
+    if "_media_layout" not in sb_payload or not isinstance(sb_payload.get("_media_layout"), dict):
+        aesthetic = str(meta.get("aesthetic", "saas_violet")).strip().lower()
+        default_tb = 0 if (aesthetic == "cinema_atelier" or meta.get("chrome") == "none") else TOP_BAR_HEIGHT
+        topbar_h = int(meta.get("topbar_height", default_tb))
+        if hasattr(_media_mod, "build_media_layout_payload"):
+            sb_payload["_media_layout"] = _media_mod.build_media_layout_payload(
+                Path(base_dir).resolve() if base_dir is not None else ROOT_DIR,
+                storyboard,
+                duration=_estimate_storyboard_duration(storyboard),
+                canvas_w=width,
+                canvas_h=height,
+                topbar_h=topbar_h,
+            )
+        else:
+            sb_payload["_media_layout"] = _fallback_media_layout_payload(
+                storyboard, base_dir, width, height, topbar_h
+            )
+
+    # 契约 X4：扫描舞台内嵌视频并预抽帧，注入 _stage_video
+    refs, stage_video_iv = collect_stage_video_refs(storyboard)
+    existing_sv = sb_payload.get("_stage_video")
+    stage_video_map: dict[str, Any] = dict(existing_sv) if isinstance(existing_sv, dict) else {}
+    if extract_stage_videos and refs:
+        proj = Path(base_dir).resolve() if base_dir is not None else ROOT_DIR
+        for ref in refs:
+            if ref in stage_video_map:
+                continue
+            resolved = _media_mod.resolve_media_path(proj, ref)
+            if not resolved.is_file():
+                continue
+            info = extract_video_frames(resolved, fps=fps, max_w=960)
+            stage_video_map[ref] = {
+                "uri_pattern": frame_uri_pattern(info),
+                "fps": int(info["fps"]),
+                "count": int(info["count"]),
+                "w": int(info["w"]),
+                "h": int(info["h"]),
+            }
+    if stage_video_map or "_stage_video" not in sb_payload:
+        sb_payload["_stage_video"] = stage_video_map
+
+    return sb_payload, stage_video_iv
 
 
 def _init_worker_browser(
@@ -212,6 +339,14 @@ def _collect_animated_intervals(
         "bento_glass_stack_3d",
         "prism_metric_monolith_3d",
         "spatial_carousel_deck_3d",
+        # 新增 7 个可组合语法原语（Track C motion_grammar.js）
+        "kinetic_stamp_pop",
+        "card_stack_3d",
+        "card_flip_reveal",
+        "framed_media_callout",
+        "parallax_wall_hero",
+        "timeline_graph_flow",
+        "asymmetric_focus_morph",
     }
 
     # SaaS 高定/研报卡片类：精确标注入场、内部元素生长与离场窗，中间稳定展示期直接命中 0ms 静态缓存
@@ -280,13 +415,38 @@ def _collect_animated_intervals(
             p = float(data["punch_at"])
             intervals.append((p - 0.08, p + 0.56))
 
+        et = sc.get("enter_transition")
+        if isinstance(et, dict) and et.get("kind"):
+            et_dur = max(0.2, float(et.get("dur_ms", 400)) / 1000.0)
+            intervals.append((st - 0.08, min(ed + 0.08, st + et_dur + 0.16)))
+
+    return intervals
+
+
+def collect_media_sandwich_intervals(
+    storyboard: dict[str, Any],
+) -> list[tuple[float, float]]:
+    """收集需要 stage_bg -> framed media -> stage_fg 三层夹心合成的镜头区间（契约 X2）。"""
+    intervals: list[tuple[float, float]] = []
+    for sc in storyboard.get("scenes", []):
+        st = float(sc.get("start", 0.0))
+        ed = float(sc.get("end", 0.0))
+        if ed <= st:
+            continue
+        layer = str(sc.get("layer", "")).strip().lower()
+        tpl = str(sc.get("template", "")).strip()
+        if layer == "media_sandwich" or (
+            tpl == "framed_media_callout" and layer not in ("stage", "over_person", "ar_sandwich")
+        ):
+            intervals.append((st, ed))
     return intervals
 
 
 def collect_overlay_scene_intervals(
     storyboard: dict[str, Any],
-) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
-    """收集覆盖人像之上(over_person)与人像前景深度夹层(ar_sandwich)场景区间。"""
+    include_media_sandwich: bool = False,
+) -> tuple[list[tuple[float, float]], ...]:
+    """收集 over_person、ar_sandwich（以及可选 media_sandwich）场景区间。"""
     meta = storyboard.get("meta") or {}
     no_presenter = bool(meta.get("no_presenter"))
     person_kfs = sorted(storyboard.get("person") or [{"t": 0.0, "mode": "full"}], key=lambda x: float(x.get("t", 0.0)))
@@ -304,6 +464,7 @@ def collect_overlay_scene_intervals(
 
     over_person: list[tuple[float, float]] = []
     ar_sandwich: list[tuple[float, float]] = []
+    media_sandwich: list[tuple[float, float]] = []
     for sc in storyboard.get("scenes", []):
         st = float(sc.get("start", 0.0))
         ed = float(sc.get("end", 0.0))
@@ -318,6 +479,12 @@ def collect_overlay_scene_intervals(
                 ar_sandwich.append((st, ed))
             else:
                 over_person.append((st, ed))
+        elif layer == "media_sandwich" or (
+            tpl == "framed_media_callout" and layer not in ("stage", "over_person", "ar_sandwich")
+        ):
+            media_sandwich.append((st, ed))
+    if include_media_sandwich:
+        return over_person, ar_sandwich, media_sandwich
     return over_person, ar_sandwich
 
 
@@ -342,6 +509,28 @@ def _state_signature(storyboard: dict[str, Any], t: float) -> tuple[Any, ...]:
     return (ch_idx, active_scenes)
 
 
+def _resolve_depth_and_alpha(
+    t: float,
+    force_depth: str | None,
+    ar_front_iv: Sequence[tuple[float, float]],
+    stage_bg_iv: Sequence[tuple[float, float]],
+    trans_iv: Sequence[tuple[float, float]],
+) -> tuple[str, bool]:
+    if force_depth:
+        want_depth = force_depth
+    elif ar_front_iv and _in_intervals(t, ar_front_iv):
+        want_depth = "front"
+    elif stage_bg_iv and _in_intervals(t, stage_bg_iv):
+        want_depth = "stage_bg"
+    else:
+        want_depth = "all"
+    # 契约 X2：stage_bg 保持不透明（除非自身落在透明底纹区间）；front/back/stage_fg 为透明 BGRA
+    want_alpha = (want_depth in ("front", "back", "stage_fg")) or (
+        bool(trans_iv) and _in_intervals(t, trans_iv)
+    )
+    return want_depth, want_alpha
+
+
 def _render_chunk_worker(
     payload: tuple[
         list[float],
@@ -352,10 +541,23 @@ def _render_chunk_worker(
         bool,
         list[tuple[float, float]],
         str | None,
+        list[tuple[float, float]],
+        list[tuple[float, float]],
     ],
 ) -> tuple[list[tuple[bool, bytes | None]], int, int, int]:
     """多进程 worker 内执行连续分片截帧，返回紧凑压缩字节流列表及统计信息。"""
-    chunk_times, anim_intervals, trans_iv, storyboard, use_cache, is_legacy, ar_front_iv, force_depth = payload
+    (
+        chunk_times,
+        anim_intervals,
+        trans_iv,
+        storyboard,
+        use_cache,
+        is_legacy,
+        ar_front_iv,
+        force_depth,
+        stage_bg_iv,
+        stage_video_iv,
+    ) = payload
     page = _WORKER_STATE["page"]
     cur_alpha = bool(_WORKER_STATE.get("alpha_mode", False))
     cur_depth = str(_WORKER_STATE.get("depth_pass", "all"))
@@ -365,6 +567,7 @@ def _render_chunk_worker(
     cached_sec = -1
     cached_was_static = False
     cached_alpha = False
+    cached_depth = "all"
     has_prev = False
 
     render_count = 0
@@ -373,9 +576,14 @@ def _render_chunk_worker(
 
     for t in chunk_times:
         sec = int(t)
-        want_depth = force_depth if force_depth else ("front" if (ar_front_iv and _in_intervals(t, ar_front_iv)) else "all")
-        want_alpha = (want_depth != "all") or (bool(trans_iv) and _in_intervals(t, trans_iv))
-        is_static = use_cache and (want_depth == "all") and (not _in_intervals(t, anim_intervals))
+        want_depth, want_alpha = _resolve_depth_and_alpha(t, force_depth, ar_front_iv, stage_bg_iv, trans_iv)
+        has_sv = bool(stage_video_iv) and _in_intervals(t, stage_video_iv)
+        is_static = (
+            use_cache
+            and (want_depth in ("all", "stage_bg"))
+            and (not has_sv)
+            and (not _in_intervals(t, anim_intervals))
+        )
         sig = _state_signature(storyboard, t) if is_static else None
 
         if (
@@ -383,6 +591,7 @@ def _render_chunk_worker(
             and has_prev
             and cached_was_static
             and want_alpha == cached_alpha
+            and want_depth == cached_depth
             and sig == cached_sig
             and ((not is_legacy) or sec == cached_sec)
         ):
@@ -405,6 +614,8 @@ def _render_chunk_worker(
             cur_depth = want_depth
 
         page.evaluate("t => window.renderAt(t)", float(t))
+        if has_sv:
+            page.evaluate(_WAIT_IMAGES_JS)
         if want_alpha:
             raw_bytes = page.screenshot(type="png", omit_background=True)
             alpha_renders += 1
@@ -417,6 +628,7 @@ def _render_chunk_worker(
         cached_sec = sec
         cached_was_static = is_static
         cached_alpha = want_alpha
+        cached_depth = want_depth
         results.append((want_alpha, raw_bytes))
 
     _WORKER_STATE["alpha_mode"] = cur_alpha
@@ -462,8 +674,9 @@ def render_graphics_frames(
     workers: int | None = None,
     ar_front_intervals: Sequence[tuple[float, float]] | None = None,
     force_depth_pass: str | None = None,
+    stage_bg_intervals: Sequence[tuple[float, float]] | None = None,
 ) -> Iterator[np.ndarray]:
-    """按时间点列表依次生成 1920x1080 图形帧（常规段为 BGR，透明叠层段为 BGRA）。"""
+    """按时间点列表依次生成图形帧（常规段/stage_bg 为 BGR，透明叠层段/stage_fg/ar 为 BGRA）。"""
     html_path = (
         stage_html_path
         if (stage_html_path is not None and stage_html_path.is_file())
@@ -472,14 +685,12 @@ def render_graphics_frames(
     if not html_path.is_file():
         raise FileNotFoundError(f"找不到模板文件: {html_path}")
 
-    meta = dict(storyboard.get("meta") or {})
-    if base_dir is not None and not meta.get("base_uri"):
-        meta["base_uri"] = base_dir.resolve().as_uri()
-    width, height, _ = resolve_canvas_size(meta)
-    meta["width"] = width
-    meta["height"] = height
-    sb_payload = dict(storyboard)
-    sb_payload["meta"] = meta
+    sb_payload, stage_video_iv = prepare_storyboard_payload(
+        storyboard, base_dir=base_dir, extract_stage_videos=True
+    )
+    meta = sb_payload["meta"]
+    width = int(meta["width"])
+    height = int(meta["height"])
     aes = str(meta.get("aesthetic", "saas_violet")).strip().lower()
     is_legacy = aes == "legacy"
 
@@ -489,8 +700,14 @@ def render_graphics_frames(
 
     trans_iv = list(transparent_intervals or [])
     ar_front_iv = list(ar_front_intervals or [])
+    stage_bg_iv = list(stage_bg_intervals or [])
     combined_trans_iv = trans_iv + ar_front_iv
-    anim_intervals = _collect_animated_intervals(storyboard, combined_trans_iv) if use_cache else []
+    need_transparent_css = bool(combined_trans_iv) or (force_depth_pass in ("front", "back", "stage_fg"))
+    anim_intervals = (
+        _collect_animated_intervals(storyboard, combined_trans_iv) + list(stage_video_iv)
+        if use_cache
+        else []
+    )
     times_list = [float(x) for x in times]
     total_req = len(times_list)
     n_workers = _resolve_worker_count(total_req, workers)
@@ -508,12 +725,23 @@ def render_graphics_frames(
         with concurrent.futures.ProcessPoolExecutor(
             max_workers=n_workers,
             initializer=_init_worker_browser,
-            initargs=(html_uri, sb_payload, width, height, bool(combined_trans_iv) or bool(force_depth_pass), plugin_css_texts, plugin_js_texts),
+            initargs=(html_uri, sb_payload, width, height, need_transparent_css, plugin_css_texts, plugin_js_texts),
         ) as pool:
             futs = [
                 pool.submit(
                     _render_chunk_worker,
-                    (ch, anim_intervals, combined_trans_iv, storyboard, use_cache, is_legacy, ar_front_iv, force_depth_pass),
+                    (
+                        ch,
+                        anim_intervals,
+                        combined_trans_iv,
+                        storyboard,
+                        use_cache,
+                        is_legacy,
+                        ar_front_iv,
+                        force_depth_pass,
+                        stage_bg_iv,
+                        stage_video_iv,
+                    ),
                 )
                 for ch in chunks
             ]
@@ -537,6 +765,7 @@ def render_graphics_frames(
         cached_sec: int = -1
         cached_was_static = False
         cached_alpha = False
+        cached_depth = "all"
         cur_alpha_mode = False
         cur_depth_pass = "all"
 
@@ -553,21 +782,24 @@ def render_graphics_frames(
                 )
                 page.goto(html_path.as_uri(), wait_until="load")
                 page.evaluate("() => document.fonts.ready")
-                if combined_trans_iv or force_depth_pass:
+                if need_transparent_css:
                     page.add_style_tag(content=_TRANSPARENT_CSS)
                 _inject_stage_plugins(page, plugin_css_texts, plugin_js_texts)
                 page.evaluate("sb => window.loadStoryboard(sb)", sb_payload)
-                page.evaluate(
-                    """() => Promise.all(Array.from(document.images).map(img =>
-                        img.complete ? Promise.resolve() : new Promise(r => { img.onload = img.onerror = r; })
-                    ))"""
-                )
+                page.evaluate(_WAIT_IMAGES_JS)
 
                 for t in times_list:
                     sec = int(t)
-                    want_depth = force_depth_pass if force_depth_pass else ("front" if (ar_front_iv and _in_intervals(t, ar_front_iv)) else "all")
-                    want_alpha = (want_depth != "all") or (bool(combined_trans_iv) and _in_intervals(t, combined_trans_iv))
-                    is_static = use_cache and (want_depth == "all") and (not _in_intervals(t, anim_intervals))
+                    want_depth, want_alpha = _resolve_depth_and_alpha(
+                        t, force_depth_pass, ar_front_iv, stage_bg_iv, combined_trans_iv
+                    )
+                    has_sv = bool(stage_video_iv) and _in_intervals(t, stage_video_iv)
+                    is_static = (
+                        use_cache
+                        and (want_depth in ("all", "stage_bg"))
+                        and (not has_sv)
+                        and (not _in_intervals(t, anim_intervals))
+                    )
                     sig = _state_signature(storyboard, t) if is_static else None
 
                     if (
@@ -575,6 +807,7 @@ def render_graphics_frames(
                         and cached_frame is not None
                         and cached_was_static
                         and want_alpha == cached_alpha
+                        and want_depth == cached_depth
                         and sig == cached_sig
                         and ((not is_legacy) or sec == cached_sec)
                     ):
@@ -597,6 +830,8 @@ def render_graphics_frames(
                         cur_depth_pass = want_depth
 
                     page.evaluate("t => window.renderAt(t)", float(t))
+                    if has_sv:
+                        page.evaluate(_WAIT_IMAGES_JS)
                     if want_alpha:
                         raw_bytes = page.screenshot(type="png", omit_background=True)
                         alpha_renders += 1
@@ -610,6 +845,7 @@ def render_graphics_frames(
                     cached_sec = sec
                     cached_was_static = is_static
                     cached_alpha = want_alpha
+                    cached_depth = want_depth
                     yield frame
             finally:
                 browser.close()
@@ -649,6 +885,36 @@ def render_ar_depth_pass_frames(
         base_dir=base_dir,
         workers=workers,
         force_depth_pass=depth_pass,
+    )
+    try:
+        return {round(t, 4): frame for t, frame in zip(sub_times, frames)}
+    finally:
+        frames.close()
+
+
+def render_stage_fg_frames(
+    storyboard: dict[str, Any],
+    times: Sequence[float],
+    intervals: Sequence[tuple[float, float]],
+    stage_html_path: Path | None = None,
+    base_dir: Path | None = None,
+    workers: int | None = None,
+) -> dict[float, np.ndarray]:
+    """仅对 media_sandwich 区间批量渲染前景排版层（stage_fg）透明 BGRA 帧（契约 X2）。"""
+    if not intervals:
+        return {}
+    sub_times = [float(t) for t in times if _in_intervals(float(t), intervals)]
+    if not sub_times:
+        return {}
+    frames = render_graphics_frames(
+        storyboard,
+        sub_times,
+        use_cache=False,
+        stage_html_path=stage_html_path,
+        transparent_intervals=intervals,
+        base_dir=base_dir,
+        workers=workers,
+        force_depth_pass="stage_fg",
     )
     try:
         return {round(t, 4): frame for t, frame in zip(sub_times, frames)}

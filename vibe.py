@@ -79,7 +79,31 @@ def _gpu_chrome_args() -> list[str]:
 # -----------------------------------------------------------------------------
 # 1. ANALYZE: Audio Master Clock + Gesture Cues + Temporally-Smoothed Matte
 # -----------------------------------------------------------------------------
-def _compute_audio_peaks(video_path: Path, duration: float) -> list[dict[str, float]]:
+class _AudioPeaksList(list):
+    """Backwards-compatible list of audio peak dicts enriched with beat-grid attributes."""
+
+    def __init__(self, items: list[dict[str, Any]], beat_grid: dict[str, Any] | None = None) -> None:
+        super().__init__(items)
+        grid = beat_grid or {"bpm": 120.0, "phase_s": 0.0, "beats": [], "downbeats": [], "sections": []}
+        self.beat_grid = grid
+        self.bpm = float(grid.get("bpm", 120.0))
+        self.phase_s = float(grid.get("phase_s", 0.0))
+        self.beats = list(grid.get("beats") or [])
+        self.downbeats = list(grid.get("downbeats") or [])
+        self.sections = list(grid.get("sections") or [])
+
+
+def _audio_analyze_beat_grid(video_path: Path) -> dict[str, Any]:
+    """Extract stereo audio and run unified non-vocal beat-grid analysis (bpm, beats, downbeats, sections)."""
+    from koubo.audio import analyze_beat_grid
+
+    try:
+        return analyze_beat_grid(video_path, sr=SAMPLE_RATE)
+    except Exception:
+        return {"bpm": 120.0, "phase_s": 0.0, "beats": [], "downbeats": [], "sections": []}
+
+
+def _compute_audio_peaks(video_path: Path, duration: float) -> list[dict[str, Any]]:
     ffmpeg_bin, _ = resolve_ffmpeg_binaries()
     cmd = [
         ffmpeg_bin, "-v", "error", "-i", str(video_path),
@@ -87,20 +111,32 @@ def _compute_audio_peaks(video_path: Path, duration: float) -> list[dict[str, fl
     ]
     raw = subprocess.check_output(cmd)
     samples = np.frombuffer(raw, dtype=np.float32)
+    beat_grid = _audio_analyze_beat_grid(video_path)
+    beats = list(beat_grid.get("beats") or [])
+    downbeats_set = {round(b, 2) for b in (beat_grid.get("downbeats") or [])}
+    bpm = float(beat_grid.get("bpm", 120.0))
+
     if samples.size < 1600:
-        return []
+        return _AudioPeaksList([], beat_grid)
     hop = 1600  # 0.10s windows
     n_win = samples.size // hop
     rms = np.sqrt(np.mean(samples[: n_win * hop].reshape(n_win, hop) ** 2, axis=1) + 1e-10)
     db = 20.0 * np.log10(rms + 1e-10)
     med = float(np.median(db))
-    peaks: list[dict[str, float]] = []
+    peaks: list[dict[str, Any]] = []
     for i in range(1, len(db) - 1):
         if db[i] > med + 6.0 and db[i] >= db[i - 1] and db[i] >= db[i + 1]:
             t = round(i * 0.10, 2)
             if not peaks or t - peaks[-1]["t"] >= 0.35:
-                peaks.append({"t": t, "db": round(float(db[i]), 1)})
-    return peaks
+                nearest_beat = min(beats, key=lambda b: abs(b - t)) if beats else None
+                peaks.append({
+                    "t": t,
+                    "db": round(float(db[i]), 1),
+                    "bpm": bpm,
+                    "nearest_beat": round(float(nearest_beat), 3) if nearest_beat is not None else None,
+                    "is_downbeat": bool(nearest_beat is not None and abs(nearest_beat - t) <= 0.12 and round(nearest_beat, 2) in downbeats_set),
+                })
+    return _AudioPeaksList(peaks, beat_grid)
 
 
 def _build_matte_and_motion(
@@ -236,11 +272,12 @@ def _build_matte_and_motion(
     }
 
 
-def _write_preview_launcher(proj: Path) -> Path:
+def _write_preview_launcher(proj: Path, *, width: int | None = None, height: int | None = None) -> Path:
     rel_stage = os.path.relpath(STAGE_HTML, proj).replace("\\", "/")
     film_rel = os.path.relpath(proj / "film.js", VIBE_DIR).replace("\\", "/")
     video_rel = os.path.relpath(proj / "input.mp4", VIBE_DIR).replace("\\", "/")
-    target = f"{rel_stage}?mode=preview&film={quote(film_rel)}&video={quote(video_rel)}"
+    dim_q = f"&w={int(width)}&h={int(height)}" if (width and height) else ""
+    target = f"{rel_stage}?mode=preview&film={quote(film_rel)}&video={quote(video_rel)}{dim_q}"
     html = f"""<!DOCTYPE html>
 <html><head><meta charset="UTF-8"><title>Vibe Motion Preview - {proj.name}</title>
 <meta http-equiv="refresh" content="0; url={target}">
@@ -483,12 +520,52 @@ def _compose_ar_frame(
     return comp
 
 
-def _open_stage_page(pw, proj: Path, out_w: int, out_h: int, *, external_sub: bool = True):
+def _prepare_vibe_video_frames(proj: Path, film_path: Path, *, fps: int = 30, max_w: int = 960) -> dict[str, dict[str, Any]]:
+    """Pre-extract deterministic JPEG frames for video clips referenced inside film.js via Contract X4 framecache."""
+    import re
+    from koubo.framecache import extract_video_frames, frame_uri_pattern
+
+    try:
+        src_text = film_path.read_text(encoding="utf-8", errors="ignore")
+    except Exception:
+        return {}
+    refs = set(re.findall(r"""['"]([^'"]+\.(?:mp4|mov|mkv|webm|m4v))['"]""", src_text, flags=re.I))
+    mapping: dict[str, dict[str, Any]] = {}
+    for raw_ref in sorted(refs):
+        cand = Path(raw_ref)
+        if not cand.is_absolute():
+            cand = (proj / raw_ref).resolve()
+        if not cand.is_file():
+            continue
+        try:
+            info = extract_video_frames(cand, fps=fps, max_w=max_w, cache_root=proj / "cache" / "stage_video")
+            entry = {
+                "uri_pattern": frame_uri_pattern(info),
+                "fps": int(info["fps"]),
+                "count": int(info["count"]),
+                "w": int(info["w"]),
+                "h": int(info["h"]),
+            }
+            norm = raw_ref.replace("\\", "/").lstrip("./")
+            mapping[raw_ref] = entry
+            mapping[norm] = entry
+        except Exception:
+            continue
+    return mapping
+
+
+def _open_stage_page(pw, proj: Path, out_w: int, out_h: int, *, external_sub: bool = True, fps: int = 30):
     film_path = proj / "film.js"
     if not film_path.is_file():
         raise FileNotFoundError(f"Missing film script: {film_path}")
+    video_frames_map = _prepare_vibe_video_frames(proj, film_path, fps=fps)
     browser = pw.chromium.launch(headless=True, args=_gpu_chrome_args())
     context = browser.new_context(viewport={"width": out_w, "height": out_h}, device_scale_factor=1)
+    init_js = (
+        f"window.__VIBE_VIEWPORT = {{ w: {int(out_w)}, h: {int(out_h)} }};"
+        f"window.__VIBE_VIDEO_FRAMES = {json.dumps(video_frames_map, ensure_ascii=False)};"
+    )
+    context.add_init_script(init_js)
     page = context.new_page()
     cdp = context.new_cdp_session(page)
     errors: list[str] = []
@@ -497,7 +574,7 @@ def _open_stage_page(pw, proj: Path, out_w: int, out_h: int, *, external_sub: bo
 
     film_rel = os.path.relpath(film_path, VIBE_DIR).replace("\\", "/")
     sub_flag = "&nosub=1" if external_sub else ""
-    url = f"{_file_uri(STAGE_HTML)}?mode=render&film={quote(film_rel)}{sub_flag}"
+    url = f"{_file_uri(STAGE_HTML)}?mode=render&film={quote(film_rel)}{sub_flag}&w={int(out_w)}&h={int(out_h)}"
     page.goto(url, wait_until="load")
     page.wait_for_function("() => window.__vibeReady === true", timeout=15000)
     if errors:
@@ -588,7 +665,11 @@ def cmd_preview(args: argparse.Namespace) -> None:
         mcap.release()
 
     cols = 4
-    tw, th = 480, 270
+    if out_h > out_w:
+        tw, th = 270, 480
+    else:
+        tw = 480
+        th = max(180, int(round(480 * out_h / max(1, out_w))))
     rows = max(1, math.ceil(len(thumbs) / cols))
     canvas = Image.new("RGB", (cols * tw, rows * th), (12, 14, 20))
     draw = ImageDraw.Draw(canvas)
@@ -632,7 +713,17 @@ def _load_wav_stereo(path: Path) -> np.ndarray:
 
 
 def _resolve_sfx_file(name: str, proj: Path | None = None) -> Path | None:
-    clean = name.replace(".wav", "").strip()
+    raw = str(name or "").strip()
+    if not raw:
+        return None
+    direct = Path(raw)
+    if direct.is_file():
+        return direct
+    if proj is not None:
+        rel = (proj / raw).resolve()
+        if rel.is_file():
+            return rel
+    clean = raw.replace(".wav", "").strip()
     dirs: list[Path] = []
     if proj is not None:
         dirs.append(proj / "assets" / "sfx")
@@ -644,6 +735,121 @@ def _resolve_sfx_file(name: str, proj: Path | None = None) -> Path | None:
     return None
 
 
+def _audio_resolve_bgm_file(bgm_name: str, proj: Path | None = None) -> tuple[Path | None, bool]:
+    """Resolve BGM with custom real-track priority (ASSETS_AUDIO_CUSTOM_DIR -> ASSETS_AUDIO_V3_DIR fallback)."""
+    from koubo.audio import resolve_bgm_file
+
+    return resolve_bgm_file(
+        bgm_name,
+        custom_dir=ASSETS_AUDIO_CUSTOM_DIR,
+        audio_dir=ASSETS_AUDIO_V3_DIR,
+        project_dir=proj,
+        warn_on_fallback=True,
+    )
+
+
+def _audio_expand_vibe_sfx_cues(sfx_cues: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """Expand Vibe SFX cues supporting single cues, recipe, steps (burst), and layers (compound)."""
+    from koubo.audio import RECIPES
+
+    out: list[dict[str, Any]] = []
+    for idx, cue in enumerate(sfx_cues or []):
+        if not isinstance(cue, dict):
+            continue
+        base_t = float(cue.get("t", 0.0))
+        recipe_id = str(cue.get("recipe") or "").strip()
+        recipe = RECIPES.get(recipe_id) if recipe_id else None
+        base_vol = float(cue.get("gain", cue.get("vol", cue.get("volume", (recipe or {}).get("gain", 0.32)))))
+
+        raw_layers = cue.get("layers")
+        if isinstance(raw_layers, list) and raw_layers:
+            for lay in raw_layers:
+                if not isinstance(lay, dict):
+                    continue
+                out.append({
+                    "t": base_t + float(lay.get("offset_ms", 0.0)) / 1000.0,
+                    "name": str(lay.get("name") or lay.get("sfx") or ""),
+                    "vol": float(lay.get("gain", lay.get("vol", lay.get("volume", base_vol)))),
+                    "pan": float(lay.get("pan", cue.get("pan", 0.0))),
+                    "rate": float(lay.get("rate", cue.get("rate", 1.0))),
+                    "align": lay.get("align", cue.get("align")),
+                    "lead_ms": float(lay.get("lead_ms", 0.0)),
+                    "band": lay.get("band"),
+                })
+            continue
+
+        if recipe is not None and recipe.get("kind") == "compound":
+            card_index = int(cue.get("card_index", 0))
+            gain_mult = (10.0 ** (float(recipe.get("second_card_db", -3.0)) / 20.0)) ** card_index if card_index > 0 else 1.0
+            rate_mult = (float(recipe.get("second_card_rate", 1.05)) ** card_index) if card_index > 0 else 1.0
+            pan_shift = float(recipe.get("second_card_pan_offset", 0.22)) * card_index if card_index > 0 else 0.0
+            for lay in recipe.get("layers") or []:
+                out.append({
+                    "t": base_t + float(lay.get("offset_ms", 0.0)) / 1000.0,
+                    "name": str(lay.get("name") or ""),
+                    "fallback": str(lay.get("fallback") or ""),
+                    "vol": float(lay.get("gain", 0.55)) * 0.55 * gain_mult,
+                    "pan": float(np.clip(float(lay.get("pan", 0.0)) + pan_shift, -1.0, 1.0)),
+                    "rate": float(lay.get("rate", 1.0)) * rate_mult,
+                    "align": cue.get("align", lay.get("align", "peak")),
+                    "lead_ms": float(cue.get("lead_ms", 0.0)),
+                    "band": lay.get("band"),
+                })
+            continue
+
+        raw_steps = cue.get("steps")
+        if isinstance(raw_steps, list) and raw_steps:
+            max_s = min(6, int((recipe or {}).get("max_steps", 6)))
+            slot = str(cue.get("name") or cue.get("sfx") or (recipe or {}).get("slot") or "micro_pop_soft")
+            ramp = float(cue.get("pitch_ramp_pct", (recipe or {}).get("pitch_ramp_pct", 3.0)))
+            pan_alt = float(cue.get("pan_alt", (recipe or {}).get("pan_alt", 0.18)))
+            lead_ms = float(cue.get("lead_ms", (recipe or {}).get("lead_ms", -10.0)))
+            for s_i, st_t in enumerate(raw_steps[:max_s]):
+                out.append({
+                    "t": float(st_t),
+                    "name": slot,
+                    "vol": base_vol,
+                    "pan": (-pan_alt if s_i % 2 == 0 else pan_alt),
+                    "rate": float(cue.get("rate", 1.0)) * (1.0 + s_i * ramp / 100.0),
+                    "align": cue.get("align", (recipe or {}).get("align", "peak")),
+                    "lead_ms": lead_ms,
+                    "band": (recipe or {}).get("band", "air"),
+                })
+            continue
+
+        out.append({
+            "t": base_t,
+            "name": str(cue.get("name") or cue.get("sfx") or (recipe or {}).get("slot") or ""),
+            "fallback": str((recipe or {}).get("fallback_slot") or ""),
+            "vol": base_vol,
+            "pan": float(cue.get("pan", 0.0)),
+            "rate": float(cue.get("rate", 1.0)),
+            "align": cue.get("align", (recipe or {}).get("align")),
+            "lead_ms": cue.get("lead_ms", (recipe or {}).get("lead_ms")),
+            "band": cue.get("band") or (recipe or {}).get("band"),
+        })
+    return out
+
+
+def _extract_stereo_audio(src_path: Path, n_samples: int) -> np.ndarray:
+    """Extract clean lossless stereo float32 PCM from any WAV/MP4/MP3 at SAMPLE_RATE."""
+    if src_path.suffix.lower() == ".wav":
+        data = _load_wav_stereo(src_path)
+    else:
+        ffmpeg_bin, _ = resolve_ffmpeg_binaries()
+        cmd = [
+            ffmpeg_bin, "-v", "error", "-i", str(src_path),
+            "-ac", "2", "-ar", str(SAMPLE_RATE), "-f", "f32le", "pipe:1",
+        ]
+        raw = subprocess.check_output(cmd)
+        data = np.frombuffer(raw, dtype=np.float32).reshape(-1, 2).copy()
+    if data.shape[0] < n_samples:
+        data = np.pad(data, ((0, n_samples - data.shape[0]), (0, 0)))
+    else:
+        data = data[:n_samples]
+    return data.astype(np.float32)
+
+
 def _render_audio_master(
     inp: Path,
     duration: float,
@@ -652,72 +858,165 @@ def _render_audio_master(
     out_wav: Path,
     proj: Path | None = None,
 ) -> Path:
+    from koubo.audio import (
+        MASTER_PROFILES,
+        _SFX_BAND_MAP,
+        _apply_haas_widening,
+        _apply_sfx_band_separation_eq,
+        _apply_sfx_voice_carve_eq,
+        _apply_vocal_pocket_eq,
+        _compute_voice_activity,
+        _soft_peak_limit,
+        analyze_beat_grid,
+        calibrate_master_loudness,
+        compute_lookahead_ducking_envelope,
+        get_sfx_peak_time,
+    )
+
     n_samples = int(round(duration * SAMPLE_RATE))
-    # 1) Denoised & calibrated voice
-    voice_mono = extract_mastered_voice(inp, duration=duration)
-    if voice_mono.ndim == 2:
-        voice_mono = voice_mono.mean(axis=1)
-    if voice_mono.shape[0] < n_samples:
-        voice_mono = np.pad(voice_mono, (0, n_samples - voice_mono.shape[0]))
+    audio_mode = str((meta or {}).get("audioMode") or "voice")
+    voice_activity: np.ndarray | None = None
+    beat_grid_beats: list[float] = []
+
+    if audio_mode == "bgm_direct":
+        # Direct full-fidelity stereo BGM mode (zero voice denoising, zero extra BGM overlay)
+        bgm_rel = str((meta or {}).get("bgmFile") or "").strip()
+        bgm_src = (proj / bgm_rel) if (proj is not None and bgm_rel) else inp
+        if not bgm_src.is_file():
+            bgm_src = inp
+        bgm_gain = float((meta or {}).get("bgmGain", 0.96))
+        mix = _extract_stereo_audio(bgm_src, n_samples) * bgm_gain
+        bgm_name = bgm_src.name
+        if bool((meta or {}).get("snapSfxToBeats", False)):
+            bg = analyze_beat_grid(mix, sr=SAMPLE_RATE)
+            beat_grid_beats = list(bg.get("beats") or [])
     else:
-        voice_mono = voice_mono[:n_samples]
-    mix = np.stack([voice_mono, voice_mono], axis=1).astype(np.float32)
+        # 1) Denoised & calibrated voice
+        voice_mono = extract_mastered_voice(inp, duration=duration)
+        if voice_mono.ndim == 2:
+            voice_mono = voice_mono.mean(axis=1)
+        if voice_mono.shape[0] < n_samples:
+            voice_mono = np.pad(voice_mono, (0, n_samples - voice_mono.shape[0]))
+        else:
+            voice_mono = voice_mono[:n_samples]
+        voice_stereo = np.stack([voice_mono, voice_mono], axis=1).astype(np.float32)
+        voice_activity = _compute_voice_activity(voice_stereo, SAMPLE_RATE)
+        mix = voice_stereo.copy()
 
-    # 2) Subtle vocal-ducked BGM (swells gracefully during silent 3D showcase beats!)
-    bgm_name = (meta or {}).get("bgm", "bgm_groove_tech")
-    if bgm_name and bgm_name != "none":
-        bgm_path = ASSETS_AUDIO_V3_DIR / f"{bgm_name}.wav"
-        if bgm_path.is_file():
-            bgm = _load_wav_stereo(bgm_path)
-            if bgm.shape[0] < n_samples:
-                reps = math.ceil(n_samples / bgm.shape[0])
-                bgm = np.tile(bgm, (reps, 1))
-            bgm = bgm[:n_samples]
-            env = np.abs(voice_mono)
-            win = int(SAMPLE_RATE * 0.25)
-            kernel = np.ones(win, dtype=np.float32) / win
-            smooth_env = np.convolve(env, kernel, mode="same")
-            speaking = np.clip((smooth_env - 0.012) / 0.04, 0.0, 1.0)
-            bgm_gain = (0.145 * (1.0 - speaking) + 0.048 * speaking)[:, None]
-            fi = min(int(SAMPLE_RATE * 0.6), n_samples)
-            fo = min(int(SAMPLE_RATE * 1.0), n_samples)
-            bgm_gain[:fi] *= np.linspace(0.0, 1.0, fi, dtype=np.float32)[:, None]
-            bgm_gain[-fo:] *= np.linspace(1.0, 0.0, fo, dtype=np.float32)[:, None]
-            mix += bgm * bgm_gain
+        # 2) Custom-first real BGM + Vocal Pocket EQ + 40ms look-ahead pause-aware ducking
+        bgm_name = (meta or {}).get("bgm", "bgm_groove_tech")
+        if bgm_name and bgm_name != "none":
+            bgm_path, is_synth_fb = _audio_resolve_bgm_file(str(bgm_name), proj=proj)
+            if bgm_path is not None and bgm_path.is_file():
+                bgm = _load_wav_stereo(bgm_path) if bgm_path.suffix.lower() == ".wav" else _extract_stereo_audio(bgm_path, n_samples)
+                if bgm.shape[0] < n_samples:
+                    reps = math.ceil(n_samples / max(1, bgm.shape[0]))
+                    bgm = np.tile(bgm, (reps, 1))
+                bgm = bgm[:n_samples].astype(np.float32)
+                bgm_rms = float(np.sqrt(np.mean(bgm * bgm)) + 1e-9)
+                base_bgm_gain = float((meta or {}).get("bgmGain", 0.068)) * float(np.clip(0.16 / bgm_rms, 0.45, 2.0))
+                fade_in_s = float((meta or {}).get("bgmFadeInSec", 0.15))
+                duck_env, sr_mask = compute_lookahead_ducking_envelope(
+                    voice_stereo,
+                    SAMPLE_RATE,
+                    base_vol=base_bgm_gain,
+                    fade_in_sec=fade_in_s,
+                    return_showreel_mask=True,
+                )
+                bgm_pocket = _apply_vocal_pocket_eq(bgm, SAMPLE_RATE)
+                bgm_blended = bgm_pocket * (1.0 - sr_mask) + bgm * sr_mask
+                mix += (bgm_blended * duck_env).astype(np.float32)
+                if is_synth_fb:
+                    bgm_name = f"{bgm_path.stem}(v3-fallback)"
+                else:
+                    bgm_name = bgm_path.name
 
-    # 3) 0ms-accurate real CC0 Foley micro-SFX with optional stereo pan [-1..+1] & pitch rate
+    # 3) Peak-aligned & anticipation-led real CC0 Foley micro-SFX (supports burst/compound/recipes)
+    sfx_bus = np.zeros_like(mix, dtype=np.float32)
     placed = 0
-    for cue in sfx_cues or []:
-        t_cue = float(cue.get("t", 0.0))
+    expanded_cues = _audio_expand_vibe_sfx_cues(sfx_cues)
+    for cue in expanded_cues:
+        anchor_t = float(cue.get("t", 0.0))
+        if beat_grid_beats and anchor_t > 0.0:
+            nearest = min(beat_grid_beats, key=lambda b: abs(b - anchor_t))
+            if abs(nearest - anchor_t) <= 0.12:
+                anchor_t = nearest
         name = str(cue.get("name", ""))
         vol = float(cue.get("vol", 0.32))
         pan = max(-1.0, min(1.0, float(cue.get("pan", 0.0))))
-        rate = float(cue.get("rate", 1.0))
+        rate = max(0.5, min(2.0, float(cue.get("rate", 1.0))))
         p = _resolve_sfx_file(name, proj=proj)
-        if not p or t_cue < 0 or t_cue >= duration:
+        if not p and cue.get("fallback"):
+            p = _resolve_sfx_file(str(cue["fallback"]), proj=proj)
+        if not p or anchor_t < 0 or anchor_t >= duration:
             continue
+
         sfx = _load_wav_stereo(p)
+        peak_t = get_sfx_peak_time(p, custom_dir=ASSETS_AUDIO_CUSTOM_DIR, audio_dir=ASSETS_AUDIO_V3_DIR)
+        eff_peak_t = peak_t / rate
+
+        req_align = cue.get("align")
+        if req_align in ("peak", "start"):
+            eff_align = req_align
+        else:
+            eff_align = "peak" if peak_t > 0.04 else "start"
+
+        raw_lead = cue.get("lead_ms")
+        if raw_lead is not None:
+            eff_lead_ms = float(raw_lead)
+        elif eff_align == "peak":
+            eff_lead_ms = -20.0
+        else:
+            eff_lead_ms = 0.0
+
+        place_t = anchor_t + (eff_lead_ms / 1000.0) - (eff_peak_t if eff_align == "peak" else 0.0)
+
+        band = str(cue.get("band") or _SFX_BAND_MAP.get(name, "air"))
+        sfx = _apply_haas_widening(sfx, SAMPLE_RATE, delay_ms=4.2, band=band)
         if abs(rate - 1.0) > 0.01 and sfx.shape[0] > 64:
             n_new = max(64, int(round(sfx.shape[0] / rate)))
             xp = np.linspace(0, 1, sfx.shape[0])
             x = np.linspace(0, 1, n_new)
             sfx = np.stack([np.interp(x, xp, sfx[:, 0]), np.interp(x, xp, sfx[:, 1])], axis=1).astype(np.float32)
+        if audio_mode != "bgm_direct":
+            sfx = _apply_sfx_band_separation_eq(sfx, band, SAMPLE_RATE)
+
+        if place_t < 0.0:
+            trim_i = int(round(-place_t * SAMPLE_RATE))
+            if trim_i >= sfx.shape[0]:
+                continue
+            sfx = sfx[trim_i:]
+            place_t = 0.0
+
         # Equal-power stereo pan so dealt cards snap Left/Right matching screen trajectory!
         ang = (pan + 1.0) * (math.pi * 0.25)
-        g_l = math.cos(ang) * 1.4142 * vol
-        g_r = math.sin(ang) * 1.4142 * vol
-        start_i = int(round(t_cue * SAMPLE_RATE))
+        g_l = math.cos(ang) * 1.41421356 * vol
+        g_r = math.sin(ang) * 1.41421356 * vol
+        start_i = int(round(place_t * SAMPLE_RATE))
         end_i = min(n_samples, start_i + sfx.shape[0])
         if end_i > start_i:
             seg = sfx[: end_i - start_i]
-            mix[start_i:end_i, 0] += seg[:, 0] * g_l
-            mix[start_i:end_i, 1] += seg[:, 1] * g_r
+            if voice_activity is not None:
+                act_s = voice_activity[start_i:end_i]
+                duck_s = (1.0 - 0.42 * act_s)
+                sfx_bus[start_i:end_i, 0] += seg[:, 0] * g_l * duck_s
+                sfx_bus[start_i:end_i, 1] += seg[:, 1] * g_r * duck_s
+            else:
+                sfx_bus[start_i:end_i, 0] += seg[:, 0] * g_l
+                sfx_bus[start_i:end_i, 1] += seg[:, 1] * g_r
             placed += 1
 
-    # Soft mastering ceiling (-1.0 dBFS, zero digital clipping)
-    peak = float(np.max(np.abs(mix))) if mix.size else 1.0
-    if peak > 0.88:
-        mix = np.tanh(mix / max(peak, 1.0) * 1.15) * 0.89
+    if placed > 0:
+        if audio_mode != "bgm_direct":
+            sfx_bus = _apply_sfx_voice_carve_eq(sfx_bus, SAMPLE_RATE)
+        mix += sfx_bus
+
+    # 4) EBU R128 mastering (optional override via meta.masterProfile) + safe True Peak ceiling
+    req_profile = str((meta or {}).get("masterProfile") or ("music_showcase" if audio_mode == "bgm_direct" else "viral_explainer")).lower().strip()
+    if req_profile in MASTER_PROFILES and not bool((meta or {}).get("skipLoudness", False)):
+        mix, _ = calibrate_master_loudness(mix, SAMPLE_RATE, profile=req_profile)
+    else:
+        mix = _soft_peak_limit(mix, ceiling_lin=0.89)
 
     out_wav.parent.mkdir(parents=True, exist_ok=True)
     pcm = np.clip(mix * 32767.0, -32768, 32767).astype(np.int16)
@@ -726,7 +1025,7 @@ def _render_audio_master(
         wf.setsampwidth(2)
         wf.setframerate(SAMPLE_RATE)
         wf.writeframes(pcm.tobytes())
-    print(f"[audio] Mastered voice + {bgm_name} + {placed} sample-accurate SFX -> {out_wav}")
+    print(f"[audio] Mastered ({audio_mode}/{req_profile}) + {bgm_name} + {placed} peak-aligned SFX -> {out_wav}")
     return out_wav
 
 
@@ -798,7 +1097,9 @@ def _render_frame_shard(
     count = end_frame - start_frame
 
     with sync_playwright() as pw:
-        browser, page, cdp, film_meta = _open_stage_page(pw, proj, out_w, out_h, external_sub=True)
+        browser, page, cdp, film_meta = _open_stage_page(
+            pw, proj, out_w, out_h, external_sub=True, fps=int(round(out_fps))
+        )
         try:
             sub_cache = _build_subtitle_cache(page, film_meta.get("subtitles") or [], out_w, out_h)
             times = [i / out_fps for i in range(start_frame, end_frame)]
@@ -845,6 +1146,30 @@ def cmd_render(args: argparse.Namespace) -> None:
     out_dir = proj / "output"
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    is_shard = bool(args.frame_range and args.shard_out)
+    if not is_shard and not getattr(args, "skip_gate", False):
+        preview_sheet = out_dir / "preview_sheet.jpg"
+        if not preview_sheet.is_file():
+            print(
+                "[GATE BLOCKED] 尚未生成关键帧预览拼图，禁止直接整片渲染！\n"
+                f"  1. 请先确认已向用户呈报分镜/动效策划方案（如 {proj / 'plan.md'}）并获得拍板；\n"
+                f"  2. 运行预览抽帧: python vibe.py preview {args.project}\n"
+                f"  3. 将生成的 {preview_sheet} 发给用户验收确认后，再附加 --approved 渲染\n"
+                "     （仅当用户原话明确要求“跳过确认/直接渲染出片”时，方可使用 --skip-gate）。",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+        if not getattr(args, "approved", False):
+            print(
+                "[GATE BLOCKED] 整片渲染前必须经用户验收预览图并明确拍板！\n"
+                f"  - 请先向用户展示完整分镜/动画策划方案与预览拼图: {preview_sheet}\n"
+                "  - 结束本轮等待用户回复确认或提出修改意见；\n"
+                f"  - 获用户确认后，再运行: python vibe.py render {args.project} --approved\n"
+                "    （“文案/动效你来安排”属于创意委托而非免确认豁免；仅用户原话明确要求跳过确认时可使用 --skip-gate）。",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+
     probe = probe_video(inp)
     duration = float(probe["duration"])
     out_fps = float(args.fps)
@@ -852,7 +1177,7 @@ def cmd_render(args: argparse.Namespace) -> None:
     total_frames = int(round(duration * out_fps))
 
     # Worker shard mode (invoked internally by parent parallel orchestrator)
-    if args.frame_range and args.shard_out:
+    if is_shard:
         s_str, e_str = args.frame_range.split(":")
         meta = _render_frame_shard(
             proj, inp, matte_path, Path(args.shard_out),
@@ -942,7 +1267,7 @@ def cmd_render(args: argparse.Namespace) -> None:
         str(final_mp4),
     ])
     video_only.unlink(missing_ok=True)
-    _write_preview_launcher(proj)
+    _write_preview_launcher(proj, width=out_w, height=out_h)
 
     dt = time.perf_counter() - t0
     fprobe = probe_video(final_mp4)
@@ -976,6 +1301,8 @@ def main() -> None:
     p_re.add_argument("--height", type=int, default=1080)
     p_re.add_argument("--workers", type=int, default=4, help="Parallel Chromium GPU capture workers (default 4)")
     p_re.add_argument("--cpu", action="store_true", help="Force libx264 CPU encoding instead of NVENC")
+    p_re.add_argument("--approved", action="store_true", help="Confirm user has reviewed the plan & preview_sheet.jpg and approved rendering")
+    p_re.add_argument("--skip-gate", action="store_true", help="Bypass preview/approval gate ONLY when user explicitly asked to skip confirmation")
     p_re.add_argument("--frame-range", default="", help=argparse.SUPPRESS)
     p_re.add_argument("--shard-out", default="", help=argparse.SUPPRESS)
     p_re.add_argument("--meta-out", default="", help=argparse.SUPPRESS)

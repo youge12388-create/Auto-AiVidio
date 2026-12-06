@@ -146,7 +146,7 @@
     width: 32px;
     height: 32px;
     border-radius: 9px;
-    background: linear-gradient(135deg, #7C5CFF, #10B981);
+    background: linear-gradient(135deg, var(--t-accent), var(--t-accent-2));
     border: 2px solid #111827;
     display: flex;
     align-items: center;
@@ -199,7 +199,7 @@
   }
 
   #topbar.is-dark #chapter-pill {
-    background: linear-gradient(90deg, #7C5CFF, #5B6EFF);
+    background: linear-gradient(90deg, var(--t-accent), #5B6EFF);
   }
 
   .chapter-item {
@@ -439,7 +439,7 @@
   }
 
   .hero-pill.is-accent {
-    background: linear-gradient(135deg, #6D28D9, #7C5CFF);
+    background: linear-gradient(135deg, #6D28D9, var(--t-accent));
     border-color: #C4B5FD;
     color: #FFFFFF;
   }
@@ -477,7 +477,7 @@
     font-size: 210px;
     line-height: 0.95;
     font-weight: 700;
-    background: linear-gradient(135deg, #A78BFA, #34D399);
+    background: linear-gradient(135deg, var(--t-accent), var(--t-accent));
     -webkit-background-clip: text;
     color: transparent;
     font-variant-numeric: tabular-nums;
@@ -518,7 +518,7 @@
   .bumper-bar {
     height: 10px;
     border-radius: 5px;
-    background: linear-gradient(90deg, #7C5CFF, #10B981);
+    background: linear-gradient(90deg, var(--t-accent), var(--t-accent-2));
     margin-top: 8px;
   }
 
@@ -607,7 +607,7 @@
   .myth-punch {
     width: 100%;
     background: linear-gradient(135deg, rgba(16, 185, 129, 0.18), rgba(124, 92, 255, 0.22));
-    border: 2.5px solid #34D399;
+    border: 2.5px solid var(--t-accent);
     border-radius: 22px;
     padding: 34px 48px;
     text-align: center;
@@ -686,7 +686,7 @@
     padding: 7px 16px;
     border-radius: 999px;
     background: rgba(16, 185, 129, 0.18);
-    border: 1.5px solid #34D399;
+    border: 1.5px solid var(--t-accent);
     color: #6EE7B7;
     font-size: 18px;
     font-weight: 700;
@@ -745,13 +745,13 @@
 
   .agent-step.done {
     background: rgba(16, 185, 129, 0.14);
-    border-color: #34D399;
+    border-color: var(--t-accent);
     color: #ECFDF5;
   }
 
   .agent-step.active {
     background: rgba(124, 92, 255, 0.22);
-    border-color: #A78BFA;
+    border-color: var(--t-accent);
     color: #FFFFFF;
   }
 
@@ -819,7 +819,7 @@
   }
 
   .mock-btn.clicked {
-    background: linear-gradient(90deg, #7C5CFF, #10B981);
+    background: linear-gradient(90deg, var(--t-accent), var(--t-accent-2));
     color: #FFFFFF;
   }
 
@@ -836,7 +836,7 @@
     width: 44px;
     height: 44px;
     border-radius: 50%;
-    border: 3px solid #34D399;
+    border: 3px solid var(--t-accent);
     pointer-events: none;
   }
 
@@ -858,7 +858,7 @@
   }
 
   .bi-kpi-card.lit {
-    border-color: #34D399;
+    border-color: var(--t-accent);
     background: rgba(16, 185, 129, 0.12);
   }
 
@@ -907,7 +907,7 @@
   .bi-bar-fill {
     height: 100%;
     border-radius: 999px;
-    background: linear-gradient(90deg, #7C5CFF, #34D399);
+    background: linear-gradient(90deg, var(--t-accent), var(--t-accent));
   }
 
   .bi-bar-pct {
@@ -1153,7 +1153,7 @@
   }
 
   .race-block.on {
-    background: linear-gradient(90deg, #10B981, #3E7B3A);
+    background: linear-gradient(90deg, var(--t-accent-2), #3E7B3A);
   }
 
   .race-verdict {
@@ -1212,7 +1212,7 @@
 
   .radar-comment.hit {
     background: #ECFDF5;
-    border-color: #10B981;
+    border-color: var(--t-accent-2);
     color: #065F46;
   }
 
@@ -1221,7 +1221,7 @@
     left: 0;
     right: 0;
     height: 6px;
-    background: linear-gradient(90deg, transparent, #10B981, transparent);
+    background: linear-gradient(90deg, transparent, var(--t-accent-2), transparent);
     box-shadow: 0 0 18px rgba(16, 185, 129, 0.8);
     pointer-events: none;
   }
@@ -1234,7 +1234,7 @@
     gap: 12px;
     font-size: 40px;
     font-weight: 700;
-    color: #10B981;
+    color: var(--t-accent-2);
   }
 
   .sheet-box {
@@ -1289,7 +1289,7 @@
 
   .sheet-row.is-latest {
     background: #ECFDF5;
-    border-color: #10B981;
+    border-color: var(--t-accent-2);
   }
 
   .sheet-ok {
@@ -1362,7 +1362,7 @@
   }
 
   .split-tab.active .split-tab-no {
-    background: #10B981;
+    background: var(--t-accent-2);
     color: #FFFFFF;
   }
 
@@ -1418,7 +1418,7 @@
     padding: 8px 24px;
     border-radius: 999px;
     background: rgba(16, 185, 129, 0.16);
-    border: 1.5px solid #34D399;
+    border: 1.5px solid var(--t-accent);
     color: #6EE7B7;
     font-size: 22px;
     font-weight: 700;
@@ -1457,7 +1457,7 @@
   }
 
   .counter-chip.good {
-    border-color: #34D399;
+    border-color: var(--t-accent);
     background: rgba(16, 185, 129, 0.16);
     color: #FFFFFF;
   }
@@ -1829,13 +1829,14 @@
     inset: 0;
     width: 100%;
     height: 100%;
-    object-fit: cover;
+    object-fit: contain;
+    background: var(--t-bg-2);
   }
 
   .orbit-card-stat {
     font-size: 36px;
     font-weight: 700;
-    color: #34D399;
+    color: var(--t-accent);
     font-variant-numeric: tabular-nums;
   }
 
@@ -1853,7 +1854,7 @@
   .orbit-mini-bar {
     width: 9px;
     border-radius: 4px;
-    background: linear-gradient(180deg, #A78BFA, #34D399);
+    background: linear-gradient(180deg, var(--t-accent), var(--t-accent));
   }
 
   .orbit-card-title {
@@ -1949,7 +1950,8 @@
     inset: 0;
     width: 100%;
     height: 100%;
-    object-fit: cover;
+    object-fit: contain;
+    background: var(--t-bg-2);
     opacity: 0.42;
   }
 
@@ -1993,7 +1995,7 @@
     z-index: 2;
     font-size: 18px;
     font-weight: 700;
-    color: #34D399;
+    color: var(--t-accent);
   }
 
   .is-light-scene .converge-tile-meta {
@@ -2136,7 +2138,8 @@
   .converge-hero-right img {
     width: 100%;
     height: 100%;
-    object-fit: cover;
+    object-fit: contain;
+    background: var(--t-bg-2);
   }
 
   .converge-hero-metric {
@@ -2212,7 +2215,8 @@
     inset: 0;
     width: 100%;
     height: 100%;
-    object-fit: cover;
+    object-fit: contain;
+    background: var(--t-bg-2);
     opacity: 0.38;
   }
 
@@ -2263,7 +2267,7 @@
     font-size: 40px;
     line-height: 1.05;
     font-weight: 700;
-    color: #34D399;
+    color: var(--t-accent);
     font-variant-numeric: tabular-nums;
   }
 
@@ -2714,7 +2718,7 @@
   }
 
   .beam-out-card.is-lit {
-    border-color: #34D399;
+    border-color: var(--t-accent);
     background: linear-gradient(145deg, rgba(16, 185, 129, 0.18), rgba(15, 23, 42, 0.95));
     box-shadow: 0 22px 50px rgba(0, 0, 0, 0.60), 0 0 32px rgba(16, 185, 129, 0.28);
   }
@@ -2775,7 +2779,7 @@
   .beam-out-bar-fill {
     height: 100%;
     border-radius: 3px;
-    background: linear-gradient(90deg, #F5B92E, #34D399);
+    background: linear-gradient(90deg, #F5B92E, var(--t-accent));
   }
 
   /* ================= v3.5 扩充 20 套高密度动态特效通用样式 ================= */
@@ -2811,7 +2815,7 @@
     align-items: center;
     gap: 18px;
     padding: 20px 26px;
-    border-left: 6px solid #22D3EE;
+    border-left: 6px solid var(--t-accent);
   }
   .is-light-scene .fx-wing-pill {
     border-left-color: #2563EB;
@@ -2820,7 +2824,7 @@
     width: 46px;
     height: 46px;
     border-radius: 12px;
-    background: linear-gradient(135deg, #22D3EE, #10B981);
+    background: linear-gradient(135deg, var(--t-accent), var(--t-accent-2));
     color: #04131D;
     font-size: 22px;
     font-weight: 900;
@@ -2958,110 +2962,777 @@
     inset: 0;
     width: 100%;
     height: 100%;
-    object-fit: cover;
+    object-fit: contain;
+    background: var(--t-bg-2);
   }
 
-  /* ================= v5 高定 SaaS 与电影审美引擎（saas_violet / editorial_mono / wallstreet_gold / cinema_atelier / cyber_prism） ================= */
+  /* ================= v6 令牌化双极性主题引擎（10 套主题 × 亮/暗双极性 · 单一真源 src/koubo/themes.py） ================= */
+  /* @@THEME_TOKENS_BEGIN@@ */
+  /* AUTO-GENERATED from src/koubo/themes.py — DO NOT EDIT BY HAND. Run scripts/gen_theme_tokens.py */
+
   :root,
   html[data-aesthetic="saas_violet"],
-  html[data-aesthetic="editorial_mono"] {
-    --font-display: "Bahnschrift", "DIN Condensed", "Impact", "Arial Narrow", "KouboSans", sans-serif;
-    --aes-bg-light: #FFFFFF;
-    --aes-bg-dark: #111218;
-    --aes-ink-light: #111318;
-    --aes-ink-dark: #F8F9FC;
-    --aes-muted-light: #6B7280;
-    --aes-muted-dark: #9CA3AF;
-    --aes-accent: #7C4DFF;
-    --aes-accent-2: #6D28D9;
-    --aes-accent-tint: #F5F3FF;
-    --aes-accent-soft: rgba(124, 77, 255, 0.12);
-    --aes-accent-text: #C4B5FD;
-    --aes-neg: #EF4444;
-    --aes-card-light: #FFFFFF;
-    --aes-card-dark: rgba(23, 24, 32, 0.90);
-    --aes-shadow-light: 0 24px 68px rgba(17, 24, 39, 0.075), 0 4px 16px rgba(17, 24, 39, 0.03);
-    --aes-shadow-dark: 0 32px 84px rgba(0, 0, 0, 0.58);
-    --aes-glow-rgb: 124, 77, 255;
+  .koubo-scene[data-aesthetic="saas_violet"] {
+      --t-font-display: "KouboSans", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+      --t-font-body: "KouboSans", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+      --t-font-numeric: "Bahnschrift", "DIN Condensed", "Arial Narrow", "KouboSans", sans-serif;
+      --t-font-mono: "JetBrains Mono", "Cascadia Code", "Consolas", "SFMono-Regular", monospace;
+      --font-display: "Bahnschrift", "DIN Condensed", "Arial Narrow", "KouboSans", sans-serif;
+      --t-radius-card: 18px;
+      --t-radius-frame: 16px;
+      --t-radius-pill: 999px;
+      --t-card-border-w: 1.5px;
+      --m-dur-scale: 0.85;
+      --m-overshoot: 1.07;
+      --m-stagger-ms: 62;
+      --th-light-bg: #FFFFFF;
+      --th-light-bg-2: #F6F5FB;
+      --th-light-ink: #14131A;
+      --th-light-muted: #666375;
+      --th-light-card: #FFFFFF;
+      --th-light-rim: rgba(20, 19, 26, 0.11);
+      --th-light-accent: #8554E8;
+      --th-light-accent-2: #6D28D9;
+      --th-light-accent-tint: #F5F1FF;
+      --th-light-neg: #DC2626;
+      --th-light-shadow: 0 24px 68px rgba(20, 19, 26, 0.08), 0 4px 16px rgba(20, 19, 26, 0.03);
+      --th-light-scrim-rgb: 255, 255, 255;
+      --th-light-accent-rgb: 133, 84, 232;
+      --th-dark-bg: #18171A;
+      --th-dark-bg-2: #100F13;
+      --th-dark-ink: #F8F7FC;
+      --th-dark-muted: #A39EB5;
+      --th-dark-card: rgba(31, 29, 38, 0.88);
+      --th-dark-rim: rgba(248, 247, 252, 0.14);
+      --th-dark-accent: #D6C2FF;
+      --th-dark-accent-2: #9F7AEA;
+      --th-dark-accent-tint: rgba(214, 194, 255, 0.15);
+      --th-dark-neg: #F87171;
+      --th-dark-shadow: 0 32px 84px rgba(0, 0, 0, 0.58);
+      --th-dark-scrim-rgb: 24, 23, 26;
+      --th-dark-accent-rgb: 214, 194, 255;
+      --aes-bg-light: var(--th-light-bg);
+      --aes-bg-dark: var(--th-dark-bg);
+      --aes-ink-light: var(--th-light-ink);
+      --aes-ink-dark: var(--th-dark-ink);
+      --aes-muted-light: var(--th-light-muted);
+      --aes-muted-dark: var(--th-dark-muted);
+      --aes-accent: var(--th-light-accent);
+      --aes-accent-2: var(--th-light-accent-2);
+      --aes-accent-tint: var(--th-light-accent-tint);
+      --aes-accent-soft: rgba(var(--th-light-accent-rgb), 0.14);
+      --aes-accent-text: var(--th-dark-accent);
+      --aes-neg: var(--th-light-neg);
+      --aes-card-light: var(--th-light-card);
+      --aes-card-dark: var(--th-dark-card);
+      --aes-shadow-light: var(--th-light-shadow);
+      --aes-shadow-dark: var(--th-dark-shadow);
+      --aes-glow-rgb: var(--th-dark-accent-rgb);
+    }
+
+  html[data-aesthetic="editorial_mono"],
+  .koubo-scene[data-aesthetic="editorial_mono"] {
+      --t-font-display: "Songti SC", "STSong", "Noto Serif CJK SC", "SimSun", Georgia, serif;
+      --t-font-body: "KouboSans", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+      --t-font-numeric: "Bahnschrift", "DIN Condensed", "Arial Narrow", "KouboSans", sans-serif;
+      --t-font-mono: "JetBrains Mono", "Cascadia Code", "Consolas", "SFMono-Regular", monospace;
+      --font-display: "Bahnschrift", "DIN Condensed", "Arial Narrow", "KouboSans", sans-serif;
+      --t-radius-card: 12px;
+      --t-radius-frame: 10px;
+      --t-radius-pill: 999px;
+      --t-card-border-w: 1.5px;
+      --m-dur-scale: 1.15;
+      --m-overshoot: 1.04;
+      --m-stagger-ms: 80;
+      --th-light-bg: #FAFAF7;
+      --th-light-bg-2: #F0EFE9;
+      --th-light-ink: #151514;
+      --th-light-muted: #696760;
+      --th-light-card: #FFFFFF;
+      --th-light-rim: rgba(21, 21, 20, 0.13);
+      --th-light-accent: #CC2E36;
+      --th-light-accent-2: #E5464C;
+      --th-light-accent-tint: #FDF0F0;
+      --th-light-neg: #B91C1C;
+      --th-light-shadow: 0 22px 58px rgba(21, 21, 20, 0.075), 0 3px 12px rgba(21, 21, 20, 0.04);
+      --th-light-scrim-rgb: 250, 250, 247;
+      --th-light-accent-rgb: 204, 46, 54;
+      --th-dark-bg: #111111;
+      --th-dark-bg-2: #080808;
+      --th-dark-ink: #F6F5F0;
+      --th-dark-muted: #A2A09A;
+      --th-dark-card: rgba(26, 26, 26, 0.90);
+      --th-dark-rim: rgba(246, 245, 240, 0.15);
+      --th-dark-accent: #FF6B6B;
+      --th-dark-accent-2: #E5464C;
+      --th-dark-accent-tint: rgba(255, 107, 107, 0.16);
+      --th-dark-neg: #FF8080;
+      --th-dark-shadow: 0 30px 80px rgba(0, 0, 0, 0.65);
+      --th-dark-scrim-rgb: 17, 17, 17;
+      --th-dark-accent-rgb: 255, 107, 107;
+      --aes-bg-light: var(--th-light-bg);
+      --aes-bg-dark: var(--th-dark-bg);
+      --aes-ink-light: var(--th-light-ink);
+      --aes-ink-dark: var(--th-dark-ink);
+      --aes-muted-light: var(--th-light-muted);
+      --aes-muted-dark: var(--th-dark-muted);
+      --aes-accent: var(--th-light-accent);
+      --aes-accent-2: var(--th-light-accent-2);
+      --aes-accent-tint: var(--th-light-accent-tint);
+      --aes-accent-soft: rgba(var(--th-light-accent-rgb), 0.14);
+      --aes-accent-text: var(--th-dark-accent);
+      --aes-neg: var(--th-light-neg);
+      --aes-card-light: var(--th-light-card);
+      --aes-card-dark: var(--th-dark-card);
+      --aes-shadow-light: var(--th-light-shadow);
+      --aes-shadow-dark: var(--th-dark-shadow);
+      --aes-glow-rgb: var(--th-dark-accent-rgb);
+    }
+
+  html[data-aesthetic="wallstreet_gold"],
+  .koubo-scene[data-aesthetic="wallstreet_gold"] {
+      --t-font-display: "KouboSans", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+      --t-font-body: "KouboSans", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+      --t-font-numeric: "Bahnschrift", "DIN Condensed", "Arial Narrow", "KouboSans", sans-serif;
+      --t-font-mono: "JetBrains Mono", "Cascadia Code", "Consolas", "SFMono-Regular", monospace;
+      --font-display: "Bahnschrift", "DIN Condensed", "Arial Narrow", "KouboSans", sans-serif;
+      --t-radius-card: 14px;
+      --t-radius-frame: 12px;
+      --t-radius-pill: 999px;
+      --t-card-border-w: 1.5px;
+      --m-dur-scale: 1.15;
+      --m-overshoot: 1.04;
+      --m-stagger-ms: 80;
+      --th-light-bg: #FAF8F4;
+      --th-light-bg-2: #F1ECE2;
+      --th-light-ink: #151417;
+      --th-light-muted: #6E685F;
+      --th-light-card: #FFFFFF;
+      --th-light-rim: rgba(21, 20, 23, 0.12);
+      --th-light-accent: #946109;
+      --th-light-accent-2: #C88A1E;
+      --th-light-accent-tint: #FBF4E4;
+      --th-light-neg: #C83E2B;
+      --th-light-shadow: 0 28px 76px rgba(20, 16, 10, 0.09), 0 4px 16px rgba(20, 16, 10, 0.04);
+      --th-light-scrim-rgb: 250, 248, 244;
+      --th-light-accent-rgb: 148, 97, 9;
+      --th-dark-bg: #141316;
+      --th-dark-bg-2: #0B0A0D;
+      --th-dark-ink: #FAF8F5;
+      --th-dark-muted: #A39C92;
+      --th-dark-card: rgba(26, 24, 29, 0.88);
+      --th-dark-rim: rgba(250, 248, 245, 0.15);
+      --th-dark-accent: #E8B95B;
+      --th-dark-accent-2: #C88A1E;
+      --th-dark-accent-tint: rgba(232, 185, 91, 0.17);
+      --th-dark-neg: #F26B52;
+      --th-dark-shadow: 0 32px 86px rgba(0, 0, 0, 0.64);
+      --th-dark-scrim-rgb: 20, 19, 22;
+      --th-dark-accent-rgb: 232, 185, 91;
+      --aes-bg-light: var(--th-light-bg);
+      --aes-bg-dark: var(--th-dark-bg);
+      --aes-ink-light: var(--th-light-ink);
+      --aes-ink-dark: var(--th-dark-ink);
+      --aes-muted-light: var(--th-light-muted);
+      --aes-muted-dark: var(--th-dark-muted);
+      --aes-accent: var(--th-light-accent);
+      --aes-accent-2: var(--th-light-accent-2);
+      --aes-accent-tint: var(--th-light-accent-tint);
+      --aes-accent-soft: rgba(var(--th-light-accent-rgb), 0.14);
+      --aes-accent-text: var(--th-dark-accent);
+      --aes-neg: var(--th-light-neg);
+      --aes-card-light: var(--th-light-card);
+      --aes-card-dark: var(--th-dark-card);
+      --aes-shadow-light: var(--th-light-shadow);
+      --aes-shadow-dark: var(--th-dark-shadow);
+      --aes-glow-rgb: var(--th-dark-accent-rgb);
+    }
+
+  html[data-aesthetic="cinema_atelier"],
+  .koubo-scene[data-aesthetic="cinema_atelier"] {
+      --t-font-display: "Songti SC", "STSong", "Noto Serif CJK SC", "SimSun", Georgia, serif;
+      --t-font-body: "KouboSans", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+      --t-font-numeric: "Bahnschrift", "DIN Condensed", "Arial Narrow", "KouboSans", sans-serif;
+      --t-font-mono: "JetBrains Mono", "Cascadia Code", "Consolas", "SFMono-Regular", monospace;
+      --font-display: "Bahnschrift", "DIN Condensed", "Arial Narrow", "KouboSans", sans-serif;
+      --t-radius-card: 12px;
+      --t-radius-frame: 10px;
+      --t-radius-pill: 999px;
+      --t-card-border-w: 1.5px;
+      --m-dur-scale: 1.30;
+      --m-overshoot: 1.03;
+      --m-stagger-ms: 95;
+      --th-light-bg: #F5F3EE;
+      --th-light-bg-2: #EAE5DB;
+      --th-light-ink: #161514;
+      --th-light-muted: #726C63;
+      --th-light-card: #FCFBF8;
+      --th-light-rim: rgba(22, 21, 20, 0.12);
+      --th-light-accent: #8D5E16;
+      --th-light-accent-2: #B38032;
+      --th-light-accent-tint: #F8F0E0;
+      --th-light-neg: #B8432E;
+      --th-light-shadow: 0 30px 80px rgba(18, 15, 10, 0.10);
+      --th-light-scrim-rgb: 245, 243, 238;
+      --th-light-accent-rgb: 141, 94, 22;
+      --th-dark-bg: #0B0B0E;
+      --th-dark-bg-2: #050507;
+      --th-dark-ink: #F3F1EC;
+      --th-dark-muted: #9E988E;
+      --th-dark-card: rgba(21, 21, 26, 0.86);
+      --th-dark-rim: rgba(243, 241, 236, 0.14);
+      --th-dark-accent: #E9C47F;
+      --th-dark-accent-2: #B38032;
+      --th-dark-accent-tint: rgba(233, 196, 127, 0.16);
+      --th-dark-neg: #E26A54;
+      --th-dark-shadow: 0 36px 92px rgba(0, 0, 0, 0.72);
+      --th-dark-scrim-rgb: 11, 11, 14;
+      --th-dark-accent-rgb: 233, 196, 127;
+      --aes-bg-light: var(--th-light-bg);
+      --aes-bg-dark: var(--th-dark-bg);
+      --aes-ink-light: var(--th-light-ink);
+      --aes-ink-dark: var(--th-dark-ink);
+      --aes-muted-light: var(--th-light-muted);
+      --aes-muted-dark: var(--th-dark-muted);
+      --aes-accent: var(--th-light-accent);
+      --aes-accent-2: var(--th-light-accent-2);
+      --aes-accent-tint: var(--th-light-accent-tint);
+      --aes-accent-soft: rgba(var(--th-light-accent-rgb), 0.14);
+      --aes-accent-text: var(--th-dark-accent);
+      --aes-neg: var(--th-light-neg);
+      --aes-card-light: var(--th-light-card);
+      --aes-card-dark: var(--th-dark-card);
+      --aes-shadow-light: var(--th-light-shadow);
+      --aes-shadow-dark: var(--th-dark-shadow);
+      --aes-glow-rgb: var(--th-dark-accent-rgb);
+    }
+
+  html[data-aesthetic="cyber_prism"],
+  .koubo-scene[data-aesthetic="cyber_prism"] {
+      --t-font-display: "KouboSans", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+      --t-font-body: "KouboSans", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+      --t-font-numeric: "Bahnschrift", "DIN Condensed", "Arial Narrow", "KouboSans", sans-serif;
+      --t-font-mono: "JetBrains Mono", "Cascadia Code", "Consolas", "SFMono-Regular", monospace;
+      --font-display: "Bahnschrift", "DIN Condensed", "Arial Narrow", "KouboSans", sans-serif;
+      --t-radius-card: 16px;
+      --t-radius-frame: 14px;
+      --t-radius-pill: 999px;
+      --t-card-border-w: 1.5px;
+      --m-dur-scale: 0.85;
+      --m-overshoot: 1.07;
+      --m-stagger-ms: 62;
+      --th-light-bg: #EFF4FB;
+      --th-light-bg-2: #E3ECF7;
+      --th-light-ink: #0C1424;
+      --th-light-muted: #52637C;
+      --th-light-card: #FFFFFF;
+      --th-light-rim: rgba(12, 20, 36, 0.12);
+      --th-light-accent: #2563EB;
+      --th-light-accent-2: #0284C7;
+      --th-light-accent-tint: #E6F0FF;
+      --th-light-neg: #E11D48;
+      --th-light-shadow: 0 26px 72px rgba(12, 20, 36, 0.085);
+      --th-light-scrim-rgb: 239, 244, 251;
+      --th-light-accent-rgb: 37, 99, 235;
+      --th-dark-bg: #030917;
+      --th-dark-bg-2: #01050E;
+      --th-dark-ink: #F0F6FF;
+      --th-dark-muted: #8FA6C7;
+      --th-dark-card: rgba(11, 22, 44, 0.86);
+      --th-dark-rim: rgba(125, 211, 252, 0.20);
+      --th-dark-accent: #38BDF8;
+      --th-dark-accent-2: #60A5FA;
+      --th-dark-accent-tint: rgba(56, 189, 248, 0.16);
+      --th-dark-neg: #FB7185;
+      --th-dark-shadow: 0 32px 88px rgba(0, 4, 16, 0.72);
+      --th-dark-scrim-rgb: 3, 9, 23;
+      --th-dark-accent-rgb: 56, 189, 248;
+      --aes-bg-light: var(--th-light-bg);
+      --aes-bg-dark: var(--th-dark-bg);
+      --aes-ink-light: var(--th-light-ink);
+      --aes-ink-dark: var(--th-dark-ink);
+      --aes-muted-light: var(--th-light-muted);
+      --aes-muted-dark: var(--th-dark-muted);
+      --aes-accent: var(--th-light-accent);
+      --aes-accent-2: var(--th-light-accent-2);
+      --aes-accent-tint: var(--th-light-accent-tint);
+      --aes-accent-soft: rgba(var(--th-light-accent-rgb), 0.14);
+      --aes-accent-text: var(--th-dark-accent);
+      --aes-neg: var(--th-light-neg);
+      --aes-card-light: var(--th-light-card);
+      --aes-card-dark: var(--th-dark-card);
+      --aes-shadow-light: var(--th-light-shadow);
+      --aes-shadow-dark: var(--th-dark-shadow);
+      --aes-glow-rgb: var(--th-dark-accent-rgb);
+    }
+
+  html[data-aesthetic="gallery_white"],
+  .koubo-scene[data-aesthetic="gallery_white"] {
+      --t-font-display: "KouboSans", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+      --t-font-body: "KouboSans", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+      --t-font-numeric: "JetBrains Mono", "Cascadia Code", "Consolas", "SFMono-Regular", monospace;
+      --t-font-mono: "JetBrains Mono", "Cascadia Code", "Consolas", "SFMono-Regular", monospace;
+      --font-display: "JetBrains Mono", "Cascadia Code", "Consolas", "SFMono-Regular", monospace;
+      --t-radius-card: 14px;
+      --t-radius-frame: 12px;
+      --t-radius-pill: 999px;
+      --t-card-border-w: 1.5px;
+      --m-dur-scale: 0.85;
+      --m-overshoot: 1.07;
+      --m-stagger-ms: 62;
+      --th-light-bg: #FFFFFF;
+      --th-light-bg-2: #F4F6FA;
+      --th-light-ink: #12151F;
+      --th-light-muted: #5D6475;
+      --th-light-card: #FFFFFF;
+      --th-light-rim: rgba(18, 21, 31, 0.11);
+      --th-light-accent: #2155E7;
+      --th-light-accent-2: #1A42B8;
+      --th-light-accent-tint: #EDF2FF;
+      --th-light-neg: #DC2626;
+      --th-light-shadow: 0 20px 56px rgba(18, 21, 31, 0.07), 0 2px 10px rgba(18, 21, 31, 0.03);
+      --th-light-scrim-rgb: 255, 255, 255;
+      --th-light-accent-rgb: 33, 85, 231;
+      --th-dark-bg: #16171E;
+      --th-dark-bg-2: #0E0F14;
+      --th-dark-ink: #F5F7FC;
+      --th-dark-muted: #9CA3B8;
+      --th-dark-card: rgba(30, 32, 43, 0.90);
+      --th-dark-rim: rgba(245, 247, 252, 0.14);
+      --th-dark-accent: #7FA2FF;
+      --th-dark-accent-2: #4D7CFE;
+      --th-dark-accent-tint: rgba(127, 162, 255, 0.16);
+      --th-dark-neg: #F87171;
+      --th-dark-shadow: 0 30px 80px rgba(0, 0, 0, 0.62);
+      --th-dark-scrim-rgb: 22, 23, 30;
+      --th-dark-accent-rgb: 127, 162, 255;
+      --aes-bg-light: var(--th-light-bg);
+      --aes-bg-dark: var(--th-dark-bg);
+      --aes-ink-light: var(--th-light-ink);
+      --aes-ink-dark: var(--th-dark-ink);
+      --aes-muted-light: var(--th-light-muted);
+      --aes-muted-dark: var(--th-dark-muted);
+      --aes-accent: var(--th-light-accent);
+      --aes-accent-2: var(--th-light-accent-2);
+      --aes-accent-tint: var(--th-light-accent-tint);
+      --aes-accent-soft: rgba(var(--th-light-accent-rgb), 0.14);
+      --aes-accent-text: var(--th-dark-accent);
+      --aes-neg: var(--th-light-neg);
+      --aes-card-light: var(--th-light-card);
+      --aes-card-dark: var(--th-dark-card);
+      --aes-shadow-light: var(--th-light-shadow);
+      --aes-shadow-dark: var(--th-dark-shadow);
+      --aes-glow-rgb: var(--th-dark-accent-rgb);
+    }
+
+  html[data-aesthetic="archival_paper"],
+  .koubo-scene[data-aesthetic="archival_paper"] {
+      --t-font-display: "Songti SC", "STSong", "Noto Serif CJK SC", "SimSun", Georgia, serif;
+      --t-font-body: "KouboSans", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+      --t-font-numeric: "Bahnschrift", "DIN Condensed", "Arial Narrow", "KouboSans", sans-serif;
+      --t-font-mono: "JetBrains Mono", "Cascadia Code", "Consolas", "SFMono-Regular", monospace;
+      --font-display: "Bahnschrift", "DIN Condensed", "Arial Narrow", "KouboSans", sans-serif;
+      --t-radius-card: 10px;
+      --t-radius-frame: 8px;
+      --t-radius-pill: 999px;
+      --t-card-border-w: 1.5px;
+      --m-dur-scale: 1.15;
+      --m-overshoot: 1.04;
+      --m-stagger-ms: 80;
+      --th-light-bg: #ECE6DA;
+      --th-light-bg-2: #E0D6C4;
+      --th-light-ink: #1F1D1A;
+      --th-light-muted: #665B4F;
+      --th-light-card: #F8F4EC;
+      --th-light-rim: rgba(58, 44, 30, 0.18);
+      --th-light-accent: #B63319;
+      --th-light-accent-2: #DE4A2B;
+      --th-light-accent-tint: #F4DFD5;
+      --th-light-neg: #A83B1F;
+      --th-light-shadow: 0 20px 52px rgba(48, 34, 18, 0.14);
+      --th-light-scrim-rgb: 236, 230, 218;
+      --th-light-accent-rgb: 182, 51, 25;
+      --th-dark-bg: #1B1613;
+      --th-dark-bg-2: #060405;
+      --th-dark-ink: #ECE4D9;
+      --th-dark-muted: #A69886;
+      --th-dark-card: rgba(38, 31, 27, 0.88);
+      --th-dark-rim: rgba(236, 228, 217, 0.16);
+      --th-dark-accent: #C29445;
+      --th-dark-accent-2: #D4503A;
+      --th-dark-accent-tint: rgba(194, 148, 69, 0.17);
+      --th-dark-neg: #E0634D;
+      --th-dark-shadow: 0 32px 84px rgba(0, 0, 0, 0.64);
+      --th-dark-scrim-rgb: 27, 22, 19;
+      --th-dark-accent-rgb: 194, 148, 69;
+      --aes-bg-light: var(--th-light-bg);
+      --aes-bg-dark: var(--th-dark-bg);
+      --aes-ink-light: var(--th-light-ink);
+      --aes-ink-dark: var(--th-dark-ink);
+      --aes-muted-light: var(--th-light-muted);
+      --aes-muted-dark: var(--th-dark-muted);
+      --aes-accent: var(--th-light-accent);
+      --aes-accent-2: var(--th-light-accent-2);
+      --aes-accent-tint: var(--th-light-accent-tint);
+      --aes-accent-soft: rgba(var(--th-light-accent-rgb), 0.14);
+      --aes-accent-text: var(--th-dark-accent);
+      --aes-neg: var(--th-light-neg);
+      --aes-card-light: var(--th-light-card);
+      --aes-card-dark: var(--th-dark-card);
+      --aes-shadow-light: var(--th-light-shadow);
+      --aes-shadow-dark: var(--th-dark-shadow);
+      --aes-glow-rgb: var(--th-dark-accent-rgb);
+    }
+
+  html[data-aesthetic="midnight_blueprint"],
+  .koubo-scene[data-aesthetic="midnight_blueprint"] {
+      --t-font-display: "JetBrains Mono", "Cascadia Code", "Consolas", "SFMono-Regular", monospace;
+      --t-font-body: "KouboSans", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+      --t-font-numeric: "JetBrains Mono", "Cascadia Code", "Consolas", "SFMono-Regular", monospace;
+      --t-font-mono: "JetBrains Mono", "Cascadia Code", "Consolas", "SFMono-Regular", monospace;
+      --font-display: "JetBrains Mono", "Cascadia Code", "Consolas", "SFMono-Regular", monospace;
+      --t-radius-card: 4px;
+      --t-radius-frame: 4px;
+      --t-radius-pill: 6px;
+      --t-card-border-w: 2.0px;
+      --m-dur-scale: 0.85;
+      --m-overshoot: 1.07;
+      --m-stagger-ms: 62;
+      --th-light-bg: #E4EDF8;
+      --th-light-bg-2: #D5E2F4;
+      --th-light-ink: #0C1833;
+      --th-light-muted: #44587A;
+      --th-light-card: #F5F9FF;
+      --th-light-rim: rgba(29, 78, 216, 0.28);
+      --th-light-accent: #1D4ED8;
+      --th-light-accent-2: #1846C7;
+      --th-light-accent-tint: #DBE8FF;
+      --th-light-neg: #D92D20;
+      --th-light-shadow: 0 14px 36px rgba(12, 28, 72, 0.12);
+      --th-light-scrim-rgb: 228, 237, 248;
+      --th-light-accent-rgb: 29, 78, 216;
+      --th-dark-bg: #00030E;
+      --th-dark-bg-2: #050B1E;
+      --th-dark-ink: #F2F5FF;
+      --th-dark-muted: #8D9AB8;
+      --th-dark-card: rgba(12, 19, 38, 0.88);
+      --th-dark-rim: rgba(130, 165, 255, 0.26);
+      --th-dark-accent: #F5C45A;
+      --th-dark-accent-2: #4C82FF;
+      --th-dark-accent-tint: rgba(245, 196, 90, 0.16);
+      --th-dark-neg: #FB7185;
+      --th-dark-shadow: 0 34px 92px rgba(0, 0, 0, 0.78);
+      --th-dark-scrim-rgb: 0, 3, 14;
+      --th-dark-accent-rgb: 245, 196, 90;
+      --aes-bg-light: var(--th-light-bg);
+      --aes-bg-dark: var(--th-dark-bg);
+      --aes-ink-light: var(--th-light-ink);
+      --aes-ink-dark: var(--th-dark-ink);
+      --aes-muted-light: var(--th-light-muted);
+      --aes-muted-dark: var(--th-dark-muted);
+      --aes-accent: var(--th-light-accent);
+      --aes-accent-2: var(--th-light-accent-2);
+      --aes-accent-tint: var(--th-light-accent-tint);
+      --aes-accent-soft: rgba(var(--th-light-accent-rgb), 0.14);
+      --aes-accent-text: var(--th-dark-accent);
+      --aes-neg: var(--th-light-neg);
+      --aes-card-light: var(--th-light-card);
+      --aes-card-dark: var(--th-dark-card);
+      --aes-shadow-light: var(--th-light-shadow);
+      --aes-shadow-dark: var(--th-dark-shadow);
+      --aes-glow-rgb: var(--th-dark-accent-rgb);
+    }
+
+  html[data-aesthetic="porcelain_jade"],
+  .koubo-scene[data-aesthetic="porcelain_jade"] {
+      --t-font-display: "PingFang SC", "Hiragino Maru Gothic ProN", "Microsoft YaHei UI", "KouboSans", sans-serif;
+      --t-font-body: "PingFang SC", "Hiragino Maru Gothic ProN", "Microsoft YaHei UI", "KouboSans", sans-serif;
+      --t-font-numeric: "Bahnschrift", "DIN Condensed", "Arial Narrow", "KouboSans", sans-serif;
+      --t-font-mono: "JetBrains Mono", "Cascadia Code", "Consolas", "SFMono-Regular", monospace;
+      --font-display: "Bahnschrift", "DIN Condensed", "Arial Narrow", "KouboSans", sans-serif;
+      --t-radius-card: 28px;
+      --t-radius-frame: 24px;
+      --t-radius-pill: 999px;
+      --t-card-border-w: 1.5px;
+      --m-dur-scale: 1.00;
+      --m-overshoot: 1.09;
+      --m-stagger-ms: 72;
+      --th-light-bg: #E2F2EC;
+      --th-light-bg-2: #D0E9E0;
+      --th-light-ink: #0C211C;
+      --th-light-muted: #42635A;
+      --th-light-card: #F7FCFA;
+      --th-light-rim: rgba(0, 109, 84, 0.18);
+      --th-light-accent: #006D54;
+      --th-light-accent-2: #03A27D;
+      --th-light-accent-tint: #CEF1E5;
+      --th-light-neg: #D9383A;
+      --th-light-shadow: 0 26px 68px rgba(0, 82, 64, 0.12);
+      --th-light-scrim-rgb: 226, 242, 236;
+      --th-light-accent-rgb: 0, 109, 84;
+      --th-dark-bg: #091020;
+      --th-dark-bg-2: #050A14;
+      --th-dark-ink: #EEF6F8;
+      --th-dark-muted: #8BA4B4;
+      --th-dark-card: rgba(16, 27, 46, 0.88);
+      --th-dark-rim: rgba(47, 212, 168, 0.22);
+      --th-dark-accent: #2FD4A8;
+      --th-dark-accent-2: #0EA5A0;
+      --th-dark-accent-tint: rgba(47, 212, 168, 0.16);
+      --th-dark-neg: #FB7185;
+      --th-dark-shadow: 0 32px 86px rgba(0, 6, 18, 0.70);
+      --th-dark-scrim-rgb: 9, 16, 32;
+      --th-dark-accent-rgb: 47, 212, 168;
+      --aes-bg-light: var(--th-light-bg);
+      --aes-bg-dark: var(--th-dark-bg);
+      --aes-ink-light: var(--th-light-ink);
+      --aes-ink-dark: var(--th-dark-ink);
+      --aes-muted-light: var(--th-light-muted);
+      --aes-muted-dark: var(--th-dark-muted);
+      --aes-accent: var(--th-light-accent);
+      --aes-accent-2: var(--th-light-accent-2);
+      --aes-accent-tint: var(--th-light-accent-tint);
+      --aes-accent-soft: rgba(var(--th-light-accent-rgb), 0.14);
+      --aes-accent-text: var(--th-dark-accent);
+      --aes-neg: var(--th-light-neg);
+      --aes-card-light: var(--th-light-card);
+      --aes-card-dark: var(--th-dark-card);
+      --aes-shadow-light: var(--th-light-shadow);
+      --aes-shadow-dark: var(--th-dark-shadow);
+      --aes-glow-rgb: var(--th-dark-accent-rgb);
+    }
+
+  html[data-aesthetic="warm_studio"],
+  .koubo-scene[data-aesthetic="warm_studio"] {
+      --t-font-display: "PingFang SC", "Hiragino Maru Gothic ProN", "Microsoft YaHei UI", "KouboSans", sans-serif;
+      --t-font-body: "KouboSans", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+      --t-font-numeric: "Bahnschrift", "DIN Condensed", "Arial Narrow", "KouboSans", sans-serif;
+      --t-font-mono: "JetBrains Mono", "Cascadia Code", "Consolas", "SFMono-Regular", monospace;
+      --font-display: "Bahnschrift", "DIN Condensed", "Arial Narrow", "KouboSans", sans-serif;
+      --t-radius-card: 20px;
+      --t-radius-frame: 16px;
+      --t-radius-pill: 999px;
+      --t-card-border-w: 1.5px;
+      --m-dur-scale: 1.00;
+      --m-overshoot: 1.09;
+      --m-stagger-ms: 72;
+      --th-light-bg: #F3ECDF;
+      --th-light-bg-2: #E8DEC9;
+      --th-light-ink: #241D16;
+      --th-light-muted: #726456;
+      --th-light-card: #FBF7F0;
+      --th-light-rim: rgba(36, 29, 22, 0.12);
+      --th-light-accent: #8A5605;
+      --th-light-accent-2: #B27717;
+      --th-light-accent-tint: #F5E7CF;
+      --th-light-neg: #BE3E2A;
+      --th-light-shadow: 0 22px 58px rgba(52, 36, 18, 0.10);
+      --th-light-scrim-rgb: 243, 236, 223;
+      --th-light-accent-rgb: 138, 86, 5;
+      --th-dark-bg: #1E1A16;
+      --th-dark-bg-2: #13100D;
+      --th-dark-ink: #F6EFE4;
+      --th-dark-muted: #ABA091;
+      --th-dark-card: rgba(41, 35, 29, 0.90);
+      --th-dark-rim: rgba(246, 239, 228, 0.15);
+      --th-dark-accent: #E3B25A;
+      --th-dark-accent-2: #C98D2B;
+      --th-dark-accent-tint: rgba(227, 178, 90, 0.17);
+      --th-dark-neg: #EC705B;
+      --th-dark-shadow: 0 30px 82px rgba(0, 0, 0, 0.64);
+      --th-dark-scrim-rgb: 30, 26, 22;
+      --th-dark-accent-rgb: 227, 178, 90;
+      --aes-bg-light: var(--th-light-bg);
+      --aes-bg-dark: var(--th-dark-bg);
+      --aes-ink-light: var(--th-light-ink);
+      --aes-ink-dark: var(--th-dark-ink);
+      --aes-muted-light: var(--th-light-muted);
+      --aes-muted-dark: var(--th-dark-muted);
+      --aes-accent: var(--th-light-accent);
+      --aes-accent-2: var(--th-light-accent-2);
+      --aes-accent-tint: var(--th-light-accent-tint);
+      --aes-accent-soft: rgba(var(--th-light-accent-rgb), 0.14);
+      --aes-accent-text: var(--th-dark-accent);
+      --aes-neg: var(--th-light-neg);
+      --aes-card-light: var(--th-light-card);
+      --aes-card-dark: var(--th-dark-card);
+      --aes-shadow-light: var(--th-light-shadow);
+      --aes-shadow-dark: var(--th-dark-shadow);
+      --aes-glow-rgb: var(--th-dark-accent-rgb);
+    }
+
+  /* Runtime polarity scopes (.pol-light / .pol-dark + legacy .is-light-scene / .is-dark-scene) */
+  :root,
+  .pol-light,
+  .is-light-scene {
+    --t-bg: var(--th-light-bg);
+    --t-bg-2: var(--th-light-bg-2);
+    --t-ink: var(--th-light-ink);
+    --t-muted: var(--th-light-muted);
+    --t-card: var(--th-light-card);
+    --t-rim: var(--th-light-rim);
+    --t-accent: var(--th-light-accent);
+    --t-accent-2: var(--th-light-accent-2);
+    --t-accent-tint: var(--th-light-accent-tint);
+    --t-neg: var(--th-light-neg);
+    --t-shadow: var(--th-light-shadow);
+    --t-scrim-rgb: var(--th-light-scrim-rgb);
+    --t-accent-rgb: var(--th-light-accent-rgb);
+    --t-accent-soft: rgba(var(--th-light-accent-rgb), 0.14);
   }
 
-  html[data-aesthetic="wallstreet_gold"] {
-    --aes-bg-light: #FAF8F4;
-    --aes-bg-dark: #141316;
-    --aes-ink-light: #151417;
-    --aes-ink-dark: #FAF8F5;
-    --aes-muted-light: #736E68;
-    --aes-muted-dark: #9E9890;
-    --aes-accent: #E8B95B;
-    --aes-accent-2: #C88A1E;
-    --aes-accent-tint: #FFFBEB;
-    --aes-accent-soft: rgba(232, 185, 91, 0.18);
-    --aes-accent-text: #F3CB78;
-    --aes-neg: #E85D44;
-    --aes-card-light: #FFFFFF;
-    --aes-card-dark: rgba(24, 22, 26, 0.86);
-    --aes-shadow-light: 0 28px 76px rgba(20, 16, 10, 0.09), 0 4px 16px rgba(20, 16, 10, 0.04);
-    --aes-shadow-dark: 0 32px 86px rgba(0, 0, 0, 0.64);
-    --aes-glow-rgb: 232, 185, 91;
+  .pol-dark,
+  .is-dark-scene {
+    --t-bg: var(--th-dark-bg);
+    --t-bg-2: var(--th-dark-bg-2);
+    --t-ink: var(--th-dark-ink);
+    --t-muted: var(--th-dark-muted);
+    --t-card: var(--th-dark-card);
+    --t-rim: var(--th-dark-rim);
+    --t-accent: var(--th-dark-accent);
+    --t-accent-2: var(--th-dark-accent-2);
+    --t-accent-tint: var(--th-dark-accent-tint);
+    --t-neg: var(--th-dark-neg);
+    --t-shadow: var(--th-dark-shadow);
+    --t-scrim-rgb: var(--th-dark-scrim-rgb);
+    --t-accent-rgb: var(--th-dark-accent-rgb);
+    --t-accent-soft: rgba(var(--th-dark-accent-rgb), 0.16);
   }
 
-  html[data-aesthetic="cinema_atelier"] {
-    --aes-bg-light: #F5F3EE;
-    --aes-bg-dark: #0B0B0E;
-    --aes-ink-light: #161514;
-    --aes-ink-dark: #F3F1EC;
-    --aes-muted-light: #78736B;
-    --aes-muted-dark: #9B958B;
-    --aes-accent: #D6A85A;
-    --aes-accent-2: #B38032;
-    --aes-accent-tint: #FDF8EE;
-    --aes-accent-soft: rgba(214, 168, 90, 0.17);
-    --aes-accent-text: #E9C47F;
-    --aes-neg: #D95B43;
-    --aes-card-light: #FFFFFF;
-    --aes-card-dark: rgba(20, 20, 24, 0.84);
-    --aes-shadow-light: 0 30px 80px rgba(18, 15, 10, 0.10);
-    --aes-shadow-dark: 0 36px 92px rgba(0, 0, 0, 0.70);
-    --aes-glow-rgb: 214, 168, 90;
+  /* 14 Tokenized Surface Textures (applied to #bg-light / #bg-dark / .koubo-scene) */
+  .surf-clean {
+    background-color: var(--t-bg) !important;
+    background-image: radial-gradient(ellipse 64% 46% at 50% 0%, rgba(var(--t-accent-rgb), 0.045), transparent 68%) !important;
+  }
+  .surf-clean_hairline {
+    background-color: var(--t-bg) !important;
+    background-image:
+      linear-gradient(to right, var(--t-rim) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--t-rim) 1px, transparent 1px) !important;
+    background-size: 160px 160px !important;
+  }
+  .surf-soft_glow {
+    background-color: var(--t-bg) !important;
+    background-image:
+      radial-gradient(ellipse 62% 48% at 50% 22%, rgba(var(--t-accent-rgb), 0.13), transparent 68%),
+      radial-gradient(circle at 50% 52%, transparent 42%, rgba(0, 0, 0, 0.36) 100%) !important;
+  }
+  .surf-dot_grid {
+    background-color: var(--t-bg) !important;
+    background-image: radial-gradient(var(--t-rim) 1.4px, transparent 1.4px) !important;
+    background-size: 28px 28px !important;
+  }
+  .surf-fine_grid {
+    background-color: var(--t-bg) !important;
+    background-image:
+      linear-gradient(to right, var(--t-rim) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--t-rim) 1px, transparent 1px) !important;
+    background-size: 40px 40px !important;
+  }
+  .surf-blueprint_grid {
+    background-color: var(--t-bg) !important;
+    background-image:
+      linear-gradient(to right, rgba(var(--t-accent-rgb), 0.18) 1.5px, transparent 1.5px),
+      linear-gradient(to bottom, rgba(var(--t-accent-rgb), 0.18) 1.5px, transparent 1.5px),
+      linear-gradient(to right, rgba(var(--t-accent-rgb), 0.08) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(var(--t-accent-rgb), 0.08) 1px, transparent 1px) !important;
+    background-size: 160px 160px, 160px 160px, 32px 32px, 32px 32px !important;
+  }
+  .surf-paper_grain {
+    background-color: var(--t-bg) !important;
+    background-image:
+      radial-gradient(ellipse 80% 70% at 50% 42%, transparent 48%, rgba(54, 38, 20, 0.10) 100%),
+      repeating-linear-gradient(0deg, rgba(110, 92, 68, 0.04) 0px, rgba(110, 92, 68, 0.04) 1px, transparent 1px, transparent 4px),
+      linear-gradient(180deg, var(--t-bg) 0%, var(--t-bg-2) 100%) !important;
+  }
+  .surf-paper_soft {
+    background-color: var(--t-bg) !important;
+    background-image:
+      radial-gradient(ellipse 74% 62% at 24% 18%, rgba(var(--t-accent-rgb), 0.07), transparent 64%),
+      linear-gradient(160deg, var(--t-bg) 0%, var(--t-bg-2) 100%) !important;
+  }
+  .surf-film_grain {
+    background-color: var(--t-bg) !important;
+    background-image:
+      radial-gradient(ellipse 72% 58% at 50% 44%, rgba(var(--t-accent-rgb), 0.06), transparent 66%),
+      radial-gradient(circle at 50% 50%, transparent 48%, rgba(0, 0, 0, 0.34) 100%),
+      repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.015) 0px, rgba(255, 255, 255, 0.015) 1px, transparent 1px, transparent 5px) !important;
+  }
+  .surf-halftone {
+    background-color: var(--t-bg) !important;
+    background-image:
+      radial-gradient(rgba(var(--t-accent-rgb), 0.16) 1.5px, transparent 1.5px),
+      radial-gradient(ellipse 68% 54% at 50% 50%, transparent 45%, rgba(0, 0, 0, 0.22) 100%) !important;
+    background-size: 18px 18px, 100% 100% !important;
+  }
+  .surf-vignette_warm {
+    background-color: var(--t-bg) !important;
+    background-image:
+      radial-gradient(ellipse 64% 52% at 50% 34%, rgba(var(--t-accent-rgb), 0.12), transparent 68%),
+      radial-gradient(circle at 50% 50%, transparent 38%, rgba(0, 0, 0, 0.56) 100%),
+      linear-gradient(180deg, var(--t-bg) 0%, var(--t-bg-2) 100%) !important;
+  }
+  .surf-deep_glow_grid {
+    background-color: var(--t-bg) !important;
+    background-image:
+      radial-gradient(ellipse 56% 44% at 50% 24%, rgba(var(--t-accent-rgb), 0.17), transparent 66%),
+      linear-gradient(to right, rgba(var(--t-accent-rgb), 0.08) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(var(--t-accent-rgb), 0.08) 1px, transparent 1px) !important;
+    background-size: 100% 100%, 48px 48px, 48px 48px !important;
+  }
+  .surf-soft_radial {
+    background-color: var(--t-bg) !important;
+    background-image:
+      radial-gradient(circle at 84% 16%, rgba(var(--t-accent-rgb), 0.22), transparent 48%),
+      radial-gradient(circle at 14% 86%, rgba(var(--t-accent-rgb), 0.16), transparent 52%),
+      linear-gradient(160deg, var(--t-bg) 0%, var(--t-bg-2) 100%) !important;
+  }
+  .surf-editorial_lines {
+    background-color: var(--t-bg) !important;
+    background-image:
+      repeating-linear-gradient(0deg, transparent 0px, transparent 71px, var(--t-rim) 71px, var(--t-rim) 72px) !important;
+  }
+  /* @@THEME_TOKENS_END@@ */
+
+  /* 契约 X2：深度通道（stage_bg / stage_fg 前景排版层）与原生透明底支持 */
+  html[data-koubo-depth-pass="stage_bg"] .koubo-fg { visibility: hidden !important; }
+  html[data-koubo-depth-pass="stage_fg"] #scenes-layer *,
+  html[data-koubo-depth-pass="stage_fg"] #topbar { visibility: hidden !important; }
+  html[data-koubo-depth-pass="stage_fg"] #scenes-layer .koubo-fg,
+  html[data-koubo-depth-pass="stage_fg"] #scenes-layer .koubo-fg * { visibility: visible !important; }
+  html.koubo-bg-transparent,
+  html.koubo-bg-transparent body,
+  html.koubo-bg-transparent #stage,
+  html[data-koubo-depth-pass="stage_fg"],
+  html[data-koubo-depth-pass="stage_fg"] body,
+  html[data-koubo-depth-pass="stage_fg"] #stage {
+    background: transparent !important;
+  }
+  html.koubo-bg-transparent #bg-light,
+  html.koubo-bg-transparent #bg-dark,
+  html[data-koubo-depth-pass="stage_fg"] #bg-light,
+  html[data-koubo-depth-pass="stage_fg"] #bg-dark {
+    visibility: hidden !important;
+    opacity: 0 !important;
   }
 
-  html[data-aesthetic="cyber_prism"] {
-    --aes-bg-light: #F7F9FC;
-    --aes-bg-dark: #0D1017;
-    --aes-ink-light: #0F172A;
-    --aes-ink-dark: #F1F5F9;
-    --aes-muted-light: #64748B;
-    --aes-muted-dark: #94A3B8;
-    --aes-accent: #38BDF8;
-    --aes-accent-2: #0284C7;
-    --aes-accent-tint: #F0F9FF;
-    --aes-accent-soft: rgba(56, 189, 248, 0.16);
-    --aes-accent-text: #7DD3FC;
-    --aes-neg: #F43F5E;
-    --aes-card-light: #FFFFFF;
-    --aes-card-dark: rgba(17, 24, 39, 0.88);
-    --aes-shadow-light: 0 26px 72px rgba(15, 23, 42, 0.08);
-    --aes-shadow-dark: 0 32px 84px rgba(0, 0, 0, 0.62);
-    --aes-glow-rgb: 56, 189, 248;
-  }
-
-  /* 高定模式下：极净白/炭黑背景、消灭歪斜骨架墙与网页监控顶栏 */
+  /* 高定模式下：极净白/炭黑背景（仅作未指定 surf-* 材质时的兜底，不覆盖 14 套画布纹理） */
   html:not([data-aesthetic="legacy"]) #stage {
     background: var(--aes-bg-light);
   }
 
-  html:not([data-aesthetic="legacy"]) #bg-light {
+  html:not([data-aesthetic="legacy"]) #bg-light:not([class*="surf-"]) {
     background:
       radial-gradient(ellipse 64% 46% at 50% 0%, rgba(var(--aes-glow-rgb), 0.045), transparent 68%),
-      var(--aes-bg-light) !important;
-    background-size: 100% 100% !important;
+      var(--aes-bg-light);
+    background-size: 100% 100%;
   }
 
-  html:not([data-aesthetic="legacy"]) #bg-dark {
+  html:not([data-aesthetic="legacy"]) #bg-dark:not([class*="surf-"]) {
     background:
       radial-gradient(ellipse 60% 48% at 50% 22%, rgba(var(--aes-glow-rgb), 0.12), transparent 68%),
       radial-gradient(circle at 50% 50%, transparent 44%, rgba(0, 0, 0, 0.48) 100%),
-      var(--aes-bg-dark) !important;
+      var(--aes-bg-dark);
   }
 
   html:not([data-aesthetic="legacy"]) #bg-dark-wall {
@@ -4601,7 +5272,8 @@
   .saas-sb-card-img {
     width: 100%;
     height: 220px;
-    object-fit: cover;
+    object-fit: contain;
+    background: var(--t-bg-2);
     border-radius: 12px;
     border: 1px solid rgba(255, 255, 255, 0.10);
   }
@@ -4864,7 +5536,7 @@
     width: 8px;
     height: 8px;
     border-radius: 50%;
-    background: #34D399;
+    background: var(--t-accent);
   }
 
   .saas-ws-body {
@@ -5034,7 +5706,8 @@
   }
   html.koubo-portrait .saas-ws-window img {
     height: 520px !important;
-    object-fit: cover !important;
+    object-fit: contain !important;
+    background: var(--t-bg-2);
     object-position: left center !important;
   }
   html.koubo-portrait .saas-ws-wintitle {
@@ -5146,6 +5819,7 @@
 </style>
 <script src="./vendor/three.min.js"></script>
 <script src="./koubo_3d.js"></script>
+<script src="./motion_grammar.js"></script>
 </head>
 <body>
 <div id="koubo-preload-bin" style="position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden;"></div>
@@ -5206,6 +5880,13 @@
   function easeOutExpo(x) {
     x = clamp(x, 0, 1);
     return x >= 1 ? 1 : 1 - Math.pow(2, -10 * x);
+  }
+
+  function _tokColor(kind, isLight) {
+    const cs = getComputedStyle(document.documentElement);
+    const pol = isLight ? "light" : "dark";
+    const v = (cs.getPropertyValue(`--th-${pol}-${kind || "accent"}`) || "").trim();
+    return v || (isLight ? "rgb(133, 84, 232)" : "rgb(214, 194, 255)");
   }
 
   function buildDarkWall() {
@@ -5291,12 +5972,59 @@
     chapterMetrics = chapterEls.map((el) => ({ left: el.offsetLeft, width: el.offsetWidth }));
   }
 
+  const THEME_DEFAULT_SURFACES = {
+    saas_violet: { light: "clean", dark: "soft_glow" },
+    editorial_mono: { light: "editorial_lines", dark: "editorial_lines" },
+    wallstreet_gold: { light: "clean", dark: "vignette_warm" },
+    cinema_atelier: { light: "film_grain", dark: "film_grain" },
+    cyber_prism: { light: "fine_grid", dark: "deep_glow_grid" },
+    gallery_white: { light: "clean_hairline", dark: "clean_hairline" },
+    archival_paper: { light: "paper_grain", dark: "vignette_warm" },
+    midnight_blueprint: { light: "blueprint_grid", dark: "deep_glow_grid" },
+    porcelain_jade: { light: "soft_radial", dark: "soft_radial" },
+    warm_studio: { light: "paper_soft", dark: "paper_soft" },
+  };
+
+  function _applySurfaceClasses(aes, overrides) {
+    const bgLight = document.getElementById("bg-light");
+    const bgDark = document.getElementById("bg-dark");
+    const def = THEME_DEFAULT_SURFACES[aes] || THEME_DEFAULT_SURFACES.saas_violet;
+    const ovSurf = (overrides && overrides.surface) || {};
+    const surfLight = String(ovSurf.light || def.light || "clean").trim();
+    const surfDark = String(ovSurf.dark || def.dark || "soft_glow").trim();
+    if (bgLight) {
+      bgLight.className = "pol-light surf-" + surfLight;
+    }
+    if (bgDark) {
+      bgDark.className = "pol-dark surf-" + surfDark;
+    }
+  }
+
   function updateStageChrome(t, activeScenes) {
-    const aes = document.documentElement.getAttribute("data-aesthetic") || "saas_violet";
+    const baseAes = ((SB.meta && SB.meta.aesthetic) || "saas_violet").trim().toLowerCase();
+    let aes = baseAes;
+    for (let i = activeScenes.length - 1; i >= 0; i--) {
+      const ov = activeScenes[i] && activeScenes[i].aesthetic_override;
+      if (ov && String(ov).trim()) {
+        // Only switch root aesthetic when scene is not mid-radial/curtain transition (transition draws its own overlay)
+        const tr = activeScenes[i].enter_transition;
+        const trDur = tr ? (Number(tr.dur_ms) || 400) * 0.001 : 0;
+        if (!tr || t >= activeScenes[i].start + trDur) {
+          aes = String(ov).trim().toLowerCase();
+        }
+        break;
+      }
+    }
+    if (document.documentElement.getAttribute("data-aesthetic") !== aes) {
+      document.documentElement.setAttribute("data-aesthetic", aes);
+    }
+    _applySurfaceClasses(aes, SB.meta && SB.meta.theme_overrides);
+
     const hideChromeMeta = Boolean(SB.meta && SB.meta.chrome === "none");
     const depthPass = document.documentElement.dataset.kouboDepthPass || "all";
     const isBumper =
-      depthPass !== "all" ||
+      depthPass === "back" ||
+      depthPass === "front" ||
       activeScenes.some((s) =>
         s.template === "chapter_bumper" ||
         s.template === "atelier_title_plate" ||
@@ -5308,6 +6036,12 @@
     let theme = "light";
     for (let i = 0; i < activeScenes.length; i++) {
       if (activeScenes[i].theme === "dark") theme = "dark";
+    }
+
+    const stageEl = document.getElementById("stage");
+    if (stageEl) {
+      stageEl.classList.toggle("pol-dark", theme === "dark");
+      stageEl.classList.toggle("pol-light", theme !== "dark");
     }
 
     const bgDark = document.getElementById("bg-dark");
@@ -5758,7 +6492,7 @@
     cursor.className = "agent-cursor";
     cursor.style.left = `${cx.toFixed(1)}px`;
     cursor.style.top = `${cy.toFixed(1)}px`;
-    cursor.innerHTML = `<svg width="44" height="44" viewBox="0 0 36 36" style="transform:scale(${clickScale.toFixed(2)})"><path d="M5 3 L30 16 L18 19 L14 31 Z" fill="#A78BFA" stroke="#FFFFFF" stroke-width="2.5" stroke-linejoin="round"/></svg>`;
+    cursor.innerHTML = `<svg width="44" height="44" viewBox="0 0 36 36" style="transform:scale(${clickScale.toFixed(2)})"><path d="M5 3 L30 16 L18 19 L14 31 Z" fill="var(--t-accent)" stroke="#FFFFFF" stroke-width="2.5" stroke-linejoin="round"/></svg>`;
     if (rippleProg >= 0) {
       const rip = document.createElement("div");
       rip.className = "cursor-ripple";
@@ -6594,7 +7328,7 @@
             <span style="width:13px;height:13px;border-radius:50%;background:#27C93F;display:inline-block"></span>
           </div>
           <div style="font-size:16px;font-weight:700;letter-spacing:1.5px;color:#94A3B8;" class="ch-win"></div>
-          <div style="font-size:16px;font-weight:700;color:#34D399;">● CONVERGED</div>
+          <div style="font-size:16px;font-weight:700;color:var(--t-accent);">● CONVERGED</div>
         </div>
         <div class="converge-hero-body">
           <div class="converge-hero-left">
@@ -7471,7 +8205,7 @@
       el.className = "fx-stomp-line";
       const isAccent = (i === lines.length - 1) || (d.accent_index === i);
       if (isAccent) {
-        el.style.background = "linear-gradient(90deg, #22D3EE, #34D399)";
+        el.style.background = "linear-gradient(90deg, var(--t-accent), var(--t-accent-2))";
         el.style.color = "#04131D";
         drawBurstSparks(sh.ctx, t, bt, 960, 320 + i * 130, 26, "52,211,153", sh.isLight);
       } else {
@@ -7508,7 +8242,7 @@
     ctx.lineWidth = 10;
     ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx, cy + 250); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(cx - 140, cy + 250); ctx.lineTo(cx + 140, cy + 250); ctx.stroke();
-    ctx.strokeStyle = sh.isLight ? "#2563EB" : "#22D3EE";
+    ctx.strokeStyle = _tokColor("accent", sh.isLight);
     ctx.lineWidth = 12;
     ctx.beginPath(); ctx.moveTo(lx, ly); ctx.lineTo(rx, ry); ctx.stroke();
     ctx.fillStyle = "#F59E0B";
@@ -7518,7 +8252,7 @@
     const makePan = (x, y, label, val, highlight) => {
       const card = document.createElement("div");
       card.className = "fx-card-glass";
-      card.style.cssText = `position:absolute;width:360px;padding:24px 28px;left:${(x - 180).toFixed(1)}px;top:${(y + 24).toFixed(1)}px;text-align:center;border-top:5px solid ${highlight ? "#10B981" : "#F43F5E"};`;
+      card.style.cssText = `position:absolute;width:360px;padding:24px 28px;left:${(x - 180).toFixed(1)}px;top:${(y + 24).toFixed(1)}px;text-align:center;border-top:5px solid ${highlight ? "var(--t-accent)" : "var(--t-neg)"};`;
       card.innerHTML = `<div style="font-size:20px;opacity:0.75;font-weight:700;"></div><div style="font-size:36px;font-weight:900;margin-top:8px;"></div>`;
       card.children[0].textContent = label;
       card.children[1].textContent = val;
@@ -7576,7 +8310,7 @@
       const card = document.createElement("div");
       card.className = "fx-card-glass";
       const w = Math.min(390, spanW / n - 34);
-      card.style.cssText = `position:absolute;width:${w}px;left:${(centers[i].x - w / 2).toFixed(1)}px;top:${(centers[i].y - 60).toFixed(1)}px;padding:28px;transform:scale(${active ? 1.03 : 0.94});border-color:${active ? "#34D399" : "rgba(148,163,184,0.25)"};`;
+      card.style.cssText = `position:absolute;width:${w}px;left:${(centers[i].x - w / 2).toFixed(1)}px;top:${(centers[i].y - 60).toFixed(1)}px;padding:28px;transform:scale(${active ? 1.03 : 0.94});border-color:${active ? "var(--t-accent)" : "var(--t-rim)"};`;
       card.innerHTML = `<div style="display:inline-block;padding:5px 14px;border-radius:99px;background:#F59E0B;color:#0F172A;font-weight:900;font-size:16px;"></div><div style="font-size:34px;font-weight:900;margin-top:14px;"></div><div style="font-size:21px;opacity:0.8;margin-top:8px;"></div>`;
       card.children[0].textContent = st.tag || ("0" + (i + 1));
       card.children[1].textContent = st.title || "";
@@ -7594,7 +8328,7 @@
     const dt = Math.max(0, t - scene.start);
     const images = d.images || [];
     const labels = d.labels || ["实景空镜 A", "网页实拍 B", "核心产品 C", "数据终端 D", "行业现场 E", "用户反馈 F"];
-    const palette = ["#0EA5E9", "#8B5CF6", "#10B981", "#F59E0B", "#EC4899", "#06B6D4"];
+    const palette = ["var(--t-accent)", "var(--t-accent-2)", "var(--t-ink)", "var(--t-accent)", "var(--t-neg)", "var(--t-accent-2)"];
 
     const grid = document.createElement("div");
     grid.className = "fx-collage-grid";
@@ -7643,7 +8377,7 @@
       const card = document.createElement("div");
       card.className = "fx-card-glass";
       const isCore = i === 2;
-      card.style.cssText = `position:absolute;left:${px - 200}px;top:${py - 56}px;width:400px;padding:24px 30px;text-align:center;opacity:${lit.toFixed(2)};transform:scale(${(0.92 + 0.12 * lit).toFixed(3)});border-color:${isCore && lit > 0.7 ? "#22D3EE" : "rgba(148,163,184,0.25)"};`;
+      card.style.cssText = `position:absolute;left:${px - 200}px;top:${py - 56}px;width:400px;padding:24px 30px;text-align:center;opacity:${lit.toFixed(2)};transform:scale(${(0.92 + 0.12 * lit).toFixed(3)});border-color:${isCore && lit > 0.7 ? "var(--t-accent)" : "var(--t-rim)"};`;
       card.innerHTML = `<div style="font-size:30px;font-weight:900;"></div>`;
       card.children[0].textContent = (isCore && d.truth) ? d.truth : cl;
       sh.viewport.appendChild(card);
@@ -7665,7 +8399,7 @@
     const ox = d.layout === "right" ? 560 : 180;
     const ow = d.layout === "right" ? 1220 : 1560;
     for (let ch = 0; ch < 2; ch++) {
-      ctx.strokeStyle = ch === 0 ? "#22D3EE" : "#34D399";
+      ctx.strokeStyle = ch === 0 ? _tokColor("accent", sh.isLight) : _tokColor("accent-2", sh.isLight);
       ctx.lineWidth = 3.5;
       ctx.beginPath();
       for (let x = 0; x <= ow; x += 12) {
@@ -7688,7 +8422,7 @@
       const box = document.createElement("div");
       box.className = "fx-card-glass";
       box.style.padding = "22px 26px";
-      box.innerHTML = `<div style="font-size:19px;opacity:0.72;font-weight:700;"></div><div style="font-size:40px;font-weight:900;color:#22D3EE;margin-top:8px;"></div>`;
+      box.innerHTML = `<div style="font-size:19px;opacity:0.72;font-weight:700;"></div><div style="font-size:40px;font-weight:900;color:var(--t-accent);margin-top:8px;"></div>`;
       box.children[0].textContent = g.label;
       box.children[1].textContent = g.val;
       bar.appendChild(box);
@@ -7707,12 +8441,12 @@
       "$ koubo match projects/episode --pacing rich --aggregate",
       "[OK] 语义拆解完成：识别 16 个视觉槽位 + 3 组权威证据词",
       "[OK] 并发拉取免Key高清视频与图片候选 -> 自动入库共享池",
-      "[PASS] 42 套舞台动效与 36 类多材质微音效就绪 ✓"
+      "[PASS] 全套舞台动效与 36 类多材质微音效就绪 ✓"
     ];
 
     const box = document.createElement("div");
     box.className = "fx-terminal-box";
-    box.innerHTML = `<div class="fx-term-bar"><div class="fx-term-dot" style="background:#EF4444;"></div><div class="fx-term-dot" style="background:#F59E0B;"></div><div class="fx-term-dot" style="background:#10B981;"></div><span style="margin-left:12px;color:#94A3B8;font-size:18px;font-weight:700;"></span></div><div class="fx-term-body"></div>`;
+    box.innerHTML = `<div class="fx-term-bar"><div class="fx-term-dot" style="background:#EF4444;"></div><div class="fx-term-dot" style="background:#F59E0B;"></div><div class="fx-term-dot" style="background:var(--t-accent);"></div><span style="margin-left:12px;color:#94A3B8;font-size:18px;font-weight:700;"></span></div><div class="fx-term-body"></div>`;
     box.children[0].children[3].textContent = d.title || "auto-aividio-cli — zsh";
     const body = box.children[1];
 
@@ -7723,7 +8457,7 @@
       const row = document.createElement("div");
       const shown = String(line).slice(0, chars);
       const cursor = (chars < line.length || (i === cmds.length - 1 && Math.floor(dt * 3) % 2 === 0)) ? " ▋" : "";
-      row.style.color = line.startsWith("[PASS]") ? "#34D399" : (line.startsWith("$") ? "#67E8F9" : "#E2E8F0");
+      row.style.color = line.startsWith("[PASS]") ? "var(--t-accent)" : (line.startsWith("$") ? "var(--t-accent-2)" : "var(--t-ink)");
       row.textContent = shown + cursor;
       body.appendChild(row);
     });
@@ -7782,9 +8516,9 @@
     phone.innerHTML = `
       <div style="width:120px;height:26px;background:#020617;border-radius:99px;margin:14px auto;"></div>
       <div style="padding:20px;display:flex;flex-direction:column;gap:16px;transform:translateY(${scrollY.toFixed(1)}px);">
-        <div style="height:240px;border-radius:20px;background:linear-gradient(135deg,#22D3EE,#6366F1);padding:22px;display:flex;align-items:flex-end;color:#FFF;font-size:26px;font-weight:900;"></div>
+        <div style="height:240px;border-radius:20px;background:linear-gradient(135deg,var(--t-accent),var(--t-accent-2));padding:22px;display:flex;align-items:flex-end;color:#FFF;font-size:26px;font-weight:900;"></div>
         <div style="height:190px;border-radius:20px;background:#1E293B;padding:20px;color:#E2E8F0;font-size:22px;font-weight:700;"></div>
-        <div style="height:210px;border-radius:20px;background:linear-gradient(135deg,#10B981,#0EA5E9);padding:22px;color:#04131D;font-size:25px;font-weight:900;"></div>
+        <div style="height:210px;border-radius:20px;background:linear-gradient(135deg,var(--t-accent-2),var(--t-accent));padding:22px;color:#04131D;font-size:25px;font-weight:900;"></div>
       </div>
     `;
     phone.children[1].children[0].textContent = d.card_1 || "3 秒黄金钩子瞬切抓人";
@@ -7823,9 +8557,9 @@
     if (dt >= burstAt) {
       const sc = springSnap((dt - burstAt) / 0.42);
       const hero = document.createElement("div");
-      hero.style.cssText = `position:absolute;left:50%;top:50%;width:1160px;margin-left:-580px;margin-top:-115px;padding:44px 56px;border-radius:28px;background:linear-gradient(135deg,#22D3EE,#10B981);color:#04131D;text-align:center;box-shadow:0 30px 80px rgba(16,185,129,0.45);transform:scale(${sc.toFixed(3)});`;
+      hero.style.cssText = `position:absolute;left:50%;top:50%;width:1160px;margin-left:-580px;margin-top:-115px;padding:44px 56px;border-radius:28px;background:linear-gradient(135deg,var(--t-accent),var(--t-accent-2));color:#04131D;text-align:center;box-shadow:0 30px 80px rgba(16,185,129,0.45);transform:scale(${sc.toFixed(3)});`;
       hero.innerHTML = `<div style="font-size:22px;font-weight:900;letter-spacing:2px;">BREAKTHROUGH</div><div style="font-size:52px;font-weight:900;margin-top:10px;"></div>`;
-      hero.children[1].textContent = d.punchline || d.title || "全自动内容匹配海量素材 + 42 套动态特效";
+      hero.children[1].textContent = d.punchline || d.title || "全自动内容匹配海量素材 + 动态特效矩阵";
       sh.viewport.appendChild(hero);
       drawBurstSparks(sh.ctx, t, scene.start + burstAt, 960, 500, 32, "34,211,238", sh.isLight);
     }
@@ -7852,12 +8586,12 @@
 
     const afterPane = document.createElement("div");
     afterPane.style.cssText = `position:absolute;inset:0;clip-path:inset(0 0 0 ${((1 - ratio) * 100).toFixed(1)}%);background:linear-gradient(135deg,#064E3B,#0F172A);padding:56px;display:flex;flex-direction:column;justify-content:center;align-items:flex-end;text-align:right;color:#F8FAFC;`;
-    afterPane.innerHTML = `<div style="font-size:22px;font-weight:800;color:#34D399;">AFTER · 升级后</div><div style="font-size:50px;font-weight:900;margin-top:16px;color:#6EE7B7;"></div>`;
-    afterPane.children[1].textContent = d.after_text || "多源并发扩召回 · 42 套特效矩阵";
+    afterPane.innerHTML = `<div style="font-size:22px;font-weight:800;color:var(--t-accent);">AFTER · 升级后</div><div style="font-size:50px;font-weight:900;margin-top:16px;color:#6EE7B7;"></div>`;
+    afterPane.children[1].textContent = d.after_text || "多源并发扩召回 · 组合动效矩阵";
 
     const splitX = boxW * (1 - ratio);
     const bar = document.createElement("div");
-    bar.style.cssText = `position:absolute;left:${splitX.toFixed(1)}px;top:0;bottom:0;width:6px;background:#22D3EE;box-shadow:0 0 24px #22D3EE;`;
+    bar.style.cssText = `position:absolute;left:${splitX.toFixed(1)}px;top:0;bottom:0;width:6px;background:var(--t-accent);box-shadow:0 0 24px rgba(var(--t-accent-rgb),0.55);`;
 
     wrap.appendChild(beforePane);
     wrap.appendChild(afterPane);
@@ -7878,10 +8612,10 @@
     drawRadialGlow(sh.ctx, 960, 480, 560, "244,63,94", 0.25 + 0.2 * pulse, sh.isLight);
     const card = document.createElement("div");
     card.className = "fx-card-glass";
-    card.style.cssText = `position:absolute;left:50%;top:210px;width:1280px;margin-left:-640px;padding:54px 64px;border:3px solid #F43F5E;text-align:center;transform:translateX(${jx.toFixed(1)}px);`;
+    card.style.cssText = `position:absolute;left:50%;top:210px;width:1280px;margin-left:-640px;padding:54px 64px;border:3px solid var(--t-neg);text-align:center;transform:translateX(${jx.toFixed(1)}px);`;
     const mainTxt = d.title || "高危误区警报：切勿盲目套壳刷屏";
     card.innerHTML = `
-      <div style="display:inline-block;padding:8px 24px;border-radius:8px;background:#F43F5E;color:#FFF;font-size:22px;font-weight:900;letter-spacing:3px;">WARNING · 关键避坑</div>
+      <div style="display:inline-block;padding:8px 24px;border-radius:8px;background:var(--t-neg);color:#FFF;font-size:22px;font-weight:900;letter-spacing:3px;">WARNING · 关键避坑</div>
       <div style="position:relative;margin-top:28px;font-size:60px;font-weight:900;text-shadow:4px 0 rgba(34,211,238,0.75),-4px 0 rgba(244,63,94,0.85);"></div>
       <div style="margin-top:22px;font-size:28px;opacity:0.86;font-weight:700;"></div>
     `;
@@ -7913,7 +8647,7 @@
       const p = easeOutExpo(clamp((dt - stampAt) / 0.24, 0, 1));
       const sc = 2.5 - 1.5 * p;
       const seal = document.createElement("div");
-      seal.style.cssText = `position:absolute;right:${d.layout === "right" ? 160 : 310}px;top:270px;padding:18px 38px;border:7px solid #10B981;border-radius:18px;color:#10B981;font-size:52px;font-weight:900;letter-spacing:4px;transform:rotate(-12deg) scale(${sc.toFixed(3)});box-shadow:0 0 30px rgba(16,185,129,0.35);background:rgba(6,78,59,0.22);`;
+      seal.style.cssText = `position:absolute;right:${d.layout === "right" ? 160 : 310}px;top:270px;padding:18px 38px;border:7px solid var(--t-accent);border-radius:18px;color:var(--t-accent);font-size:52px;font-weight:900;letter-spacing:4px;transform:rotate(-12deg) scale(${sc.toFixed(3)});box-shadow:0 0 30px rgba(16,185,129,0.35);background:rgba(6,78,59,0.22);`;
       seal.textContent = d.seal || "已核验定论";
       sh.viewport.appendChild(seal);
       drawBurstSparks(sh.ctx, t, scene.start + stampAt, 1420, 340, 24, "16,185,129", sh.isLight);
@@ -7928,9 +8662,9 @@
     sh.root.style.opacity = String(sceneOpacity(scene, t, false));
     const dt = Math.max(0, t - scene.start);
     const layers = d.layers || [
-      { label: "全网多源粗召回", val: "100%", color: "#38BDF8" },
-      { label: "清晰度与版权过滤", val: "62%", color: "#818CF8" },
-      { label: "SHA-256 防复用精选", val: "28%", color: "#34D399" }
+      { label: "全网多源粗召回", val: "100%", color: "var(--t-accent)" },
+      { label: "清晰度与版权过滤", val: "62%", color: "var(--t-accent-2)" },
+      { label: "SHA-256 防复用精选", val: "28%", color: "var(--t-accent)" }
     ];
     const cx = d.layout === "right" ? 960 : 760;
     const ctx = sh.ctx;
@@ -7990,7 +8724,7 @@
       ctx.closePath(); ctx.stroke();
     }
     ctx.fillStyle = "rgba(34, 211, 238, 0.30)";
-    ctx.strokeStyle = "#22D3EE";
+    ctx.strokeStyle = _tokColor("accent", sh.isLight);
     ctx.lineWidth = 4;
     ctx.beginPath();
     dims.forEach((dm, i) => {
@@ -8021,10 +8755,10 @@
     const dur = Math.max(1.2, scene.end - scene.start);
     const p = easeOutCubic(clamp((t - scene.start) / (dur * 0.72), 0, 1));
     const bars = d.bars || [
-      { name: "三层混合制 + 海量实拍", target: 96, color: "#10B981" },
-      { name: "动态信息图伴讲", target: 74, color: "#22D3EE" },
+      { name: "三层混合制 + 海量实拍", target: 96, color: "var(--t-accent)" },
+      { name: "动态信息图伴讲", target: 74, color: "var(--t-accent-2)" },
       { name: "传统纯口播干讲", target: 38, color: "#64748B" },
-      { name: "静态文字套壳 PPT", target: 24, color: "#F43F5E" }
+      { name: "静态文字套壳 PPT", target: 24, color: "var(--t-neg)" }
     ];
     const leftX = d.layout === "right" ? 540 : 200;
     const totalW = d.layout === "right" ? 1240 : 1520;
@@ -8055,7 +8789,7 @@
     const nodes = d.nodes || [
       { tag: "STAGE 1", title: "静音切分与精校", desc: "ASR 时间轴逐句对齐" },
       { tag: "STAGE 2", title: "多源素材扩召回", desc: "视频/图片/网页证据并发" },
-      { tag: "STAGE 3", title: "42套特效混剪", desc: "人声降噪 + 多轨草稿直出" }
+      { tag: "STAGE 3", title: "智能特效混剪", desc: "人声降噪 + 多轨草稿直出" }
     ];
     const x0 = d.layout === "right" ? 560 : 220;
     const w = d.layout === "right" ? 1200 : 1480;
@@ -8066,7 +8800,7 @@
     ctx.strokeStyle = "rgba(148,163,184,0.28)";
     ctx.lineWidth = 8;
     ctx.beginPath(); ctx.moveTo(x0, yLine); ctx.lineTo(x0 + w, yLine); ctx.stroke();
-    ctx.strokeStyle = "#22D3EE";
+    ctx.strokeStyle = _tokColor("accent", sh.isLight);
     ctx.beginPath(); ctx.moveTo(x0, yLine); ctx.lineTo(x0 + w * prog, yLine); ctx.stroke();
     drawRadialGlow(ctx, x0 + w * prog, yLine, 54, "34,211,238", 0.85, sh.isLight);
     ctx.restore();
@@ -8078,8 +8812,8 @@
       const card = document.createElement("div");
       card.className = "fx-card-glass";
       const cardY = i % 2 === 0 ? (yLine - 220) : (yLine + 52);
-      card.style.cssText = `position:absolute;left:${(nx - 190).toFixed(1)}px;top:${cardY}px;width:380px;padding:24px 28px;opacity:${lit ? "1" : "0.38"};transform:scale(${lit ? "1" : "0.92"});border-top:4px solid ${lit ? "#22D3EE" : "transparent"};`;
-      card.innerHTML = `<div style="font-size:17px;font-weight:900;color:#22D3EE;"></div><div style="font-size:30px;font-weight:900;margin-top:6px;"></div><div style="font-size:20px;opacity:0.78;margin-top:6px;"></div>`;
+      card.style.cssText = `position:absolute;left:${(nx - 190).toFixed(1)}px;top:${cardY}px;width:380px;padding:24px 28px;opacity:${lit ? "1" : "0.38"};transform:scale(${lit ? "1" : "0.92"});border-top:4px solid ${lit ? "var(--t-accent)" : "transparent"};`;
+      card.innerHTML = `<div style="font-size:17px;font-weight:900;color:var(--t-accent);"></div><div style="font-size:30px;font-weight:900;margin-top:6px;"></div><div style="font-size:20px;opacity:0.78;margin-top:6px;"></div>`;
       card.children[0].textContent = nd.tag;
       card.children[1].textContent = nd.title;
       card.children[2].textContent = nd.desc || "";
@@ -8095,10 +8829,10 @@
     sh.root.style.opacity = String(sceneOpacity(scene, t, false));
     const dt = Math.max(0, t - scene.start);
     const cx = d.layout === "right" ? 1150 : 960, cy = 520;
-    const branches = d.branches || ["内容语义拆解", "免Key多源视频", "2×DPI网页证据", "42套舞台特效", "36类物理音效", "本地池自动沉淀"];
+    const branches = d.branches || ["内容语义拆解", "免Key多源视频", "2×DPI网页证据", "可组合舞台特效", "36类物理音效", "本地池自动沉淀"];
 
     const center = document.createElement("div");
-    center.style.cssText = `position:absolute;left:${cx - 140}px;top:${cy - 64}px;width:280px;height:128px;border-radius:99px;background:linear-gradient(135deg,#22D3EE,#6366F1);color:#FFF;display:flex;align-items:center;justify-content:center;font-size:32px;font-weight:900;box-shadow:0 0 44px rgba(34,211,238,0.45);transform:scale(${(1 + 0.03 * Math.sin(dt * 4)).toFixed(3)});z-index:5;`;
+    center.style.cssText = `position:absolute;left:${cx - 140}px;top:${cy - 64}px;width:280px;height:128px;border-radius:99px;background:linear-gradient(135deg,var(--t-accent),var(--t-accent-2));color:#FFF;display:flex;align-items:center;justify-content:center;font-size:32px;font-weight:900;box-shadow:0 0 44px rgba(34,211,238,0.45);transform:scale(${(1 + 0.03 * Math.sin(dt * 4)).toFixed(3)});z-index:5;`;
     center.textContent = d.core || "核心中枢";
     sh.viewport.appendChild(center);
 
@@ -8110,7 +8844,7 @@
       const ang = -Math.PI / 2 + (i * Math.PI * 2) / Math.min(6, branches.length);
       const bx = cx + Math.cos(ang) * 430 * p;
       const by = cy + Math.sin(ang) * 255 * p;
-      ctx.strokeStyle = "#34D399";
+      ctx.strokeStyle = _tokColor("accent-2", sh.isLight);
       ctx.lineWidth = 3.5;
       ctx.beginPath(); ctx.moveTo(cx, cy); ctx.quadraticCurveTo((cx + bx) / 2, cy, bx, by); ctx.stroke();
 
@@ -8141,22 +8875,22 @@
     const leftCol = document.createElement("div");
     leftCol.style.cssText = "padding:58px 64px;display:flex;flex-direction:column;justify-content:space-between;";
     leftCol.innerHTML = `
-      <div style="font-size:20px;font-weight:900;letter-spacing:4px;color:#22D3EE;">ISSUE NO. ${d.issue || "01"} · EDITORIAL</div>
+      <div style="font-size:20px;font-weight:900;letter-spacing:4px;color:var(--t-accent);">ISSUE NO. ${d.issue || "01"} · EDITORIAL</div>
       <div>
         <div style="font-size:62px;font-weight:900;line-height:1.15;"></div>
         <div style="font-size:26px;opacity:0.78;margin-top:24px;line-height:1.5;font-weight:600;"></div>
       </div>
-      <div style="height:6px;width:${(40 + 50 * enter).toFixed(0)}%;background:linear-gradient(90deg,#22D3EE,#10B981);border-radius:3px;"></div>
+      <div style="height:6px;width:${(40 + 50 * enter).toFixed(0)}%;background:linear-gradient(90deg,var(--t-accent),var(--t-accent-2));border-radius:3px;"></div>
     `;
     leftCol.children[1].children[0].textContent = d.title || "让每一句口播都拥有电影级实证画面";
     leftCol.children[1].children[1].textContent = d.subtitle || "真人信任锚点 + 多源真实影像 + 透明动态信息图三层融合";
 
     const rightCol = document.createElement("div");
-    rightCol.style.cssText = "position:relative;overflow:hidden;background:linear-gradient(145deg,#0EA5E9,#312E81);display:flex;align-items:center;justify-content:center;";
+    rightCol.style.cssText = "position:relative;overflow:hidden;background:linear-gradient(145deg,var(--t-accent),var(--t-accent-2));display:flex;align-items:center;justify-content:center;";
     if (d.image) {
       const img = document.createElement("img");
       img.src = resolveAssetSrc(d.image);
-      img.style.cssText = `width:100%;height:100%;object-fit:cover;transform:scale(${(1.02 + dt * 0.015).toFixed(3)});`;
+      img.style.cssText = `width:100%;height:100%;object-fit:contain;background:var(--t-bg-2);transform:scale(${(1.02 + dt * 0.015).toFixed(3)});`;
       rightCol.appendChild(img);
     } else {
       const bigNo = document.createElement("div");
@@ -8235,7 +8969,7 @@
     const imgUrl = resolveAssetSrc(d.image || d.src || "");
     if (imgUrl) {
       sheet.style.padding = "0";
-      sheet.innerHTML = `<img src="${imgUrl}" style="width:100%;height:410px;object-fit:cover;display:block;" alt="" />`;
+      sheet.innerHTML = `<img src="${imgUrl}" style="width:100%;height:410px;object-fit:contain;background:var(--t-bg-2);display:block;" alt="" />`;
     } else {
       const top = document.createElement("div");
       top.className = "ed-proof-top";
@@ -9003,7 +9737,7 @@
       body.style.padding = "0";
       const img = document.createElement("img");
       img.src = resolveAssetSrc(d.image);
-      img.style.cssText = "width:100%;height:430px;object-fit:cover;display:block;";
+      img.style.cssText = "width:100%;height:430px;object-fit:contain;background:var(--t-bg-2);display:block;";
       body.appendChild(img);
     } else {
       (d.logs || []).forEach((lg, idx) => {
@@ -9132,18 +9866,222 @@
     });
   }
 
+  /* Frozen Contract X3 Easing Formulas (must match Python media.py verbatim) */
+  function _evalContractEase(name, u) {
+    const x = clamp(Number(u) || 0, 0, 1);
+    switch (String(name || "inout_cubic").toLowerCase()) {
+      case "linear":
+        return x;
+      case "out_cubic":
+        return 1 - Math.pow(1 - x, 3);
+      case "out_quart":
+        return 1 - Math.pow(1 - x, 4);
+      case "out_back":
+        return 1 + 2.70158 * Math.pow(x - 1, 3) + 1.70158 * Math.pow(x - 1, 2);
+      case "inout_cubic":
+      default:
+        return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+    }
+  }
+
+  /* Exact cubic-bezier(0.4, 0, 0.2, 1) solver for radial_wipe */
+  function _cubicBezier040021(u) {
+    const x = clamp(u, 0, 1);
+    if (x <= 0) return 0;
+    if (x >= 1) return 1;
+    // Newton-Raphson solve for parameter s given x(s) with P1=(0.4,0), P2=(0.2,1)
+    let s = x;
+    for (let i = 0; i < 6; i++) {
+      const inv = 1 - s;
+      const bx = 3 * inv * inv * s * 0.4 + 3 * inv * s * s * 0.2 + s * s * s;
+      const dx = 3 * inv * inv * 0.4 + 6 * inv * s * (0.2 - 0.4) + 3 * s * s * (1 - 0.2);
+      if (Math.abs(dx) < 1e-6) break;
+      s = clamp(s - (bx - x) / dx, 0, 1);
+    }
+    const inv = 1 - s;
+    return 3 * inv * s * s * 1.0 + s * s * s;
+  }
+
+  function _rectFromCoords(arr) {
+    if (!Array.isArray(arr) || arr.length < 4) return { x: 0, y: 0, w: 0, h: 0 };
+    const x0 = Number(arr[0]) || 0;
+    const y0 = Number(arr[1]) || 0;
+    const x1 = Number(arr[2]) || x0;
+    const y1 = Number(arr[3]) || y0;
+    return { x: x0, y: y0, w: Math.max(0, x1 - x0), h: Math.max(0, y1 - y0) };
+  }
+
+  function _lerpCoords(a, b, p) {
+    return [
+      a[0] + (b[0] - a[0]) * p,
+      a[1] + (b[1] - a[1]) * p,
+      a[2] + (b[2] - a[2]) * p,
+      a[3] + (b[3] - a[3]) * p,
+    ];
+  }
+
+  let _stageDepthPass = "all";
+
   window.KouboStage = {
     setDepthPass(mode) {
+      const m = String(mode || "all").trim().toLowerCase();
+      const valid = (m === "back" || m === "front" || m === "stage_bg" || m === "stage_fg") ? m : "all";
+      _stageDepthPass = valid;
       if (window.Koubo3D && typeof window.Koubo3D.setDepthPass === "function") {
-        window.Koubo3D.setDepthPass(mode);
+        if (valid === "back" || valid === "front" || valid === "all") {
+          window.Koubo3D.setDepthPass(valid);
+        } else {
+          window.Koubo3D.setDepthPass("all");
+        }
       }
+      // Contract X2: KouboStage.setDepthPass MUST set documentElement.dataset.kouboDepthPass
+      document.documentElement.dataset.kouboDepthPass = valid;
       return window.KouboStage;
     },
     getDepthPass() {
-      return (window.Koubo3D && typeof window.Koubo3D.getDepthPass === "function")
-        ? window.Koubo3D.getDepthPass()
-        : "all";
+      return _stageDepthPass;
     },
+    /* Contract X3: Mirror Python _media_layout keyframes with frozen easing */
+    mediaBox(id, t, fallbackBox) {
+      const map = (SB && SB._media_layout) || {};
+      const entry = (id != null && typeof id === "string") ? map[id] : null;
+      if (!entry) {
+        const fb = fallbackBox || (id && typeof id === "object" ? id : null);
+        if (Array.isArray(fb) && fb.length >= 4) {
+          const r = _rectFromCoords(fb);
+          return { x: r.x, y: r.y, w: r.w, h: r.h, inner: Object.assign({}, r), radius: 14, visible: true };
+        }
+        if (fb && typeof fb === "object" && fb.w != null && fb.h != null) {
+          const r = { x: Number(fb.x) || 0, y: Number(fb.y) || 0, w: Number(fb.w) || 0, h: Number(fb.h) || 0 };
+          return { x: r.x, y: r.y, w: r.w, h: r.h, inner: Object.assign({}, r), radius: Number(fb.radius) || 14, visible: true };
+        }
+        const cw = Number((SB && SB.meta && SB.meta.width) || 1920);
+        const ch = Number((SB && SB.meta && SB.meta.height) || 1080);
+        const rw = Math.round(cw * 0.56);
+        const rh = Math.round(rw * 9 / 16);
+        const rx = Math.round((cw - rw) * 0.5);
+        const ry = Math.round((ch - rh) * 0.5);
+        const r = { x: rx, y: ry, w: rw, h: rh };
+        return { x: r.x, y: r.y, w: r.w, h: r.h, inner: Object.assign({}, r), radius: 14, visible: false };
+      }
+
+      const now = Number(t) || 0;
+      const start = entry.start != null ? Number(entry.start) : -Infinity;
+      const end = entry.end != null ? Number(entry.end) : Infinity;
+      const visible = now >= start && now <= end;
+      const radius = Number(entry.radius != null ? entry.radius : 14);
+      const keys = Array.isArray(entry.keys) && entry.keys.length
+        ? entry.keys
+        : [{ t: start, box: entry.box || [400, 190, 1520, 820], inner: entry.inner || entry.box || [400, 190, 1520, 820] }];
+
+      let curBox = keys[0].box || [0, 0, 0, 0];
+      let curInner = keys[0].inner || curBox;
+      for (let i = 1; i < keys.length; i++) {
+        const prev = keys[i - 1];
+        const k = keys[i];
+        const pBox = prev.box || curBox;
+        const pInner = prev.inner || pBox;
+        const kBox = k.box || pBox;
+        const kInner = k.inner || kBox;
+        const kt = Number(k.t);
+        const durMs = k.dur_ms != null ? Number(k.dur_ms) : null;
+        if (durMs != null && durMs > 0) {
+          const t0 = kt;
+          const t1 = kt + durMs / 1000;
+          if (now < t0) {
+            curBox = pBox;
+            curInner = pInner;
+            break;
+          }
+          if (now < t1) {
+            const p = _evalContractEase(k.ease || "inout_cubic", (now - t0) / (t1 - t0));
+            curBox = _lerpCoords(pBox, kBox, p);
+            curInner = _lerpCoords(pInner, kInner, p);
+            break;
+          }
+          curBox = kBox;
+          curInner = kInner;
+        } else if (durMs === 0) {
+          if (now < kt) {
+            curBox = pBox;
+            curInner = pInner;
+            break;
+          }
+          curBox = kBox;
+          curInner = kInner;
+        } else {
+          const t0 = Number(prev.t);
+          if (now <= t0) {
+            curBox = pBox;
+            curInner = pInner;
+            break;
+          }
+          if (now < kt && kt > t0) {
+            const p = _evalContractEase(k.ease || "inout_cubic", (now - t0) / (kt - t0));
+            curBox = _lerpCoords(pBox, kBox, p);
+            curInner = _lerpCoords(pInner, kInner, p);
+            break;
+          }
+          curBox = kBox;
+          curInner = kInner;
+        }
+      }
+
+      const outer = _rectFromCoords(curBox);
+      const inner = _rectFromCoords(curInner);
+      return {
+        x: outer.x,
+        y: outer.y,
+        w: outer.w,
+        h: outer.h,
+        inner,
+        radius,
+        visible,
+        layout: entry.layout || "framed_center",
+        frame: entry.frame || "none",
+        upscale: Number(entry.upscale || 1.0),
+      };
+    },
+    /* Contract X4: Deterministic video frame URI resolver for embedded stage videos */
+    videoFrameSrc(src, localSec) {
+      if (!src || typeof src !== "string") return "";
+      const map = (SB && SB._stage_video) || {};
+      const norm = src.replace(/\\/g, "/").replace(/^\.\//, "");
+      const info = map[src] || map[norm] || map["./" + norm];
+      if (!info || !info.uri_pattern) {
+        return resolveAssetSrc(src);
+      }
+      const fps = Math.max(1, Number(info.fps) || 30);
+      const count = Math.max(1, Number(info.count) || 1);
+      const sec = Math.max(0, Number(localSec) || 0);
+      const frameNo = (Math.floor(sec * fps) % count) + 1;
+      return String(info.uri_pattern).replace(/%0(\d+)d/g, (_, width) =>
+        String(frameNo).padStart(Number(width), "0")
+      );
+    },
+    /* Motion feel tokens helper */
+    motion(el) {
+      const target = el || document.documentElement;
+      const cs = getComputedStyle(target);
+      const durScale = parseFloat(cs.getPropertyValue("--m-dur-scale"));
+      const overshoot = parseFloat(cs.getPropertyValue("--m-overshoot"));
+      const staggerMs = parseFloat(cs.getPropertyValue("--m-stagger-ms"));
+      return {
+        durScale: Number.isFinite(durScale) && durScale > 0 ? durScale : 1.0,
+        overshoot: Number.isFinite(overshoot) && overshoot > 0 ? overshoot : 1.06,
+        staggerMs: Number.isFinite(staggerMs) && staggerMs > 0 ? staggerMs : 70,
+      };
+    },
+    getStageSize() {
+      const meta = (SB && SB.meta) || {};
+      const w = Number(meta.width) || 1920;
+      const h = Number(meta.height) || 1080;
+      const layer = document.getElementById("scenes-layer");
+      const layerTop = layer ? layer.offsetTop : 0;
+      const layerH = layer && layer.clientHeight ? layer.clientHeight : (h - layerTop);
+      return { w, h, layerTop, layerH, isPortrait: h > w };
+    },
+    evalEase: _evalContractEase,
     registerRenderer(name, fn) {
       if (typeof name === "string" && name.trim() && typeof fn === "function") {
         RENDERERS[name.trim()] = fn;
@@ -9177,9 +10115,15 @@
       easeOutQuint,
       easeInCubic,
       easeSpringSoft,
+      evalEase: _evalContractEase,
+      cubicBezier040021: _cubicBezier040021,
       resolveAssetSrc,
     },
   };
+
+  if (window.KouboMotionGrammar && window.KouboMotionGrammar.renderers) {
+    window.KouboStage.registerRenderers(window.KouboMotionGrammar.renderers);
+  }
 
   function applyStageDimensions(sb) {
     const meta = (sb && sb.meta) || {};
@@ -9220,17 +10164,96 @@
     neg: "--aes-neg",
   };
 
+  const _TRACKED_OVERRIDE_VARS = [];
+  const _MOTION_FEEL_PRESETS = {
+    snappy: { dur_scale: 0.85, overshoot: 1.07, stagger_ms: 62 },
+    editorial: { dur_scale: 1.15, overshoot: 1.04, stagger_ms: 80 },
+    playful: { dur_scale: 1.00, overshoot: 1.09, stagger_ms: 72 },
+    cinematic: { dur_scale: 1.30, overshoot: 1.03, stagger_ms: 95 },
+  };
+
+  function _hexToRgbCsv(hex) {
+    const m = /^#([0-9a-f]{6})$/i.exec(String(hex || "").trim());
+    if (!m) return null;
+    const h = m[1];
+    return `${parseInt(h.slice(0, 2), 16)}, ${parseInt(h.slice(2, 4), 16)}, ${parseInt(h.slice(4, 6), 16)}`;
+  }
+
+  function _setTrackedRootVar(rootStyle, name, value) {
+    rootStyle.setProperty(name, String(value));
+    if (_TRACKED_OVERRIDE_VARS.indexOf(name) === -1) _TRACKED_OVERRIDE_VARS.push(name);
+  }
+
   function applyCustomPalette(sb) {
     const rootStyle = document.documentElement.style;
     Object.values(CUSTOM_PALETTE_KEYS).forEach((cssVar) => {
       rootStyle.removeProperty(cssVar);
     });
+    while (_TRACKED_OVERRIDE_VARS.length) {
+      rootStyle.removeProperty(_TRACKED_OVERRIDE_VARS.pop());
+    }
+
+    // 1. Apply meta.theme_overrides (lower priority than legacy meta.palette)
+    const ov = sb && sb.meta && sb.meta.theme_overrides;
+    if (ov && typeof ov === "object") {
+      ["light", "dark"].forEach((pol) => {
+        const block = ov[pol];
+        if (!block || typeof block !== "object") return;
+        Object.keys(block).forEach((k) => {
+          const val = block[k];
+          if (val != null && String(val).trim()) {
+            const cssK = `--th-${pol}-${k.replace(/_/g, "-")}`;
+            _setTrackedRootVar(rootStyle, cssK, String(val).trim());
+            if (k === "accent") {
+              const rgb = _hexToRgbCsv(val);
+              if (rgb) _setTrackedRootVar(rootStyle, `--th-${pol}-accent-rgb`, rgb);
+            }
+          }
+        });
+      });
+      if (typeof ov.motion_feel === "string" && _MOTION_FEEL_PRESETS[ov.motion_feel]) {
+        const mf = _MOTION_FEEL_PRESETS[ov.motion_feel];
+        _setTrackedRootVar(rootStyle, "--m-dur-scale", mf.dur_scale.toFixed(2));
+        _setTrackedRootVar(rootStyle, "--m-overshoot", mf.overshoot.toFixed(2));
+        _setTrackedRootVar(rootStyle, "--m-stagger-ms", String(mf.stagger_ms));
+      }
+      if (ov.radius && typeof ov.radius === "object") {
+        if (ov.radius.card != null) _setTrackedRootVar(rootStyle, "--t-radius-card", `${Number(ov.radius.card)}px`);
+        if (ov.radius.frame != null) _setTrackedRootVar(rootStyle, "--t-radius-frame", `${Number(ov.radius.frame)}px`);
+        if (ov.radius.pill != null) _setTrackedRootVar(rootStyle, "--t-radius-pill", `${Number(ov.radius.pill)}px`);
+      }
+    }
+
+    // 2. Apply legacy meta.palette (highest priority — sets both --aes-* and --th-*)
     const pal = sb && sb.meta && sb.meta.palette;
     if (!pal || typeof pal !== "object") return;
     Object.keys(CUSTOM_PALETTE_KEYS).forEach((k) => {
       const val = pal[k];
       if (val != null && String(val).trim()) {
-        rootStyle.setProperty(CUSTOM_PALETTE_KEYS[k], String(val).trim());
+        const v = String(val).trim();
+        rootStyle.setProperty(CUSTOM_PALETTE_KEYS[k], v);
+        if (k === "bg_light") _setTrackedRootVar(rootStyle, "--th-light-bg", v);
+        else if (k === "bg_dark") _setTrackedRootVar(rootStyle, "--th-dark-bg", v);
+        else if (k === "ink_light") _setTrackedRootVar(rootStyle, "--th-light-ink", v);
+        else if (k === "ink_dark") _setTrackedRootVar(rootStyle, "--th-dark-ink", v);
+        else if (k === "muted_light") _setTrackedRootVar(rootStyle, "--th-light-muted", v);
+        else if (k === "muted_dark") _setTrackedRootVar(rootStyle, "--th-dark-muted", v);
+        else if (k === "accent") {
+          _setTrackedRootVar(rootStyle, "--th-light-accent", v);
+          const rgb = _hexToRgbCsv(v);
+          if (rgb) _setTrackedRootVar(rootStyle, "--th-light-accent-rgb", rgb);
+        } else if (k === "accent_2") {
+          _setTrackedRootVar(rootStyle, "--th-light-accent-2", v);
+        } else if (k === "accent_tint") {
+          _setTrackedRootVar(rootStyle, "--th-light-accent-tint", v);
+        } else if (k === "accent_text") {
+          _setTrackedRootVar(rootStyle, "--th-dark-accent", v);
+          const rgb = _hexToRgbCsv(v);
+          if (rgb) _setTrackedRootVar(rootStyle, "--th-dark-accent-rgb", rgb);
+        } else if (k === "neg") {
+          _setTrackedRootVar(rootStyle, "--th-light-neg", v);
+          _setTrackedRootVar(rootStyle, "--th-dark-neg", v);
+        }
       }
     });
   }
@@ -9246,36 +10269,145 @@
     window.renderAt(0);
   };
 
+  function _wrapSceneNode(s, el) {
+    const sc = Number(s.scale);
+    const ox = Number(s.offset_x || 0);
+    const oy = Number(s.offset_y || 0);
+    const hasScale = Number.isFinite(sc) && sc > 0 && Math.abs(sc - 1.0) > 0.002;
+    const hasOffset = (Number.isFinite(ox) && Math.abs(ox) > 0.5) || (Number.isFinite(oy) && Math.abs(oy) > 0.5);
+    if (hasScale || hasOffset) {
+      const wrap = document.createElement("div");
+      wrap.className = "koubo-scene-xform";
+      wrap.style.cssText = "position:absolute;inset:0;transform-origin:center center;pointer-events:none;";
+      const scaleVal = hasScale ? sc : 1.0;
+      wrap.style.transform = `translate(${ox.toFixed(1)}px, ${oy.toFixed(1)}px) scale(${scaleVal.toFixed(4)})`;
+      wrap.appendChild(el);
+      return wrap;
+    }
+    return el;
+  }
+
+  function _buildTransitionBackdrop(scene) {
+    const aes = String((scene && scene.aesthetic_override) || (SB.meta && SB.meta.aesthetic) || "saas_violet").trim().toLowerCase();
+    const pol = (scene && scene.theme === "dark") ? "dark" : "light";
+    const def = THEME_DEFAULT_SURFACES[aes] || THEME_DEFAULT_SURFACES.saas_violet;
+    const ovSurf = (SB.meta && SB.meta.theme_overrides && SB.meta.theme_overrides.surface) || {};
+    const surf = String(ovSurf[pol] || def[pol] || "clean").trim();
+    const bg = document.createElement("div");
+    bg.className = `koubo-scene pol-${pol} surf-${surf}`;
+    bg.setAttribute("data-aesthetic", aes);
+    bg.style.cssText = "position:absolute;inset:0;pointer-events:none;";
+    return bg;
+  }
+
   window.renderAt = function (t) {
-    const scenes = (SB.scenes || []).filter((s) => t >= s.start && t <= s.end);
+    const allScenes = SB.scenes || [];
+    const scenes = allScenes.filter((s) => t >= s.start && t <= s.end);
     updateStageChrome(t, scenes);
 
     const layer = document.getElementById("scenes-layer");
     const activeNodes = [];
+    const stageSize = window.KouboStage.getStageSize();
+    const durScale = window.KouboStage.motion().durScale;
+    const isTransparent = document.documentElement.classList.contains("koubo-bg-transparent") || _stageDepthPass === "stage_fg";
+
     for (let i = 0; i < scenes.length; i++) {
       const s = scenes[i];
       const fn = RENDERERS[s.template];
-      if (fn) {
-        const el = fn(s, t);
-        if (el) {
-          const sc = Number(s.scale);
-          const ox = Number(s.offset_x || 0);
-          const oy = Number(s.offset_y || 0);
-          const hasScale = Number.isFinite(sc) && sc > 0 && Math.abs(sc - 1.0) > 0.002;
-          const hasOffset = (Number.isFinite(ox) && Math.abs(ox) > 0.5) || (Number.isFinite(oy) && Math.abs(oy) > 0.5);
-          if (hasScale || hasOffset) {
-            const wrap = document.createElement("div");
-            wrap.className = "koubo-scene-xform";
-            wrap.style.cssText = "position:absolute;inset:0;transform-origin:center center;pointer-events:none;";
-            const scaleVal = hasScale ? sc : 1.0;
-            wrap.style.transform = `translate(${ox.toFixed(1)}px, ${oy.toFixed(1)}px) scale(${scaleVal.toFixed(4)})`;
-            wrap.appendChild(el);
-            activeNodes.push(wrap);
-          } else {
-            activeNodes.push(el);
+      if (!fn) continue;
+      const el = fn(s, t);
+      if (!el) continue;
+
+      if (s.aesthetic_override && !el.getAttribute("data-aesthetic")) {
+        el.setAttribute("data-aesthetic", String(s.aesthetic_override).trim().toLowerCase());
+      }
+      if (!el.classList.contains("pol-dark") && !el.classList.contains("pol-light")) {
+        el.classList.add(s.theme === "dark" ? "pol-dark" : "pol-light");
+      }
+
+      const wrapped = _wrapSceneNode(s, el);
+      const tr = s.enter_transition;
+      if (tr && typeof tr === "object" && tr.kind) {
+        const kind = String(tr.kind).trim().toLowerCase();
+        const durSec = Math.max(0.05, ((Number(tr.dur_ms) || 400) / 1000) * durScale);
+        if (t >= s.start && t < s.start + durSec) {
+          const u = clamp((t - s.start) / durSec, 0, 1);
+
+          // Render outgoing scene underneath when scenes abut cleanly and from_scene !== "none"
+          if (tr.from_scene !== "none" && i === 0 && (kind === "radial_wipe" || kind === "curtain_up" || kind === "camera_pan")) {
+            let prevScene = null;
+            if (typeof tr.from_scene === "string" && tr.from_scene !== "auto") {
+              prevScene = allScenes.find((c) => c.id === tr.from_scene);
+            } else {
+              for (let j = allScenes.length - 1; j >= 0; j--) {
+                const cand = allScenes[j];
+                if (cand !== s && cand.end <= s.start + 0.08 && cand.end >= s.start - 0.15) {
+                  prevScene = cand;
+                  break;
+                }
+              }
+            }
+            if (prevScene && RENDERERS[prevScene.template] && scenes.indexOf(prevScene) === -1) {
+              const prevEl = RENDERERS[prevScene.template](prevScene, Math.max(prevScene.start, prevScene.end - 0.001));
+              if (prevEl) {
+                const prevWrap = document.createElement("div");
+                prevWrap.className = "koubo-tr-from";
+                prevWrap.style.cssText = "position:absolute;inset:0;pointer-events:none;z-index:1;";
+                if (!isTransparent) prevWrap.appendChild(_buildTransitionBackdrop(prevScene));
+                prevWrap.appendChild(_wrapSceneNode(prevScene, prevEl));
+                if (kind === "camera_pan") {
+                  const pPan = easeInOutCubic(u);
+                  const dir = String(tr.dir || "left").toLowerCase();
+                  const dx = dir === "right" ? stageSize.w * pPan : (dir === "left" ? -stageSize.w * pPan : 0);
+                  const dy = dir === "down" ? stageSize.h * pPan : (dir === "up" ? -stageSize.h * pPan : 0);
+                  prevWrap.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0)`;
+                }
+                activeNodes.push(prevWrap);
+              }
+            }
           }
+
+          const trHost = document.createElement("div");
+          trHost.className = `koubo-tr-host koubo-tr-${kind}`;
+          trHost.dataset.transitionKind = kind;
+          trHost.dataset.transitionProgress = u.toFixed(4);
+          trHost.style.cssText = "position:absolute;inset:0;pointer-events:none;z-index:2;overflow:hidden;";
+          if (!isTransparent && (kind === "radial_wipe" || kind === "curtain_up" || kind === "camera_pan")) {
+            trHost.appendChild(_buildTransitionBackdrop(s));
+          }
+          trHost.appendChild(wrapped);
+
+          if (kind === "radial_wipe") {
+            const p = _cubicBezier040021(u);
+            const ox = (Array.isArray(tr.origin) && tr.origin.length >= 1 ? Number(tr.origin[0]) : 0.5) * 100;
+            const oy = (Array.isArray(tr.origin) && tr.origin.length >= 2 ? Number(tr.origin[1]) : 0.5) * 100;
+            const rPct = (p * 150).toFixed(2);
+            trHost.style.clipPath = `circle(${rPct}% at ${ox.toFixed(2)}% ${oy.toFixed(2)}%)`;
+          } else if (kind === "curtain_up") {
+            const p = easeInOutCubic(u);
+            const topInset = ((1 - p) * 100).toFixed(2);
+            trHost.style.clipPath = `inset(${topInset}% 0 0 0)`;
+          } else if (kind === "camera_pan") {
+            const p = easeInOutCubic(u);
+            const dir = String(tr.dir || "left").toLowerCase();
+            const dx = dir === "right" ? -stageSize.w * (1 - p) : (dir === "left" ? stageSize.w * (1 - p) : 0);
+            const dy = dir === "down" ? -stageSize.h * (1 - p) : (dir === "up" ? stageSize.h * (1 - p) : 0);
+            trHost.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0)`;
+          } else if (kind === "shared_morph" || kind === "shared_zoom") {
+            const p = easeInOutCubic(u);
+            const scM = 0.90 + 0.10 * p;
+            trHost.style.opacity = p.toFixed(3);
+            trHost.style.transform = `scale(${scM.toFixed(4)})`;
+          } else if (kind === "fade") {
+            trHost.style.opacity = easeOutCubic(u).toFixed(3);
+          }
+
+          activeNodes.push(trHost);
+          continue;
         }
       }
+
+      activeNodes.push(wrapped);
     }
     layer.replaceChildren(...activeNodes);
   };

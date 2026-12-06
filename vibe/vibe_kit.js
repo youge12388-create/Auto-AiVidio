@@ -12,8 +12,579 @@
 (function (global) {
   "use strict";
 
-  const W = 1920;
-  const H = 1080;
+  function _resolveViewport() {
+    const vp = global.__VIBE_VIEWPORT || {};
+    const w = Number(vp.w) > 0 ? Number(vp.w) : 1920;
+    const h = Number(vp.h) > 0 ? Number(vp.h) : 1080;
+    return { w, h };
+  }
+
+  let _vpW = _resolveViewport().w;
+  let _vpH = _resolveViewport().h;
+
+  function setViewport(w, h) {
+    if (Number(w) > 0) _vpW = Number(w);
+    if (Number(h) > 0) _vpH = Number(h);
+    global.__VIBE_VIEWPORT = { w: _vpW, h: _vpH };
+    if (typeof document !== "undefined" && document.documentElement) {
+      document.documentElement.style.setProperty("--vibe-w", _vpW + "px");
+      document.documentElement.style.setProperty("--vibe-h", _vpH + "px");
+    }
+    return { w: _vpW, h: _vpH };
+  }
+
+  function getViewport() {
+    const vp = _resolveViewport();
+    _vpW = vp.w;
+    _vpH = vp.h;
+    return vp;
+  }
+
+  /* @@VIBE_THEME_TOKENS_BEGIN@@ */
+  // AUTO-GENERATED from src/koubo/themes.py — DO NOT EDIT BY HAND. Run scripts/gen_theme_tokens.py
+  const TOKENS = {
+    "saas_violet": {
+      "id": "saas_violet",
+      "label": "白紫 SaaS 高定风",
+      "light": {
+        "bg": "#FFFFFF",
+        "bg_2": "#F6F5FB",
+        "ink": "#14131A",
+        "muted": "#666375",
+        "card": "#FFFFFF",
+        "rim": "rgba(20, 19, 26, 0.11)",
+        "accent": "#8554E8",
+        "accent_2": "#6D28D9",
+        "accent_tint": "#F5F1FF",
+        "neg": "#DC2626",
+        "shadow": "0 24px 68px rgba(20, 19, 26, 0.08), 0 4px 16px rgba(20, 19, 26, 0.03)",
+        "scrim_rgb": "255, 255, 255"
+      },
+      "dark": {
+        "bg": "#18171A",
+        "bg_2": "#100F13",
+        "ink": "#F8F7FC",
+        "muted": "#A39EB5",
+        "card": "rgba(31, 29, 38, 0.88)",
+        "rim": "rgba(248, 247, 252, 0.14)",
+        "accent": "#D6C2FF",
+        "accent_2": "#9F7AEA",
+        "accent_tint": "rgba(214, 194, 255, 0.15)",
+        "neg": "#F87171",
+        "shadow": "0 32px 84px rgba(0, 0, 0, 0.58)",
+        "scrim_rgb": "24, 23, 26"
+      },
+      "surface": {
+        "light": "clean",
+        "dark": "soft_glow"
+      },
+      "type": {
+        "display": "sans_cn",
+        "body": "sans_cn",
+        "numeric": "condensed",
+        "mono": "mono"
+      },
+      "motion_feel": "snappy",
+      "motion": {
+        "dur_scale": 0.85,
+        "overshoot": 1.07,
+        "stagger_ms": 62.0
+      },
+      "radius": {
+        "card": 18,
+        "frame": 16,
+        "pill": 999
+      },
+      "subtitle": "capsule_dark"
+    },
+    "editorial_mono": {
+      "id": "editorial_mono",
+      "label": "社论朱砂极简风",
+      "light": {
+        "bg": "#FAFAF7",
+        "bg_2": "#F0EFE9",
+        "ink": "#151514",
+        "muted": "#696760",
+        "card": "#FFFFFF",
+        "rim": "rgba(21, 21, 20, 0.13)",
+        "accent": "#CC2E36",
+        "accent_2": "#E5464C",
+        "accent_tint": "#FDF0F0",
+        "neg": "#B91C1C",
+        "shadow": "0 22px 58px rgba(21, 21, 20, 0.075), 0 3px 12px rgba(21, 21, 20, 0.04)",
+        "scrim_rgb": "250, 250, 247"
+      },
+      "dark": {
+        "bg": "#111111",
+        "bg_2": "#080808",
+        "ink": "#F6F5F0",
+        "muted": "#A2A09A",
+        "card": "rgba(26, 26, 26, 0.90)",
+        "rim": "rgba(246, 245, 240, 0.15)",
+        "accent": "#FF6B6B",
+        "accent_2": "#E5464C",
+        "accent_tint": "rgba(255, 107, 107, 0.16)",
+        "neg": "#FF8080",
+        "shadow": "0 30px 80px rgba(0, 0, 0, 0.65)",
+        "scrim_rgb": "17, 17, 17"
+      },
+      "surface": {
+        "light": "editorial_lines",
+        "dark": "editorial_lines"
+      },
+      "type": {
+        "display": "serif_cn",
+        "body": "sans_cn",
+        "numeric": "condensed",
+        "mono": "mono"
+      },
+      "motion_feel": "editorial",
+      "motion": {
+        "dur_scale": 1.15,
+        "overshoot": 1.04,
+        "stagger_ms": 80.0
+      },
+      "radius": {
+        "card": 12,
+        "frame": 10,
+        "pill": 999
+      },
+      "subtitle": "minimal_low"
+    },
+    "wallstreet_gold": {
+      "id": "wallstreet_gold",
+      "label": "黑金华尔街财经风",
+      "light": {
+        "bg": "#FAF8F4",
+        "bg_2": "#F1ECE2",
+        "ink": "#151417",
+        "muted": "#6E685F",
+        "card": "#FFFFFF",
+        "rim": "rgba(21, 20, 23, 0.12)",
+        "accent": "#946109",
+        "accent_2": "#C88A1E",
+        "accent_tint": "#FBF4E4",
+        "neg": "#C83E2B",
+        "shadow": "0 28px 76px rgba(20, 16, 10, 0.09), 0 4px 16px rgba(20, 16, 10, 0.04)",
+        "scrim_rgb": "250, 248, 244"
+      },
+      "dark": {
+        "bg": "#141316",
+        "bg_2": "#0B0A0D",
+        "ink": "#FAF8F5",
+        "muted": "#A39C92",
+        "card": "rgba(26, 24, 29, 0.88)",
+        "rim": "rgba(250, 248, 245, 0.15)",
+        "accent": "#E8B95B",
+        "accent_2": "#C88A1E",
+        "accent_tint": "rgba(232, 185, 91, 0.17)",
+        "neg": "#F26B52",
+        "shadow": "0 32px 86px rgba(0, 0, 0, 0.64)",
+        "scrim_rgb": "20, 19, 22"
+      },
+      "surface": {
+        "light": "clean",
+        "dark": "vignette_warm"
+      },
+      "type": {
+        "display": "sans_cn",
+        "body": "sans_cn",
+        "numeric": "condensed",
+        "mono": "mono"
+      },
+      "motion_feel": "editorial",
+      "motion": {
+        "dur_scale": 1.15,
+        "overshoot": 1.04,
+        "stagger_ms": 80.0
+      },
+      "radius": {
+        "card": 14,
+        "frame": 12,
+        "pill": 999
+      },
+      "subtitle": "capsule_dark"
+    },
+    "cinema_atelier": {
+      "id": "cinema_atelier",
+      "label": "曜石匠心电影风",
+      "light": {
+        "bg": "#F5F3EE",
+        "bg_2": "#EAE5DB",
+        "ink": "#161514",
+        "muted": "#726C63",
+        "card": "#FCFBF8",
+        "rim": "rgba(22, 21, 20, 0.12)",
+        "accent": "#8D5E16",
+        "accent_2": "#B38032",
+        "accent_tint": "#F8F0E0",
+        "neg": "#B8432E",
+        "shadow": "0 30px 80px rgba(18, 15, 10, 0.10)",
+        "scrim_rgb": "245, 243, 238"
+      },
+      "dark": {
+        "bg": "#0B0B0E",
+        "bg_2": "#050507",
+        "ink": "#F3F1EC",
+        "muted": "#9E988E",
+        "card": "rgba(21, 21, 26, 0.86)",
+        "rim": "rgba(243, 241, 236, 0.14)",
+        "accent": "#E9C47F",
+        "accent_2": "#B38032",
+        "accent_tint": "rgba(233, 196, 127, 0.16)",
+        "neg": "#E26A54",
+        "shadow": "0 36px 92px rgba(0, 0, 0, 0.72)",
+        "scrim_rgb": "11, 11, 14"
+      },
+      "surface": {
+        "light": "film_grain",
+        "dark": "film_grain"
+      },
+      "type": {
+        "display": "serif_cn",
+        "body": "sans_cn",
+        "numeric": "condensed",
+        "mono": "mono"
+      },
+      "motion_feel": "cinematic",
+      "motion": {
+        "dur_scale": 1.3,
+        "overshoot": 1.03,
+        "stagger_ms": 95.0
+      },
+      "radius": {
+        "card": 12,
+        "frame": 10,
+        "pill": 999
+      },
+      "subtitle": "minimal_low"
+    },
+    "cyber_prism": {
+      "id": "cyber_prism",
+      "label": "深海棱镜极客风",
+      "light": {
+        "bg": "#EFF4FB",
+        "bg_2": "#E3ECF7",
+        "ink": "#0C1424",
+        "muted": "#52637C",
+        "card": "#FFFFFF",
+        "rim": "rgba(12, 20, 36, 0.12)",
+        "accent": "#2563EB",
+        "accent_2": "#0284C7",
+        "accent_tint": "#E6F0FF",
+        "neg": "#E11D48",
+        "shadow": "0 26px 72px rgba(12, 20, 36, 0.085)",
+        "scrim_rgb": "239, 244, 251"
+      },
+      "dark": {
+        "bg": "#030917",
+        "bg_2": "#01050E",
+        "ink": "#F0F6FF",
+        "muted": "#8FA6C7",
+        "card": "rgba(11, 22, 44, 0.86)",
+        "rim": "rgba(125, 211, 252, 0.20)",
+        "accent": "#38BDF8",
+        "accent_2": "#60A5FA",
+        "accent_tint": "rgba(56, 189, 248, 0.16)",
+        "neg": "#FB7185",
+        "shadow": "0 32px 88px rgba(0, 4, 16, 0.72)",
+        "scrim_rgb": "3, 9, 23"
+      },
+      "surface": {
+        "light": "fine_grid",
+        "dark": "deep_glow_grid"
+      },
+      "type": {
+        "display": "sans_cn",
+        "body": "sans_cn",
+        "numeric": "condensed",
+        "mono": "mono"
+      },
+      "motion_feel": "snappy",
+      "motion": {
+        "dur_scale": 0.85,
+        "overshoot": 1.07,
+        "stagger_ms": 62.0
+      },
+      "radius": {
+        "card": 16,
+        "frame": 14,
+        "pill": 999
+      },
+      "subtitle": "capsule_dark"
+    },
+    "gallery_white": {
+      "id": "gallery_white",
+      "label": "瑞士画廊白蓝风",
+      "light": {
+        "bg": "#FFFFFF",
+        "bg_2": "#F4F6FA",
+        "ink": "#12151F",
+        "muted": "#5D6475",
+        "card": "#FFFFFF",
+        "rim": "rgba(18, 21, 31, 0.11)",
+        "accent": "#2155E7",
+        "accent_2": "#1A42B8",
+        "accent_tint": "#EDF2FF",
+        "neg": "#DC2626",
+        "shadow": "0 20px 56px rgba(18, 21, 31, 0.07), 0 2px 10px rgba(18, 21, 31, 0.03)",
+        "scrim_rgb": "255, 255, 255"
+      },
+      "dark": {
+        "bg": "#16171E",
+        "bg_2": "#0E0F14",
+        "ink": "#F5F7FC",
+        "muted": "#9CA3B8",
+        "card": "rgba(30, 32, 43, 0.90)",
+        "rim": "rgba(245, 247, 252, 0.14)",
+        "accent": "#7FA2FF",
+        "accent_2": "#4D7CFE",
+        "accent_tint": "rgba(127, 162, 255, 0.16)",
+        "neg": "#F87171",
+        "shadow": "0 30px 80px rgba(0, 0, 0, 0.62)",
+        "scrim_rgb": "22, 23, 30"
+      },
+      "surface": {
+        "light": "clean_hairline",
+        "dark": "clean_hairline"
+      },
+      "type": {
+        "display": "sans_cn",
+        "body": "sans_cn",
+        "numeric": "mono",
+        "mono": "mono"
+      },
+      "motion_feel": "snappy",
+      "motion": {
+        "dur_scale": 0.85,
+        "overshoot": 1.07,
+        "stagger_ms": 62.0
+      },
+      "radius": {
+        "card": 14,
+        "frame": 12,
+        "pill": 999
+      },
+      "subtitle": "capsule_light"
+    },
+    "archival_paper": {
+      "id": "archival_paper",
+      "label": "档案纸 / 浓缩咖啡馆",
+      "light": {
+        "bg": "#ECE6DA",
+        "bg_2": "#E0D6C4",
+        "ink": "#1F1D1A",
+        "muted": "#665B4F",
+        "card": "#F8F4EC",
+        "rim": "rgba(58, 44, 30, 0.18)",
+        "accent": "#B63319",
+        "accent_2": "#DE4A2B",
+        "accent_tint": "#F4DFD5",
+        "neg": "#A83B1F",
+        "shadow": "0 20px 52px rgba(48, 34, 18, 0.14)",
+        "scrim_rgb": "236, 230, 218"
+      },
+      "dark": {
+        "bg": "#1B1613",
+        "bg_2": "#060405",
+        "ink": "#ECE4D9",
+        "muted": "#A69886",
+        "card": "rgba(38, 31, 27, 0.88)",
+        "rim": "rgba(236, 228, 217, 0.16)",
+        "accent": "#C29445",
+        "accent_2": "#D4503A",
+        "accent_tint": "rgba(194, 148, 69, 0.17)",
+        "neg": "#E0634D",
+        "shadow": "0 32px 84px rgba(0, 0, 0, 0.64)",
+        "scrim_rgb": "27, 22, 19"
+      },
+      "surface": {
+        "light": "paper_grain",
+        "dark": "vignette_warm"
+      },
+      "type": {
+        "display": "serif_cn",
+        "body": "sans_cn",
+        "numeric": "condensed",
+        "mono": "mono"
+      },
+      "motion_feel": "editorial",
+      "motion": {
+        "dur_scale": 1.15,
+        "overshoot": 1.04,
+        "stagger_ms": 80.0
+      },
+      "radius": {
+        "card": 10,
+        "frame": 8,
+        "pill": 999
+      },
+      "subtitle": "minimal_low"
+    },
+    "midnight_blueprint": {
+      "id": "midnight_blueprint",
+      "label": "午夜蓝图工程风",
+      "light": {
+        "bg": "#E4EDF8",
+        "bg_2": "#D5E2F4",
+        "ink": "#0C1833",
+        "muted": "#44587A",
+        "card": "#F5F9FF",
+        "rim": "rgba(29, 78, 216, 0.28)",
+        "accent": "#1D4ED8",
+        "accent_2": "#1846C7",
+        "accent_tint": "#DBE8FF",
+        "neg": "#D92D20",
+        "shadow": "0 14px 36px rgba(12, 28, 72, 0.12)",
+        "scrim_rgb": "228, 237, 248"
+      },
+      "dark": {
+        "bg": "#00030E",
+        "bg_2": "#050B1E",
+        "ink": "#F2F5FF",
+        "muted": "#8D9AB8",
+        "card": "rgba(12, 19, 38, 0.88)",
+        "rim": "rgba(130, 165, 255, 0.26)",
+        "accent": "#F5C45A",
+        "accent_2": "#4C82FF",
+        "accent_tint": "rgba(245, 196, 90, 0.16)",
+        "neg": "#FB7185",
+        "shadow": "0 34px 92px rgba(0, 0, 0, 0.78)",
+        "scrim_rgb": "0, 3, 14"
+      },
+      "surface": {
+        "light": "blueprint_grid",
+        "dark": "deep_glow_grid"
+      },
+      "type": {
+        "display": "mono",
+        "body": "sans_cn",
+        "numeric": "mono",
+        "mono": "mono"
+      },
+      "motion_feel": "snappy",
+      "motion": {
+        "dur_scale": 0.85,
+        "overshoot": 1.07,
+        "stagger_ms": 62.0
+      },
+      "radius": {
+        "card": 4,
+        "frame": 4,
+        "pill": 6
+      },
+      "subtitle": "capsule_dark"
+    },
+    "porcelain_jade": {
+      "id": "porcelain_jade",
+      "label": "青瓷玉润开源风",
+      "light": {
+        "bg": "#E2F2EC",
+        "bg_2": "#D0E9E0",
+        "ink": "#0C211C",
+        "muted": "#42635A",
+        "card": "#F7FCFA",
+        "rim": "rgba(0, 109, 84, 0.18)",
+        "accent": "#006D54",
+        "accent_2": "#03A27D",
+        "accent_tint": "#CEF1E5",
+        "neg": "#D9383A",
+        "shadow": "0 26px 68px rgba(0, 82, 64, 0.12)",
+        "scrim_rgb": "226, 242, 236"
+      },
+      "dark": {
+        "bg": "#091020",
+        "bg_2": "#050A14",
+        "ink": "#EEF6F8",
+        "muted": "#8BA4B4",
+        "card": "rgba(16, 27, 46, 0.88)",
+        "rim": "rgba(47, 212, 168, 0.22)",
+        "accent": "#2FD4A8",
+        "accent_2": "#0EA5A0",
+        "accent_tint": "rgba(47, 212, 168, 0.16)",
+        "neg": "#FB7185",
+        "shadow": "0 32px 86px rgba(0, 6, 18, 0.70)",
+        "scrim_rgb": "9, 16, 32"
+      },
+      "surface": {
+        "light": "soft_radial",
+        "dark": "soft_radial"
+      },
+      "type": {
+        "display": "rounded_cn",
+        "body": "rounded_cn",
+        "numeric": "condensed",
+        "mono": "mono"
+      },
+      "motion_feel": "playful",
+      "motion": {
+        "dur_scale": 1.0,
+        "overshoot": 1.09,
+        "stagger_ms": 72.0
+      },
+      "radius": {
+        "card": 28,
+        "frame": 24,
+        "pill": 999
+      },
+      "subtitle": "capsule_light"
+    },
+    "warm_studio": {
+      "id": "warm_studio",
+      "label": "暖纸手账工作室",
+      "light": {
+        "bg": "#F3ECDF",
+        "bg_2": "#E8DEC9",
+        "ink": "#241D16",
+        "muted": "#726456",
+        "card": "#FBF7F0",
+        "rim": "rgba(36, 29, 22, 0.12)",
+        "accent": "#8A5605",
+        "accent_2": "#B27717",
+        "accent_tint": "#F5E7CF",
+        "neg": "#BE3E2A",
+        "shadow": "0 22px 58px rgba(52, 36, 18, 0.10)",
+        "scrim_rgb": "243, 236, 223"
+      },
+      "dark": {
+        "bg": "#1E1A16",
+        "bg_2": "#13100D",
+        "ink": "#F6EFE4",
+        "muted": "#ABA091",
+        "card": "rgba(41, 35, 29, 0.90)",
+        "rim": "rgba(246, 239, 228, 0.15)",
+        "accent": "#E3B25A",
+        "accent_2": "#C98D2B",
+        "accent_tint": "rgba(227, 178, 90, 0.17)",
+        "neg": "#EC705B",
+        "shadow": "0 30px 82px rgba(0, 0, 0, 0.64)",
+        "scrim_rgb": "30, 26, 22"
+      },
+      "surface": {
+        "light": "paper_soft",
+        "dark": "paper_soft"
+      },
+      "type": {
+        "display": "rounded_cn",
+        "body": "sans_cn",
+        "numeric": "condensed",
+        "mono": "mono"
+      },
+      "motion_feel": "playful",
+      "motion": {
+        "dur_scale": 1.0,
+        "overshoot": 1.09,
+        "stagger_ms": 72.0
+      },
+      "radius": {
+        "card": 20,
+        "frame": 16,
+        "pill": 999
+      },
+      "subtitle": "capsule_light"
+    }
+  };
+  /* @@VIBE_THEME_TOKENS_END@@ */
 
   // ---------------------------------------------------------------------------
   // 1. Deterministic Math, Springs & Path Interpolation
@@ -758,8 +1329,8 @@
   // ---------------------------------------------------------------------------
   function createStudio3D(canvasEl, opts) {
     const o = opts || {};
-    const width = o.width || W;
-    const height = o.height || H;
+    const width = o.width || getViewport().w;
+    const height = o.height || getViewport().h;
     const renderer = new THREE.WebGLRenderer({
       canvas: canvasEl,
       alpha: true,
@@ -928,6 +1499,448 @@
   }
 
   // ---------------------------------------------------------------------------
+  // 4.5 Theme Tokens Runtime, Framecache Video Resolver & New 3D Building Blocks (C-10)
+  // ---------------------------------------------------------------------------
+  let _activeTheme = { id: "saas_violet", polarity: "dark" };
+
+  function applyTheme(themeId, polarity) {
+    const tid = (themeId && TOKENS[themeId]) ? themeId : "saas_violet";
+    const pol = String(polarity || "dark").toLowerCase() === "light" ? "light" : "dark";
+    const th = TOKENS[tid] || TOKENS.saas_violet;
+    const pal = th[pol] || th.dark;
+    _activeTheme = {
+      id: tid,
+      polarity: pol,
+      label: th.label,
+      surface: (th.surface && th.surface[pol]) || "clean",
+      type: Object.assign({}, th.type || {}),
+      motion_feel: th.motion_feel || "snappy",
+      motion: Object.assign({ dur_scale: 1.0, overshoot: 1.06, stagger_ms: 70 }, th.motion || {}),
+      radius: Object.assign({ card: 16, frame: 14, pill: 999 }, th.radius || {}),
+      subtitle: th.subtitle || "capsule_dark",
+      ...pal,
+    };
+    if (typeof document !== "undefined" && document.documentElement) {
+      const rs = document.documentElement.style;
+      document.documentElement.setAttribute("data-vibe-theme", tid);
+      document.documentElement.setAttribute("data-vibe-polarity", pol);
+      Object.keys(pal).forEach((k) => {
+        rs.setProperty("--t-" + k.replace(/_/g, "-"), String(pal[k]));
+      });
+    }
+    return Object.assign({}, _activeTheme);
+  }
+
+  function getActiveTheme() {
+    if (!_activeTheme.bg) return applyTheme("saas_violet", "dark");
+    return Object.assign({}, _activeTheme);
+  }
+
+  function videoFrameSrc(src, localSec) {
+    if (!src || typeof src !== "string") return "";
+    const map = global.__VIBE_VIDEO_FRAMES || {};
+    const norm = src.replace(/\\/g, "/").replace(/^\.\//, "");
+    const info = map[src] || map[norm] || map["./" + norm];
+    if (!info || !info.uri_pattern) return src;
+    const fps = Math.max(1, Number(info.fps) || 60);
+    const count = Math.max(1, Number(info.count) || 1);
+    const sec = Math.max(0, Number(localSec) || 0);
+    const frameNo = (Math.floor(sec * fps) % count) + 1;
+    return String(info.uri_pattern).replace(/%0(\d+)d/g, (_, width) =>
+      String(frameNo).padStart(Number(width), "0")
+    );
+  }
+
+  /**
+   * Authentic 2-sided 3D flip card mesh (independent front & back textures, never mirrored).
+   * Front face sits at z = +thickness/2 (THREE.FrontSide); back face sits at z = -thickness/2
+   * rotated PI around Y (THREE.FrontSide), with thin core edge slab and S-curve flipAt().
+   */
+  function createFlipCardMesh(frontTex, backTex, opts) {
+    const o = opts || {};
+    const cw = Number(o.w || o.width || 2.8);
+    const ch = Number(o.h || o.height || 3.4);
+    const radius = Number(o.radius != null ? o.radius : 0.08);
+    const thickness = Math.max(0.01, Number(o.thickness != null ? o.thickness : 0.06));
+    const aspect = cw / ch;
+
+    const group = new THREE.Group();
+    const mkFaceMat = (tex) =>
+      new THREE.ShaderMaterial({
+        uniforms: {
+          uMap: { value: tex },
+          uOpacity: { value: 1.0 },
+          uRadius: { value: radius },
+          uAspect: { value: aspect },
+          uBlur: { value: 0.0 },
+          uSheen: { value: 0.25 },
+          uRimColor: { value: new THREE.Color(o.rimColor || getActiveTheme().accent || "#d6c2ff") },
+        },
+        vertexShader: CARD_VERT,
+        fragmentShader: CARD_FRAG,
+        transparent: true,
+        side: THREE.FrontSide,
+        depthWrite: true,
+      });
+
+    const planeGeo = new THREE.PlaneGeometry(cw, ch, 1, 1);
+    const frontMat = mkFaceMat(frontTex);
+    const backMat = mkFaceMat(backTex);
+
+    const frontMesh = new THREE.Mesh(planeGeo, frontMat);
+    frontMesh.position.z = thickness * 0.5;
+    frontMesh.name = "flip_front";
+
+    const backMesh = new THREE.Mesh(planeGeo, backMat);
+    backMesh.position.z = -thickness * 0.5;
+    backMesh.rotation.y = Math.PI;
+    backMesh.name = "flip_back";
+
+    const coreGeo = new THREE.BoxGeometry(cw * 0.985, ch * 0.985, thickness * 0.85);
+    const coreMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(o.edgeColor || getActiveTheme().bg_2 || "#1a1f2e"),
+      roughness: 0.35,
+      metalness: 0.55,
+    });
+    const coreMesh = new THREE.Mesh(coreGeo, coreMat);
+    coreMesh.name = "flip_core";
+
+    group.add(coreMesh, frontMesh, backMesh);
+    group.userData.frontMesh = frontMesh;
+    group.userData.backMesh = backMesh;
+    group.userData.frontTexture = frontTex;
+    group.userData.backTexture = backTex;
+    group.userData.frontMat = frontMat;
+    group.userData.backMat = backMat;
+    group.userData.thickness = thickness;
+
+    /**
+     * S-curve 3D flip around Y axis (0 -> PI), swapping faces cleanly at 90 deg midpoint.
+     * Returns { progress, angleRad, showingBack }.
+     */
+    group.flipAt = function (t, t0, ms) {
+      const durSec = Math.max(0.05, (Number(ms != null ? ms : 400) / 1000) * (getActiveTheme().motion.dur_scale || 1.0));
+      const u = clamp01((t - Number(t0 || 0)) / durSec);
+      const sCurve = 0.5 - 0.5 * Math.cos(Math.PI * u);
+      const angle = Math.PI * sCurve;
+      group.rotation.y = angle;
+      return { progress: sCurve, angleRad: angle, showingBack: angle >= Math.PI * 0.5 };
+    };
+
+    return group;
+  }
+
+  /**
+   * Per-glyph / per-token 3D kinetic typography driven by analytical staggerSpring().
+   */
+  function createKineticText(text, opts) {
+    const o = opts || {};
+    const th = getActiveTheme();
+    const accentColor = o.accent || th.accent || "#d6c2ff";
+    const inkColor = o.color || th.ink || "#f8f7fc";
+    const staggerSec = (Number(o.stagger_ms != null ? o.stagger_ms : th.motion.stagger_ms || 70)) / 1000;
+    const springCfg = o.spring || { stiffness: 260, damping: 14, mass: 0.8 };
+    const startAt = Number(o.start_at != null ? o.start_at : 0);
+    const glyphSize = Number(o.size || 0.72);
+    const accentSet = new Set(Array.isArray(o.accent_words) ? o.accent_words.map(String) : []);
+
+    let tokens;
+    if (Array.isArray(o.tokens) && o.tokens.length) {
+      tokens = o.tokens.map((tk, i) => ({
+        text: String(tk.text || ""),
+        at: tk.at != null ? Number(tk.at) : startAt + i * staggerSec,
+        accent: Boolean(tk.accent),
+      }));
+    } else {
+      const chars = Array.from(String(text || ""));
+      tokens = chars.map((ch, i) => ({
+        text: ch,
+        at: startAt + i * staggerSec,
+        accent: accentSet.has(ch),
+      }));
+    }
+
+    const group = new THREE.Group();
+    const items = [];
+    let cursorX = 0;
+
+    tokens.forEach((tk, idx) => {
+      const chStr = tk.text || " ";
+      const cw = Math.max(128, chStr.length * 104 + 48);
+      const ch = 180;
+      const c = _makeCanvas(cw, ch);
+      const g = c.getContext("2d");
+      g.clearRect(0, 0, cw, ch);
+      g.fillStyle = tk.accent ? accentColor : inkColor;
+      g.font = `900 116px "PingFang SC", "Microsoft YaHei", "Inter", sans-serif`;
+      g.textAlign = "center";
+      g.textBaseline = "middle";
+      g.fillText(chStr, cw * 0.5, ch * 0.52);
+
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.needsUpdate = true;
+
+      const worldW = glyphSize * (cw / ch);
+      const mesh = new THREE.Mesh(
+        new THREE.PlaneGeometry(worldW, glyphSize),
+        new THREE.MeshBasicMaterial({ map: tex, transparent: true, opacity: 1, depthWrite: false })
+      );
+      const baseX = cursorX + worldW * 0.5;
+      cursorX += worldW * 0.94;
+      mesh.position.set(baseX, 0, 0);
+      group.add(mesh);
+      items.push({ mesh, baseX, at: tk.at, idx });
+    });
+
+    // Center horizontally around x = 0
+    const halfW = cursorX * 0.5;
+    items.forEach((it) => {
+      it.baseX -= halfW;
+      it.mesh.position.x = it.baseX;
+    });
+
+    group.userData.tokens = items;
+    group.updateAt = function (t) {
+      items.forEach((it) => {
+        const dt = t - it.at;
+        if (dt <= 0) {
+          it.mesh.visible = false;
+          return;
+        }
+        it.mesh.visible = true;
+        const sp = staggerSpring(t, it.at, 0, 0, springCfg);
+        const drop = (1 - sp) * 1.15;
+        const sc = lerp(1.26, 1.0, clamp01(dt / 0.14));
+        it.mesh.position.set(it.baseX, drop, 0);
+        it.mesh.scale.setScalar(sc);
+        it.mesh.material.opacity = clamp01(dt / 0.05);
+      });
+    };
+
+    return group;
+  }
+
+  /**
+   * Framed 3D media/video card with deterministic framecache frame stepping + outer DOM HUD.
+   */
+  function createFramedMediaCard(opts) {
+    const o = opts || {};
+    const th = getActiveTheme();
+    const frameStyle = String(o.frame || "monitor").toLowerCase();
+    const cw = Number(o.width || 4.8);
+    const ch = Number(o.height || 2.7);
+    const pad = frameStyle === "polaroid" ? 0.22 : (frameStyle === "glass" ? 0.14 : 0.16);
+    const botExtra = frameStyle === "polaroid" ? 0.45 : 0.0;
+
+    const group = new THREE.Group();
+
+    // Frame bezel backing
+    const bezelGeo = new THREE.BoxGeometry(cw + pad * 2, ch + pad * 2 + botExtra, 0.08);
+    const bezelMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(frameStyle === "polaroid" ? "#f8f7f4" : (th.card && th.card.startsWith("#") ? th.card : th.bg_2 || "#1a1d28")),
+      roughness: frameStyle === "glass" ? 0.12 : 0.42,
+      metalness: frameStyle === "monitor" ? 0.45 : 0.08,
+      transparent: frameStyle === "glass",
+      opacity: frameStyle === "glass" ? 0.78 : 1.0,
+    });
+    const bezel = new THREE.Mesh(bezelGeo, bezelMat);
+    bezel.position.set(0, -botExtra * 0.5, -0.05);
+    group.add(bezel);
+
+    // Media surface texture (static texture or frame-locked image sequence)
+    const frames = Array.isArray(o.frames) ? o.frames : null;
+    const videoSrc = o.video || null;
+    const mediaCanvas = _makeCanvas(960, 540);
+    const mediaCtx = mediaCanvas.getContext("2d");
+    mediaCtx.fillStyle = th.bg_2 || "#11131a";
+    mediaCtx.fillRect(0, 0, 960, 540);
+    const activeTex = o.texture || new THREE.CanvasTexture(mediaCanvas);
+    activeTex.colorSpace = THREE.SRGBColorSpace;
+
+    const mediaMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(cw, ch),
+      new THREE.MeshBasicMaterial({ map: activeTex, side: THREE.DoubleSide })
+    );
+    mediaMesh.position.set(0, 0, 0.01);
+    group.add(mediaMesh);
+
+    const frameImgCache = new Map();
+    function setFrameTime(localSec) {
+      let uri = "";
+      if (frames && frames.length) {
+        const fps = Math.max(1, Number(o.fps) || 30);
+        const idx = Math.floor(Math.max(0, Number(localSec) || 0) * fps) % frames.length;
+        uri = frames[idx];
+      } else if (videoSrc) {
+        uri = videoFrameSrc(videoSrc, localSec);
+      }
+      if (!uri) return;
+      let im = frameImgCache.get(uri);
+      if (!im) {
+        im = new Image();
+        im.onload = () => {
+          mediaCtx.fillStyle = th.bg_2 || "#11131a";
+          mediaCtx.fillRect(0, 0, mediaCanvas.width, mediaCanvas.height);
+          const scale = Math.min(mediaCanvas.width / im.naturalWidth, mediaCanvas.height / im.naturalHeight);
+          const dw = im.naturalWidth * scale;
+          const dh = im.naturalHeight * scale;
+          mediaCtx.drawImage(im, (mediaCanvas.width - dw) * 0.5, (mediaCanvas.height - dh) * 0.5, dw, dh);
+          activeTex.needsUpdate = true;
+        };
+        im.src = uri;
+        frameImgCache.set(uri, im);
+      } else if (im.complete && im.naturalWidth > 0) {
+        mediaCtx.fillStyle = th.bg_2 || "#11131a";
+        mediaCtx.fillRect(0, 0, mediaCanvas.width, mediaCanvas.height);
+        const scale = Math.min(mediaCanvas.width / im.naturalWidth, mediaCanvas.height / im.naturalHeight);
+        const dw = im.naturalWidth * scale;
+        const dh = im.naturalHeight * scale;
+        mediaCtx.drawImage(im, (mediaCanvas.width - dw) * 0.5, (mediaCanvas.height - dh) * 0.5, dw, dh);
+        activeTex.needsUpdate = true;
+      }
+    }
+
+    // Optional outer HUD typography panel mounted into DOM fg layer
+    let hudEl = null;
+    if (o.hud && o.hudContainer) {
+      hudEl = document.createElement("div");
+      hudEl.className = "vibe-framed-hud";
+      hudEl.style.cssText =
+        `position:absolute;right:5%;top:22%;width:34%;padding:28px 32px;border-radius:${th.radius.card || 16}px;` +
+        `background:${th.card || "rgba(24,23,32,0.86)"};border:1px solid ${th.rim || "rgba(255,255,255,0.16)"};` +
+        `color:${th.ink || "#f8f7fc"};display:flex;flex-direction:column;gap:14px;box-shadow:${th.shadow || "0 24px 64px rgba(0,0,0,0.45)"};`;
+      if (o.hud.title) {
+        const hTitle = document.createElement("div");
+        hTitle.style.cssText = "font-size:38px;font-weight:900;line-height:1.18;";
+        hTitle.textContent = String(o.hud.title);
+        hudEl.appendChild(hTitle);
+      }
+      if (o.hud.kpi) {
+        const kEl = document.createElement("div");
+        kEl.style.cssText = `font-size:56px;font-weight:900;color:${th.accent || "#d6c2ff"};line-height:1.05;`;
+        kEl.textContent = String(o.hud.kpi);
+        hudEl.appendChild(kEl);
+      }
+      if (Array.isArray(o.hud.chips) && o.hud.chips.length) {
+        const cRow = document.createElement("div");
+        cRow.style.cssText = "display:flex;flex-wrap:wrap;gap:8px;";
+        o.hud.chips.forEach((chTxt) => {
+          const sp = document.createElement("span");
+          sp.style.cssText =
+            `padding:6px 14px;border-radius:999px;background:${th.accent_tint || "rgba(214,194,255,0.15)"};color:${th.accent || "#d6c2ff"};font-size:18px;font-weight:700;`;
+          sp.textContent = String(chTxt);
+          cRow.appendChild(sp);
+        });
+        hudEl.appendChild(cRow);
+      }
+      o.hudContainer.appendChild(hudEl);
+    }
+
+    group.userData.mediaMesh = mediaMesh;
+    group.userData.bezelMesh = bezel;
+    group.userData.hudEl = hudEl;
+    group.setFrameTime = setFrameTime;
+    return group;
+  }
+
+  /**
+   * 3D Node Constellation / Timeline Graph with progressive edge growth & HUD projection.
+   */
+  function createNodeGraph(nodes, edges, opts) {
+    const o = opts || {};
+    const th = getActiveTheme();
+    const accentHex = o.accent || th.accent || "#d6c2ff";
+    const group = new THREE.Group();
+
+    const nodeMap = {};
+    const nodeObjs = [];
+    const listNodes = Array.isArray(nodes) ? nodes : [];
+    const listEdges = Array.isArray(edges) ? edges : [];
+
+    listNodes.forEach((n, idx) => {
+      const pos = new THREE.Vector3(
+        n.x != null ? Number(n.x) : (idx - (listNodes.length - 1) * 0.5) * 1.8,
+        n.y != null ? Number(n.y) : Math.sin(idx * 1.1) * 0.9,
+        n.z != null ? Number(n.z) : 0
+      );
+      const geo = new THREE.SphereGeometry(Number(n.radius || 0.22), 24, 24);
+      const mat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(n.accent ? accentHex : (th.ink || "#f8f7fc")),
+        emissive: new THREE.Color(accentHex),
+        emissiveIntensity: n.accent ? 0.45 : 0.16,
+        roughness: 0.25,
+        metalness: 0.35,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.copy(pos);
+      group.add(mesh);
+      const rec = { id: n.id || String(idx), data: n, pos, mesh, at: Number(n.at || 0) };
+      nodeMap[rec.id] = rec;
+      nodeObjs.push(rec);
+    });
+
+    const edgeObjs = [];
+    listEdges.forEach((e) => {
+      const a = nodeMap[e.from];
+      const b = nodeMap[e.to];
+      if (!a || !b) return;
+      const pts = [a.pos.clone(), b.pos.clone()];
+      const geo = new THREE.BufferGeometry().setFromPoints(pts);
+      const mat = new THREE.LineBasicMaterial({
+        color: new THREE.Color(accentHex),
+        transparent: true,
+        opacity: 0.85,
+      });
+      const line = new THREE.Line(geo, mat);
+      group.add(line);
+      edgeObjs.push({ from: a, to: b, line, geo, at: Number(e.at || 0), drawMs: Number(e.draw_ms || 600) });
+    });
+
+    function updateAt(t, drawProgress) {
+      nodeObjs.forEach((nd) => {
+        const p = drawProgress != null ? clamp01(drawProgress) : clamp01((t - nd.at) / 0.32);
+        nd.mesh.visible = p > 0.01;
+        nd.mesh.scale.setScalar(Math.max(0.01, easeOutBack(p)));
+      });
+      edgeObjs.forEach((ed) => {
+        const p = drawProgress != null ? clamp01(drawProgress) : clamp01((t - ed.at) / (ed.drawMs / 1000));
+        ed.line.visible = p > 0.01;
+        const curEnd = ed.from.pos.clone().lerp(ed.to.pos, p);
+        ed.geo.setFromPoints([ed.from.pos, curEnd]);
+        ed.geo.attributes.position.needsUpdate = true;
+      });
+    }
+
+    function projectLabels(camera, hudContainer) {
+      if (!camera || !hudContainer) return;
+      const vp = getViewport();
+      const projVec = new THREE.Vector3();
+      hudContainer.innerHTML = "";
+      nodeObjs.forEach((nd) => {
+        if (!nd.mesh.visible || !nd.data.label) return;
+        projVec.copy(nd.pos).project(camera);
+        const sx = (projVec.x * 0.5 + 0.5) * vp.w;
+        const sy = (-projVec.y * 0.5 + 0.5) * vp.h;
+        const tag = document.createElement("div");
+        tag.style.cssText =
+          `position:absolute;left:${sx.toFixed(1)}px;top:${(sy - 36).toFixed(1)}px;transform:translate(-50%,-100%);` +
+          `padding:6px 14px;border-radius:999px;background:${th.card || "rgba(24,23,32,0.88)"};` +
+          `border:1px solid ${th.rim || "rgba(255,255,255,0.18)"};color:${th.ink || "#f8f7fc"};font-size:20px;font-weight:700;white-space:nowrap;`;
+        tag.textContent = String(nd.data.label);
+        hudContainer.appendChild(tag);
+      });
+    }
+
+    if (o.drawProgress != null) updateAt(0, o.drawProgress);
+    group.userData.nodes = nodeObjs;
+    group.userData.edges = edgeObjs;
+    group.updateAt = updateAt;
+    group.projectLabels = projectLabels;
+    return group;
+  }
+
+  // ---------------------------------------------------------------------------
   // 5. Film Registration Contract
   // ---------------------------------------------------------------------------
   let _activeFilm = null;
@@ -938,9 +1951,15 @@
     }
   }
 
-  global.VibeKit = {
-    W,
-    H,
+  const _api = {
+    get W() { return getViewport().w; },
+    get H() { return getViewport().h; },
+    setViewport,
+    getViewport,
+    TOKENS,
+    applyTheme,
+    getActiveTheme,
+    videoFrameSrc,
     clamp,
     clamp01,
     lerp,
@@ -958,10 +1977,16 @@
     createLiquidCardTexture,
     createGlassCardMesh,
     createPhotoCardMesh,
+    createFlipCardMesh,
+    createKineticText,
+    createFramedMediaCard,
+    createNodeGraph,
     createAnimePuppet,
     createPrismBarMesh,
     createStudio3D,
     defineFilm,
     getFilm: () => _activeFilm,
   };
+
+  global.VibeKit = _api;
 })(window);

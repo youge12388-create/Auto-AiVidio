@@ -1,0 +1,327 @@
+{
+  "meta": {
+    "title": "Grammar Smoke 4-Theme Multi-Primitive Fixture",
+    "brand": "MOTION GRAMMAR",
+    "aesthetic": "saas_violet",
+    "aspect": "16:9",
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "duration": 24.0,
+    "chrome": "default",
+    "polarity_plan": [
+      {"start": 0.0, "end": 6.5, "polarity": "dark"},
+      {"start": 6.5, "end": 10.5, "polarity": "light"},
+      {"start": 10.5, "end": 13.5, "polarity": "dark"},
+      {"start": 13.5, "end": 16.5, "polarity": "light"},
+      {"start": 16.5, "end": 19.5, "polarity": "dark"},
+      {"start": 19.5, "end": 24.0, "polarity": "light"}
+    ],
+    "audio": {
+      "sfx_mode": "auto",
+      "master_profile": "viral_explainer"
+    },
+    "visual_reviews": [
+      {"asset": "assets/wall_tile_a.jpg", "score": 5, "notes": "Distinct marquee hero tile."},
+      {"asset": "assets/clip_720p.mp4", "score": 5, "notes": "720p calibration video framed cleanly (upscale <= 1.25x)."},
+      {"asset": "assets/flip_back_720p.mp4", "score": 5, "notes": "Dedicated 720p video for 3D flip card back face."},
+      {"asset": "assets/flip_card_b.jpg", "score": 5, "notes": "Dedicated high-res image for second 3D flip card."},
+      {"asset": "assets/lowres_800x600.jpg", "score": 4, "notes": "800x600 editorial chart strictly bounded by adaptive frame solver without blowup."},
+      {"asset": "assets/stack_layer_c.jpg", "score": 5, "notes": "Dedicated bottom-layer media for isometric 3D card stack."},
+      {"asset": "assets/portrait_1080x1920.jpg", "score": 5, "notes": "9:16 portrait screen routed cleanly to device_phone without cover crop."},
+      {"asset": "assets/morph_panel_d.jpg", "score": 5, "notes": "Dedicated image for asymmetric focus morph comparison panel."}
+    ]
+  },
+  "chapters": [
+    {"name": "01 钩子", "start": 0.0},
+    {"name": "02 实证", "start": 6.5},
+    {"name": "03 拆解", "start": 13.5},
+    {"name": "04 对比", "start": 19.5}
+  ],
+  "media_clips": [
+    {
+      "id": "clip_720p",
+      "src": "assets/clip_720p.mp4",
+      "media_type": "video",
+      "start": 6.5,
+      "end": 10.5,
+      "layout": "framed_left",
+      "frame": "monitor",
+      "area": 0.30,
+      "fit": "contain",
+      "enter": {"kind": "spring_up", "dur_ms": 380},
+      "exit": {"kind": "fade", "dur_ms": 200},
+      "box_keys": [
+        {"t": 9.2, "layout": "framed_center", "area": 0.34, "dur_ms": 350, "ease": "inout_cubic"}
+      ]
+    },
+    {
+      "id": "clip_lowres",
+      "src": "assets/lowres_800x600.jpg",
+      "media_type": "image",
+      "start": 13.5,
+      "end": 16.5,
+      "layout": "framed_center",
+      "frame": "auto",
+      "area": 0.34,
+      "fit": "contain",
+      "ken_burns": {"rate_per_sec": 0.008, "focus": [0.5, 0.5]},
+      "enter": {"kind": "scale_pop", "dur_ms": 320}
+    },
+    {
+      "id": "clip_portrait",
+      "src": "assets/portrait_1080x1920.jpg",
+      "media_type": "image",
+      "start": 19.5,
+      "end": 22.0,
+      "layout": "auto",
+      "frame": "auto",
+      "fit": "contain"
+    }
+  ],
+  "scenes": [
+    {
+      "id": "s1_wall",
+      "start": 0.0,
+      "end": 3.2,
+      "theme": "dark",
+      "template": "parallax_wall_hero",
+      "data": {
+        "variant": "marquee",
+        "tiles": [
+          {"src": "assets/wall_tile_a.jpg"},
+          {"kind": "stat", "text": "10", "sub": "双极性主题"},
+          {"kind": "stat", "text": "≤1.25×", "sub": "锐度上限"},
+          {"kind": "stat", "text": "5轴", "sub": "自由组合"}
+        ],
+        "rows": 3,
+        "angle_deg": -11,
+        "row_speeds_px_s": [180, -150, 170],
+        "eyebrow": "5 轴可组合动效语法",
+        "eyebrow_at": 0.1,
+        "title": {
+          "tokens": [
+            {"text": "告别", "at": 0.4},
+            {"text": "模板锁死", "at": 0.62, "accent": true}
+          ]
+        },
+        "shift": {"at": 1.7, "title_to_x": 0.28, "dur_ms": 320},
+        "kpi_card": {
+          "title": "画质与节奏指标",
+          "tag": "LIVE",
+          "kpis": [
+            {"label": "主题库", "value": 10, "suffix": "套"},
+            {"label": "放大上限", "value": "1.25×"}
+          ],
+          "sparkline": [3, 6, 5, 11, 16, 24],
+          "tilt_deg": 1.2,
+          "at": 1.75
+        }
+      }
+    },
+    {
+      "id": "s2_stamp",
+      "start": 3.2,
+      "end": 6.5,
+      "theme": "dark",
+      "template": "kinetic_stamp_pop",
+      "data": {
+        "variant": "stamp",
+        "eyebrow": "MORPHEME SPRING",
+        "eyebrow_at": 3.25,
+        "counter": {"from": 0, "to": 64, "at": 3.2, "dur_ms": 900, "label": "可组合视觉原语", "exit_at": 4.25},
+        "tokens": [
+          {"text": "每一帧", "at": 4.35},
+          {"text": "清晰", "at": 4.55, "accent": true},
+          {"text": "有重量", "at": 4.78}
+        ],
+        "subline": "支持亮暗双极性与全令牌自动换肤",
+        "subline_at": 5.2,
+        "subline_accent": ["全令牌自动换肤"],
+        "bg_strip": {"kind": "timeline", "opacity": 0.28, "drift_px_s": 55},
+        "size": "xl",
+        "align": "center"
+      }
+    },
+    {
+      "id": "s3_framed_vid",
+      "start": 6.5,
+      "end": 10.5,
+      "theme": "light",
+      "layer": "media_sandwich",
+      "template": "framed_media_callout",
+      "enter_transition": {"kind": "curtain_up", "dur_ms": 400},
+      "data": {
+        "clip_id": "clip_720p",
+        "variant": "outer_editorial",
+        "chapter_tag": "02 自适应画框",
+        "pills": [
+          {"text": "720p 实录", "at": 6.7},
+          {"text": "超采样锐利", "at": 7.4}
+        ],
+        "outer": {
+          "side": "right",
+          "eyebrow": "FOUR-LAYER COMPOSITING",
+          "title_parts": [{"t": "前景排版"}, {"t": "清晰不遮挡", "accent": true}],
+          "kpi": {"pre": "放大倍率", "value": "≤1.25", "unit": "×", "at": 7.1},
+          "chips": ["stage_bg", "framed_media", "stage_fg"],
+          "callout": {
+            "label": "合成栈保障",
+            "quote": "胶囊与标注走透明前景通道，稳压画框之上。",
+            "accent": ["透明前景通道"],
+            "at": 7.8
+          }
+        },
+        "ratio_bar": {"pct": 0.58, "left": "实拍 / 证据 58%", "right": "信息图 42%", "at": 7.2},
+        "annotations": [
+          {"kind": "circle", "target": [0.55, 0.52], "label": "焦点区", "at": 8.0}
+        ],
+        "source_note": "来源：本地 720p 测试源"
+      }
+    },
+    {
+      "id": "s4_flip",
+      "start": 10.5,
+      "end": 13.5,
+      "theme": "dark",
+      "template": "card_flip_reveal",
+      "data": {
+        "variant": "pair",
+        "title_pill": {"text": "真 3D 双面翻牌揭示", "accent": ["真 3D"]},
+        "cards": [
+          {
+            "front": {"index": "01", "title": "旧方案：糊图拉满", "sub": "低清素材强行 cover 全屏"},
+            "back": {"media": "assets/flip_back_720p.mp4", "media_kind": "video", "label": "新方案：锁帧视频画框", "index": "01"},
+            "badge_front": "×",
+            "badge_back": "✓"
+          },
+          {
+            "front": {"index": "02", "title": "旧方案：写死霓虹", "sub": "多套主题共用同一配色"},
+            "back": {"media": "assets/flip_card_b.jpg", "media_kind": "image", "label": "新方案：10 套令牌驱动", "index": "02"},
+            "badge_front": "×",
+            "badge_back": "✓"
+          }
+        ],
+        "flip_at": 11.2,
+        "flip_ms": 400,
+        "stagger_ms": 200,
+        "zoom_handoff": {"card": 0, "at": 13.0, "dur_ms": 400}
+      }
+    },
+    {
+      "id": "s5_framed_lo",
+      "start": 13.5,
+      "end": 16.5,
+      "theme": "light",
+      "layer": "media_sandwich",
+      "template": "framed_media_callout",
+      "data": {
+        "clip_id": "clip_lowres",
+        "variant": "pills_inside",
+        "chapter_tag": "03 低清图护栏",
+        "pills": [
+          {"text": "800×600 原图", "at": 13.65},
+          {"text": "拒绝全屏糊化", "at": 14.3}
+        ],
+        "chapter_rail": {
+          "segments": [
+            {"label": "入库质检"},
+            {"label": "自适应缩框", "state": "active"},
+            {"label": "严控放大", "state": "alert"}
+          ],
+          "align": "frame"
+        },
+        "source_note": "低清素材自动守住面积带"
+      }
+    },
+    {
+      "id": "s6_stack",
+      "start": 16.5,
+      "end": 19.5,
+      "theme": "dark",
+      "template": "card_stack_3d",
+      "data": {
+        "variant": "isometric",
+        "layers": [
+          {"index": "01", "label": "实拍底层", "kind": "media", "media": "assets/stack_layer_c.jpg"},
+          {"index": "02", "label": "数据图层", "kind": "chart"},
+          {"index": "03", "label": "磨砂顶板", "kind": "text", "title": "令牌化语法层", "lines": ["双极性强调色", "物理弹簧曲线"]}
+        ],
+        "top_frosted": true,
+        "tilt_at": 16.7,
+        "separate_at": 17.1,
+        "pills_at": 17.3,
+        "legend": {"pos": "right"}
+      }
+    },
+    {
+      "id": "s7_timeline",
+      "start": 19.5,
+      "end": 22.0,
+      "theme": "light",
+      "enter_transition": {"kind": "radial_wipe", "origin": [0.82, 0.14], "dur_ms": 400},
+      "template": "timeline_graph_flow",
+      "data": {
+        "mode": "rail",
+        "nodes": [
+          {"id": "n1", "label": "令牌真源", "year": "STEP 1", "at": 19.6},
+          {"id": "n2", "label": "画框求解", "year": "STEP 2", "at": 19.85},
+          {"id": "n3", "label": "前景通道", "year": "STEP 3", "at": 20.1},
+          {"id": "n4", "label": "7套原语", "year": "STEP 4", "at": 20.35},
+          {"id": "n5", "label": "峰值音效", "year": "STEP 5", "at": 20.6}
+        ],
+        "edges": [
+          {"from": "n1", "to": "n2", "at": 19.7, "draw_ms": 280},
+          {"from": "n2", "to": "n3", "at": 19.95, "draw_ms": 280},
+          {"from": "n3", "to": "n4", "at": 20.2, "draw_ms": 280},
+          {"from": "n4", "to": "n5", "at": 20.45, "draw_ms": 280}
+        ],
+        "groups": [
+          {"ids": ["n1", "n2", "n3"], "label": "核心底座", "tone": "accent", "at": 20.8}
+        ],
+        "camera": {"follow": true, "keys": []},
+        "layout": "auto",
+        "max_visible": 6
+      }
+    },
+    {
+      "id": "s8_morph",
+      "start": 22.0,
+      "end": 24.0,
+      "theme": "light",
+      "template": "asymmetric_focus_morph",
+      "data": {
+        "variant": "duo",
+        "panels": [
+          {
+            "title": "旧式固定模板",
+            "sub": "单一白紫 + 低清强拉",
+            "kpis": [{"label": "主题", "value": "1 套"}, {"label": "放大", "value": "2.8×"}]
+          },
+          {
+            "title": "5 轴可组合语法",
+            "sub": "10 套主题 × 自适应清晰画框",
+            "media": "assets/morph_panel_d.jpg",
+            "kpis": [{"label": "主题", "value": "10 套"}, {"label": "放大", "value": "≤1.25×"}]
+          }
+        ],
+        "focus_keys": [
+          {"t": 22.0, "focus": 0},
+          {"t": 22.9, "focus": 1}
+        ],
+        "focus_w": 0.63,
+        "side_w": 0.26,
+        "side_opacity": 0.38,
+        "morph_ms": 550
+      }
+    }
+  ],
+  "subtitles": [
+    {"start": 0.0, "end": 3.2, "text": "五轴可组合动效语法，彻底告别模板锁死"},
+    {"start": 3.2, "end": 6.5, "text": "每一帧清晰锐利，又有物理重量感"},
+    {"start": 6.5, "end": 10.5, "text": "自适应画框与透明前景层，文字稳压视频之上"},
+    {"start": 10.5, "end": 16.5, "text": "真 3D 翻牌配低清图护栏，清晰度绝不妥协"},
+    {"start": 16.5, "end": 24.0, "text": "磨砂叠层接径向擦除，十套主题一键切换"}
+  ],
+  "sfx_cues": []
+}

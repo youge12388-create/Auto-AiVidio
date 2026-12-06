@@ -41,66 +41,48 @@ from .face import detect_video_face, load_project_face
 from .graphics import _inject_stage_plugins, resolve_stage_plugins
 from .media import IMAGE_EXTS, VIDEO_EXTS
 from .probe import probe_video
+from .themes import THEMES, get_tokens, list_themes
 
-STYLE_PRESETS: dict[str, dict[str, Any]] = {
-    "saas_violet": {
-        "name": "白紫 SaaS 高定风",
-        "tag": "推荐默认 · AI 工具 / 效率实录 / 现代科技",
-        "aesthetic": "saas_violet",
-        "presenter_theme": "light",
-        "graphic_theme": "light",
-        "graphic_template": "saas_hero_metric",
-        "subtitle_style": "pill",
-        "chrome": "default",
-        "swatches": ["#FFFFFF", "#111218", "#7C4DFF"],
-    },
-    "editorial_mono": {
-        "name": "白金研报极简风",
-        "tag": "深度科普 / 商业算账 / 实证报告",
-        "aesthetic": "editorial_mono",
-        "presenter_theme": "light",
-        "graphic_theme": "light",
-        "graphic_template": "editorial_stat_sheet",
-        "subtitle_style": "pill",
-        "chrome": "default",
-        "swatches": ["#FFFFFF", "#111318", "#7C4DFF"],
-    },
-    "wallstreet_gold": {
-        "name": "黑金华尔街财经风",
-        "tag": "商业认知 / 行业大盘 / ROI 研判",
-        "aesthetic": "wallstreet_gold",
-        "presenter_theme": "dark",
-        "graphic_theme": "dark",
-        "graphic_template": "editorial_stat_sheet",
-        "subtitle_style": "pill",
-        "chrome": "default",
-        "swatches": ["#141316", "#FAF8F4", "#E8B95B"],
-    },
-    "cinema_atelier": {
-        "name": "曜石匠心电影风",
-        "tag": "深度叙事 / 造物纪录 / 无顶栏电影字幕",
-        "aesthetic": "cinema_atelier",
-        "presenter_theme": "dark",
-        "graphic_theme": "dark",
-        "graphic_template": "atelier_title_plate",
-        "subtitle_style": "cinema",
-        "chrome": "none",
-        "swatches": ["#0B0B0E", "#F5F3EE", "#D6A85A"],
-    },
-    "cyber_prism": {
-        "name": "银青科技极客风",
-        "tag": "硬核工程 / 架构拆解 / 算力硬件",
-        "aesthetic": "cyber_prism",
-        "presenter_theme": "dark",
-        "graphic_theme": "dark",
-        "graphic_template": "kinetic_hero",
-        "subtitle_style": "pill",
-        "chrome": "default",
-        "swatches": ["#0D1017", "#F1F5F9", "#38BDF8"],
-    },
+_THEME_LOOKDEV_DEFAULTS: dict[str, dict[str, str]] = {
+    "saas_violet": {"tag": "AI 工具 / 方法论 / 效率实录", "graphic_template": "saas_hero_metric", "chrome": "default"},
+    "editorial_mono": {"tag": "深度评论 / 观点杂志 / 社论朱砂", "graphic_template": "editorial_stat_sheet", "chrome": "default"},
+    "wallstreet_gold": {"tag": "财经宏观 / 商业算账 / ROI 研判", "graphic_template": "editorial_stat_sheet", "chrome": "default"},
+    "cinema_atelier": {"tag": "人物故事 / 造物纪录 / 无顶栏电影风", "graphic_template": "atelier_title_plate", "chrome": "none"},
+    "cyber_prism": {"tag": "3D 动效 / 硬核工程 / 开发者架构", "graphic_template": "kinetic_stamp_pop", "chrome": "default"},
+    "gallery_white": {"tag": "瑞士画廊 / AI 周报 / 资讯速递", "graphic_template": "kinetic_stamp_pop", "chrome": "default"},
+    "archival_paper": {"tag": "档案纸 / 浓缩咖啡馆 / 科普人文", "graphic_template": "editorial_stat_sheet", "chrome": "default"},
+    "midnight_blueprint": {"tag": "午夜蓝图 / 极客炫技 / 系统工程", "graphic_template": "card_stack_3d", "chrome": "default"},
+    "porcelain_jade": {"tag": "青瓷玉润 / 开源发布 / 独立产品", "graphic_template": "asymmetric_focus_morph", "chrome": "default"},
+    "warm_studio": {"tag": "暖纸手账 / 教程分享 / 生活方式", "graphic_template": "card_flip_reveal", "chrome": "default"},
 }
 
-DEFAULT_LOOKDEV_STYLES = ["saas_violet", "editorial_mono", "wallstreet_gold", "cinema_atelier"]
+
+def _build_style_presets() -> dict[str, dict[str, Any]]:
+    presets: dict[str, dict[str, Any]] = {}
+    for tid in list_themes():
+        th = THEMES[tid]
+        lt = get_tokens(tid, "light")
+        dk = get_tokens(tid, "dark")
+        meta_cfg = _THEME_LOOKDEV_DEFAULTS.get(tid, {})
+        sub_style = "cinema" if tid == "cinema_atelier" else str(th.get("subtitle") or "capsule_dark")
+        presets[tid] = {
+            "name": th["label"],
+            "tag": meta_cfg.get("tag") or " / ".join(th.get("genre_refs") or []),
+            "aesthetic": tid,
+            # Render BOTH light (left frame) and dark (right frame) polarities per Blueprint §3.4 C-9
+            "presenter_theme": "light",
+            "graphic_theme": "dark",
+            "graphic_template": meta_cfg.get("graphic_template", "kinetic_stamp_pop"),
+            "subtitle_style": sub_style,
+            "chrome": meta_cfg.get("chrome", "default"),
+            "swatches": [lt["bg"], dk["bg"], lt["accent"], dk["accent"]],
+        }
+    return presets
+
+
+STYLE_PRESETS: dict[str, dict[str, Any]] = _build_style_presets()
+
+DEFAULT_LOOKDEV_STYLES = ["saas_violet", "editorial_mono", "archival_paper", "midnight_blueprint"]
 
 _METRIC_RE = re.compile(
     r"([¥$￥]?\d+(?:\.\d+)?\s*(?:%|倍|x|X|×|万|亿|小时|分钟|秒|个|套|步|天|年|H|h|K|k|M)?)"
@@ -486,6 +468,54 @@ def _build_option_storyboard(
             "second_line": snippets["metric_note"],
             "stamp": f"{snippets['metric']} {snippets['unit']}".strip(),
         }
+    elif g_tpl == "kinetic_stamp_pop":
+        graphic_data = {
+            "variant": "stamp",
+            "eyebrow": f"{brand or 'LOOKDEV'} · {option['name']}",
+            "eyebrow_at": 3.0,
+            "text": snippets["hook_title"],
+            "accent_words": [snippets["highlight"]],
+            "start_at": 3.1,
+            "subline": snippets["metric_note"],
+            "subline_at": 3.5,
+            "size": "l",
+            "align": "center",
+        }
+    elif g_tpl == "card_stack_3d":
+        graphic_data = {
+            "variant": "isometric",
+            "layers": [
+                {"index": "01", "label": snippets["bullets"][0][:8], "kind": "text", "title": snippets["bullets"][0]},
+                {"index": "02", "label": snippets["bullets"][1][:8], "kind": "chart"},
+                {"index": "03", "label": snippets["bullets"][2][:8], "kind": "text", "title": snippets["hook_title"]},
+            ],
+            "top_frosted": True,
+            "tilt_at": 3.0,
+            "separate_at": 3.1,
+            "pills_at": 3.2,
+            "legend": {"pos": "right"},
+        }
+    elif g_tpl == "card_flip_reveal":
+        graphic_data = {
+            "variant": "pair",
+            "title_pill": {"text": snippets["hook_title"], "accent": [snippets["highlight"]]},
+            "cards": [
+                {"front": {"index": "01", "title": snippets["bullets"][0]}, "back": {"media_kind": "component", "label": snippets["metric_note"], "index": "01"}, "badge_front": "×", "badge_back": "✓"},
+                {"front": {"index": "02", "title": snippets["bullets"][1]}, "back": {"media_kind": "component", "label": snippets["bullets"][2], "index": "02"}, "badge_front": "×", "badge_back": "✓"},
+            ],
+            "flip_at": 3.2,
+            "flip_ms": 400,
+            "stagger_ms": 200,
+        }
+    elif g_tpl == "asymmetric_focus_morph":
+        graphic_data = {
+            "variant": "duo",
+            "panels": [
+                {"title": snippets["hook_title"], "sub": snippets["bullets"][0], "kpis": [{"label": snippets["unit"], "value": snippets["metric"]}]},
+                {"title": snippets["bullets"][1], "sub": snippets["bullets"][2], "kpis": [{"label": "预览", "value": option["name"]}]},
+            ],
+            "focus_keys": [{"t": 3.0, "focus": 0}],
+        }
     else:
         graphic_data = {
             "eyebrow": f"{brand or 'LOOKDEV'} · 风格预演",
@@ -728,6 +758,7 @@ def generate_style_previews(
     project_dir: str | Path,
     *,
     styles: list[str] | None = None,
+    themes: list[str] | None = None,
     aspect: str | None = None,
     ref_path: str | Path | None = None,
     brand: str | None = None,
@@ -773,13 +804,14 @@ def generate_style_previews(
 
     snippets = extract_script_snippets(proj, text_override=text_override)
 
-    # 组装候选风格列表
-    req_styles = list(styles) if styles else list(DEFAULT_LOOKDEV_STYLES)
+    # 组装候选风格列表（支持 --themes 与 --styles 两种入口，每个主题同时输出亮/暗双极性）
+    chosen = themes if themes is not None else styles
+    req_styles = list(chosen) if chosen else list(DEFAULT_LOOKDEV_STYLES)
     if "all" in req_styles:
         req_styles = list(STYLE_PRESETS.keys())
 
     options: list[dict[str, Any]] = []
-    codes = "ABCDEFGHIJ"
+    codes = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
     for key in req_styles:
         if key not in STYLE_PRESETS:
             continue
@@ -872,7 +904,15 @@ def generate_style_previews(
                     cv2.imwrite(str(out_png), canvas)
                     out_files[tag_name] = str(out_png)
 
-                rendered_options.append({**opt, **out_files})
+                rendered_options.append(
+                    {
+                        **opt,
+                        **out_files,
+                        "light_png": out_files["presenter_png"],
+                        "dark_png": out_files["graphic_png"],
+                        "polarities": [opt["presenter_theme"], opt["graphic_theme"]],
+                    }
+                )
         finally:
             browser.close()
 

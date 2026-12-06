@@ -88,18 +88,27 @@
     const sb = typeof K.getStoryboard === "function" ? K.getStoryboard() : {};
     const aes = String((sb && sb.meta && sb.meta.aesthetic) || document.documentElement.getAttribute("data-aesthetic") || "saas_violet").toLowerCase();
     const cs = getComputedStyle(document.documentElement);
-    const accentCss = (cs.getPropertyValue("--aes-accent") || "").trim();
-    const defaults = {
-      saas_violet: { accent: "#7C4DFF", accent2: "#C4B5FD", warm: "#EAB308", bgDark: "#0D0F17", bgLight: "#F9FAFC" },
-      editorial_mono: { accent: "#7C4DFF", accent2: "#DDD6FE", warm: "#D4A857", bgDark: "#111218", bgLight: "#FBFBFD" },
-      wallstreet_gold: { accent: "#E8B95B", accent2: "#FDE68A", warm: "#E8B95B", bgDark: "#121115", bgLight: "#FAF8F5" },
-      cinema_atelier: { accent: "#D4A857", accent2: "#F3E8C8", warm: "#D4A857", bgDark: "#0A0A0D", bgLight: "#F5F4EF" },
-      cyber_prism: { accent: "#38BDF8", accent2: "#A5F3FC", warm: "#F59E0B", bgDark: "#0B0F18", bgLight: "#F1F5F9" },
+    const readHex = (varName, fallback) => {
+      const v = (cs.getPropertyValue(varName) || "").trim();
+      return /^#[0-9a-fA-F]{3,8}$/.test(v) ? v : fallback;
     };
-    const base = defaults[aes] || defaults.saas_violet;
-    if (accentCss && /^#[0-9a-fA-F]{3,8}$/.test(accentCss)) {
-      base.accent = accentCss;
-    }
+    const defaults = {
+      saas_violet: { accent: "#8554E8", accent2: "#D6C2FF", warm: "#EAB308", bgDark: "#18171A", bgLight: "#FFFFFF" },
+      editorial_mono: { accent: "#CC2E36", accent2: "#FF6B6B", warm: "#D4A857", bgDark: "#111111", bgLight: "#FAFAF7" },
+      wallstreet_gold: { accent: "#E8B95B", accent2: "#C88A1E", warm: "#E8B95B", bgDark: "#141316", bgLight: "#FAF8F4" },
+      cinema_atelier: { accent: "#E9C47F", accent2: "#B38032", warm: "#E9C47F", bgDark: "#0B0B0E", bgLight: "#F5F3EE" },
+      cyber_prism: { accent: "#38BDF8", accent2: "#60A5FA", warm: "#F59E0B", bgDark: "#030917", bgLight: "#EFF4FB" },
+      gallery_white: { accent: "#2155E7", accent2: "#7FA2FF", warm: "#7FA2FF", bgDark: "#16171E", bgLight: "#FFFFFF" },
+      archival_paper: { accent: "#C29445", accent2: "#DE4A2B", warm: "#C29445", bgDark: "#1B1613", bgLight: "#ECEBE8" },
+      midnight_blueprint: { accent: "#F5C45A", accent2: "#4C82FF", warm: "#F5C45A", bgDark: "#00030E", bgLight: "#F2F1F1" },
+      porcelain_jade: { accent: "#2FD4A8", accent2: "#03A27D", warm: "#2FD4A8", bgDark: "#091020", bgLight: "#F2F6F8" },
+      warm_studio: { accent: "#E3B25A", accent2: "#B27717", warm: "#E3B25A", bgDark: "#1E1A16", bgLight: "#F3ECDF" },
+    };
+    const base = Object.assign({}, defaults[aes] || defaults.saas_violet);
+    base.accent = readHex("--th-dark-accent", readHex("--aes-accent", base.accent));
+    base.accent2 = readHex("--th-light-accent", base.accent2);
+    base.bgDark = readHex("--th-dark-bg", base.bgDark);
+    base.bgLight = readHex("--th-light-bg", base.bgLight);
     return base;
   }
 

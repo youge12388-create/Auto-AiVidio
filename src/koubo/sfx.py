@@ -1038,6 +1038,31 @@ def inspect_sfx_audio(audio_path: str | Path, silence_db: float = -45.0) -> dict
     norm_bins = [round(v / bmax, 3) for v in bin_vals]
     spark = "".join(_SPARK_CHARS[min(len(_SPARK_CHARS) - 1, int(round(v * (len(_SPARK_CHARS) - 1))))] for v in norm_bins)
 
+    # 频谱质心、立体声宽度 (Side/Mid) 与人声核心带 (200-3000Hz) 能量占比诊断
+    mid = 0.5 * (stereo[:, 0] + stereo[:, 1]).astype(np.float64)
+    side = 0.5 * (stereo[:, 0] - stereo[:, 1]).astype(np.float64)
+    m_rms = float(np.sqrt(np.mean(mid * mid)) + 1e-12)
+    s_rms = float(np.sqrt(np.mean(side * side)))
+    stereo_width = round(s_rms / m_rms, 3)
+
+    spec_mag = np.abs(np.fft.rfft(mono))
+    spec_pow = spec_mag * spec_mag
+    freqs = np.fft.rfftfreq(n, 1.0 / SAMPLE_RATE)
+    tot_pow = float(np.sum(spec_pow) + 1e-12)
+    centroid_hz = round(float(np.sum(freqs * spec_mag) / (np.sum(spec_mag) + 1e-12)), 1)
+    vocal_core_ratio = round(float(np.sum(spec_pow[(freqs >= 200.0) & (freqs <= 3000.0)]) / tot_pow), 3)
+    low_ratio = round(float(np.sum(spec_pow[freqs < 220.0]) / tot_pow), 3)
+    hi_8k_ratio = round(float(np.sum(spec_pow[freqs > 8000.0]) / tot_pow), 3)
+    peak_ratio = round(peak_time_sec / dur_sec, 3) if dur_sec > 1e-6 else 0.0
+
+    # 自动归类三通道安全频段 (low / air / side)
+    if low_ratio >= 0.45 or centroid_hz < 350.0:
+        band = "low"
+    elif stereo_width >= 0.22:
+        band = "side"
+    else:
+        band = "air"
+
     advice: list[str] = []
     if leading_silence_sec >= 0.04:
         advice.append(f"存在 {leading_silence_sec:.2f}s 前导静音，建议开启去静音裁剪以精准对齐画面关键帧")
@@ -1045,8 +1070,12 @@ def inspect_sfx_audio(audio_path: str | Path, silence_db: float = -45.0) -> dict
         advice.append(f"尾音偏长 ({tail_sec:.2f}s)，更适合转场/章节定音而非高频短 UI 提示")
     if peak_db > -0.5:
         advice.append(f"峰值接近削波 ({peak_db:.1f} dBFS)，建议标准化压至 -6 dBFS")
+    if hi_8k_ratio > 0.55 and centroid_hz > 7500.0:
+        advice.append(f"极高频能量占比过高 (centroid={centroid_hz:.0f}Hz, >8kHz={hi_8k_ratio:.0%})，易沦为细嘶声，建议更换宽频录音")
+    if vocal_core_ratio > 0.70 and stereo_width < 0.08:
+        advice.append(f"单声道中频集中于人声核心带 (200-3kHz={vocal_core_ratio:.0%}, s/m={stereo_width:.2f})，混音时需启用 Haas 展宽与人声挖槽")
     if not advice:
-        advice.append(f"包络干脆紧实（起音 {onset_sec:.2f}s / 峰值 {peak_time_sec:.2f}s / 尾音 {tail_sec:.2f}s），适合直接同步动效")
+        advice.append(f"包络干脆紧实（起音 {onset_sec:.2f}s / 峰值 {peak_time_sec:.2f}s / 质心 {centroid_hz:.0f}Hz / 宽 {stereo_width:.2f}），适合精准峰值对齐")
 
     return {
         "file": str(p),
@@ -1054,18 +1083,102 @@ def inspect_sfx_audio(audio_path: str | Path, silence_db: float = -45.0) -> dict
         "leading_silence_sec": leading_silence_sec,
         "trailing_silence_sec": trailing_silence_sec,
         "onset_sec": onset_sec,
-        "peak_time_sec": peak_time_sec,
+        "peak_time_sec": round(peak_idx / SAMPLE_RATE, 4),
+        "peak_ratio": peak_ratio,
         "active_duration_sec": active_dur_sec,
         "tail_sec": tail_sec,
         "rms_db": rms_db,
         "active_rms_db": active_rms_db,
         "peak_db": peak_db,
         "crest_factor_db": round(peak_db - active_rms_db, 2),
+        "centroid_hz": centroid_hz,
+        "stereo_width": stereo_width,
+        "vocal_core_ratio": vocal_core_ratio,
+        "low_ratio": low_ratio,
+        "hi_8k_ratio": hi_8k_ratio,
+        "band": band,
         "clipped": peak_db >= -0.2,
         "energy_bins": norm_bins,
         "energy_sparkline": spark,
         "advice": advice,
     }
+
+
+def validate_sfx_asset(audio_path: str | Path, slot_name: str = "") -> dict[str, Any]:
+    """校验单个 SFX 资产声学健康度（重点拦截 12kHz 单声道伪 whoosh 与非反向 swoosh_reverse）。"""
+    info = inspect_sfx_audio(audio_path)
+    issues: list[str] = []
+    sl = (slot_name or Path(audio_path).stem).lower()
+    if sl in ("whoosh_cut", "air_slide_soft"):
+        if not (250.0 <= info["centroid_hz"] <= 3800.0):
+            issues.append(f"whoosh centroid {info['centroid_hz']}Hz out of wideband air range [250, 3800]Hz")
+        if info["hi_8k_ratio"] > 0.35:
+            issues.append(f"whoosh >8kHz hiss too high ({info['hi_8k_ratio']:.0%})")
+        if info["stereo_width"] < 0.12:
+            issues.append(f"whoosh stereo_width {info['stereo_width']:.3f} < 0.12 (too mono)")
+        if info["duration_sec"] < 0.18:
+            issues.append(f"whoosh duration {info['duration_sec']:.3f}s too short (<0.18s)")
+    elif sl == "swoosh_reverse":
+        if not (0.65 <= info["peak_ratio"] <= 0.92):
+            issues.append(f"swoosh_reverse peak_ratio {info['peak_ratio']:.3f} not a true reverse swell [0.65, 0.92]")
+        if info["centroid_hz"] > 4500.0 or info["hi_8k_ratio"] > 0.40:
+            issues.append(f"swoosh_reverse centroid {info['centroid_hz']}Hz too shrill")
+        if info["stereo_width"] < 0.12:
+            issues.append(f"swoosh_reverse stereo_width {info['stereo_width']:.3f} < 0.12")
+    elif sl == "card_snap_crisp":
+        if info["duration_sec"] > 0.40:
+            issues.append(f"card_snap_crisp duration {info['duration_sec']:.3f}s too long (>0.40s)")
+    elif sl == "micro_pop_soft":
+        if info["duration_sec"] > 0.30:
+            issues.append(f"micro_pop_soft duration {info['duration_sec']:.3f}s too long (>0.30s)")
+    return {"ok": len(issues) == 0, "slot": sl, "issues": issues, "inspect": info}
+
+
+def refresh_sfx_manifest_metrics(custom_dir: Path = ASSETS_AUDIO_CUSTOM_DIR) -> list[dict[str, Any]]:
+    """扫描 assets/audio/custom/*.wav 补全/刷新 sfx_manifest.json 中的 peak_time_sec / centroid_hz / stereo_width / band。"""
+    manifest_path = custom_dir / "sfx_manifest.json"
+    existing: dict[str, dict[str, Any]] = {}
+    if manifest_path.is_file():
+        try:
+            for row in json.loads(manifest_path.read_text(encoding="utf-8")):
+                if isinstance(row, dict) and row.get("slot"):
+                    existing[str(row["slot"])] = dict(row)
+        except Exception:
+            existing = {}
+
+    updated: list[dict[str, Any]] = []
+    for wav_p in sorted(custom_dir.glob("*.wav")):
+        if wav_p.stem.startswith("bgm_"):
+            continue
+        slot = wav_p.stem
+        info = inspect_sfx_audio(wav_p)
+        rec = dict(existing.get(slot) or {
+            "slot": slot,
+            "file": wav_p.name,
+            "title": wav_p.name,
+            "source_pack": "Custom CC0 Foley",
+            "license": "CC0",
+            "attribution_required": False,
+        })
+        rec.update({
+            "slot": slot,
+            "file": wav_p.name,
+            "duration_sec": info["duration_sec"],
+            "peak_time_sec": info["peak_time_sec"],
+            "peak_ratio": info["peak_ratio"],
+            "centroid_hz": info["centroid_hz"],
+            "stereo_width": info["stereo_width"],
+            "vocal_core_ratio": info["vocal_core_ratio"],
+            "band": info["band"],
+            "rms_db": info["rms_db"],
+            "peak_db": info["peak_db"],
+            "size_bytes": wav_p.stat().st_size,
+        })
+        updated.append(rec)
+
+    updated.sort(key=lambda x: str(x.get("slot", "")))
+    manifest_path.write_text(json.dumps(updated, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return updated
 
 
 def normalize_sfx_to_wav(
@@ -1188,6 +1301,12 @@ def _promote_to_custom_slot(
         "attribution_required": bool(meta.get("attribution_required", False)),
         "source_url": str(meta.get("source_url") or meta.get("url") or ""),
         "duration_sec": inspect_info.get("duration_sec", 0.0),
+        "peak_time_sec": inspect_info.get("peak_time_sec", 0.0),
+        "peak_ratio": inspect_info.get("peak_ratio", 0.0),
+        "centroid_hz": inspect_info.get("centroid_hz", 0.0),
+        "stereo_width": inspect_info.get("stereo_width", 0.0),
+        "vocal_core_ratio": inspect_info.get("vocal_core_ratio", 0.0),
+        "band": inspect_info.get("band", "air"),
         "rms_db": inspect_info.get("rms_db", 0.0),
         "peak_db": inspect_info.get("peak_db", 0.0),
         "size_bytes": target_wav.stat().st_size,

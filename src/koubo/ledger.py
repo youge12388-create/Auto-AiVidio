@@ -16,7 +16,8 @@ from typing import Any
 
 from PIL import Image
 
-from .compose import _load_project_inputs
+from .compose import _estimate_storyboard_duration_from_dict, _load_project_inputs
+from .config import TOP_BAR_HEIGHT, resolve_canvas_size
 from .face import load_project_face
 from .media import is_image_path, is_video_path, normalize_media_clips, resolve_media_path
 from .probe import probe_video
@@ -80,16 +81,24 @@ def _load_existing_reviews(ledger_path: Path) -> dict[str, dict[str, Any]]:
 
 
 def _load_storyboard_reviews(proj: Path, storyboard: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
-    """读取 storyboard.meta.visual_reviews 审片打分，返回 (路径索引, 文件名兜底索引)。"""
+    """读取 storyboard.meta.visual_reviews 审片打分（兼容 dict 与 list 两种写法），返回 (路径索引, 文件名兜底索引)。"""
     raw = (storyboard.get("meta") or {}).get("visual_reviews")
-    if not isinstance(raw, dict):
+    pairs: list[tuple[str, Any]] = []
+    if isinstance(raw, dict):
+        pairs = list(raw.items())
+    elif isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, dict) and (item.get("asset") or item.get("file") or item.get("path")):
+                k = str(item.get("asset") or item.get("file") or item.get("path"))
+                pairs.append((k, item))
+    if not pairs:
         return {}, {}
     by_path: dict[str, dict[str, Any]] = {}
     by_name: dict[str, dict[str, Any]] = {}
-    for raw_key, val in raw.items():
+    for raw_key, val in pairs:
         if isinstance(val, dict):
             score = val.get("score") if val.get("score") is not None else val.get("review_score")
-            note = str(val.get("note") or val.get("review_note") or "").strip()
+            note = str(val.get("note") or val.get("notes") or val.get("review_note") or "").strip()
         elif isinstance(val, (int, float)):
             score = float(val)
             note = ""
@@ -120,9 +129,13 @@ def _collect_scene_embedded_media(proj: Path, storyboard: dict[str, Any]) -> lis
         ed = float(sc.get("end", st))
         tpl = str(sc.get("template", "scene"))
 
+        _skip_keys = {"source_note", "caption", "note", "title", "quote", "label", "text", "eyebrow", "subline"}
+
         def walk(obj: Any, key_path: str) -> None:
             if isinstance(obj, dict):
                 for k, v in obj.items():
+                    if str(k).lower() in _skip_keys:
+                        continue
                     walk(v, f"{key_path}.{k}" if key_path else str(k))
             elif isinstance(obj, list):
                 for i, v in enumerate(obj):
@@ -174,12 +187,15 @@ def build_footage_ledger(
 ) -> dict[str, Any]:
     """扫描项目分镜引用与磁盘候选素材，生成/更新 footage-ledger.json 并检测复用违规。"""
     proj = Path(project_dir).resolve()
-    storyboard, _, cut_path = _load_project_inputs(proj)
-    duration = float(probe_video(cut_path)["duration"])
+    storyboard, _, cut_path = _load_project_inputs(proj, allow_missing_cut_if_no_presenter=True)
+    duration = (
+        float(probe_video(cut_path)["duration"])
+        if (cut_path is not None and cut_path.is_file())
+        else _estimate_storyboard_duration_from_dict(storyboard)
+    )
     meta = storyboard.get("meta") or {}
-    cw = int(meta.get("width", 1920))
-    ch = int(meta.get("height", 1080))
-    topbar_h = int(meta.get("topbar_height", 72))
+    cw, ch, _ = resolve_canvas_size(meta)
+    topbar_h = int(meta.get("topbar_height", TOP_BAR_HEIGHT))
     face = load_project_face(proj, storyboard)
 
     ledger_path = proj / "footage-ledger.json"

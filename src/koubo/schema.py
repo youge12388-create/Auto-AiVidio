@@ -1,8 +1,9 @@
-"""51 套内置舞台原语精确参数 Schema 解析与速查模块。
+"""内置舞台原语精确参数 Schema 解析与速查模块。
 
-以 `templates/stage.html` 中的 `RENDERERS` 映射与各 `renderXxx` 源码为单一事实源，
-自动提取每套原语读取的 `scene.data` 顶层字段，叠加已核实的嵌套对象/数组结构说明，
-使 `make_video.py catalog --schema <id1,id2>` 与 `scaffold` 彻底免去翻阅近万行 `stage.html`。
+以 `templates/stage.html`、`templates/koubo_3d.js` 与 `templates/motion_grammar.js` 中的 `RENDERERS`
+映射与各 `renderXxx` 源码为单一事实源，自动提取每套原语读取的 `scene.data` 顶层字段，
+叠加已核实的嵌套对象/数组结构说明，使 `make_video.py catalog --schema <id1,id2>` 与 `scaffold`
+彻底免去翻阅近万行 `stage.html`。
 """
 
 from __future__ import annotations
@@ -43,12 +44,18 @@ _JS_METHOD_IGNORE = {
     "endsWith",
 }
 
+# Contract X1: canonical time-anchor key regex (shared with tts.py & audio.py)
+TIME_FIELD_PATTERN = re.compile(r"^(at|t|.*_at|beats|clicks|steps|roll_start)$")
+
 _TIME_FIELD_HINTS = {
+    "at",
+    "t",
     "beats",
     "reveal_at",
     "active_at",
     "anim_at",
     "clicks",
+    "steps",
     "rows_at",
     "setup_at",
     "strike_at",
@@ -60,10 +67,74 @@ _TIME_FIELD_HINTS = {
     "focus_at",
     "converge_at",
     "roll_start",
+    "badge_at",
+    "start_at",
+    "eyebrow_at",
+    "subline_at",
+    "tilt_at",
+    "separate_at",
+    "pills_at",
 }
 
-# 经逐条核对 templates/stage.html 源码确认的嵌套数组/对象字段结构
+# 经逐条核对 templates/stage.html 与 templates/motion_grammar.js 源码确认的嵌套数组/对象字段结构
 NESTED_FIELD_SHAPES: dict[str, dict[str, str]] = {
+    # --- 7 Composable Motion Grammar Primitives (templates/motion_grammar.js) ---
+    "kinetic_stamp_pop": {
+        "variant": "'stamp'|'rise'|'blur_focus'|'mask_up'",
+        "tokens": "[{text, at(float_sec), accent?}]",
+        "accent_words": "[str]",
+        "spring": "{stiffness, damping, mass}",
+        "subline_accent": "[str]",
+        "counter": "{from, to, at(float_sec), dur_ms, label?, exit_at?(float_sec)}",
+        "bg_strip": "{kind('none'|'media'|'timeline'), src?, opacity?, drift_px_s?}",
+        "align": "'center'|'left'",
+        "size": "'xl'|'l'|'m'",
+    },
+    "card_stack_3d": {
+        "variant": "'isometric'|'exploded_side'",
+        "layers": "[{index, label, kind('media'|'chart'|'graph'|'text'), media?, title?, lines?:[str]}]",
+        "tilt": "{rotateX, rotateZ, scale, perspective}",
+        "inherit_from": "'flat'|'none'",
+        "legend": "{pos('right'|'left'|'none')}",
+    },
+    "card_flip_reveal": {
+        "variant": "'pair'|'single'|'triple'",
+        "title_pill": "{text, accent?:[str]}",
+        "cards": "[{front:{index, title, sub?}, back:{media?, media_kind('image'|'video'|'component'), label?, index?}, badge_front?, badge_back?}]",
+        "zoom_handoff": "{card(int), at(float_sec), dur_ms}",
+    },
+    "framed_media_callout": {
+        "variant": "'pills_inside'|'outer_editorial'|'monitor_split'|'ratio_bar'",
+        "frame_box": "[x0,y0,x1,y1]|{x,y,w,h}|null",
+        "pills": "[{text, at(float_sec)}]",
+        "outer": "{side('right'|'left'|'below'), eyebrow?, title_parts?:[{t, accent?}], kpi?:{pre?, value, unit?, at(float_sec)}, chips?:[str], callout?:{label?, quote, accent?:[str], at(float_sec)}}",
+        "chapter_rail": "{segments:[{label, state?('active'|'alert')}], align?:'frame'}",
+        "ratio_bar": "{pct(0..1), left, right, at(float_sec)}",
+        "annotations": "[{kind('arrow'|'circle'|'underline'), target:[nx,ny], label?, at(float_sec)}]",
+    },
+    "parallax_wall_hero": {
+        "variant": "'marquee'|'grid_drift'",
+        "tiles": "[{src}|{kind:'stat', text, sub?}]",
+        "row_speeds_px_s": "[float]",
+        "scrim": "{opacity, radial?, brightness?}",
+        "title": "{tokens?:[{text, at(float_sec), accent?}], text?, accent_words?:[str]}",
+        "shift": "{at(float_sec), title_to_x(0..1), dur_ms}",
+        "kpi_card": "{title, tag?, kpis:[{label, value, prefix?, suffix?}], sparkline?:[float], tilt_deg?, at(float_sec)}",
+    },
+    "timeline_graph_flow": {
+        "mode": "'rail'|'atlas'|'tree'|'flow'|'path_compare'",
+        "nodes": "[{id, label, sub?, year?, media?, parent?, at(float_sec), x?, y?}]",
+        "edges": "[{from, to, label?, at(float_sec), draw_ms?, style?('line'|'bezier_flow'|'direct'), weight?}]",
+        "groups": "[{ids:[str], label?, tone?('muted'|'accent'), at(float_sec)}]",
+        "camera": "{follow?, keys?:[{t(float_sec), focus(node_id), zoom}]}",
+        "ruler": "{from, to, pointer_keys:[{t(float_sec), value}]}",
+        "layout": "'auto'|'manual'",
+    },
+    "asymmetric_focus_morph": {
+        "variant": "'duo'|'trio'",
+        "panels": "[{title, sub?, media?, kpis?:[{label, value}]}]",
+        "focus_keys": "[{t(float_sec), focus(int)}]",
+    },
     "saas_compare_flow": {
         "left": "{title, desc, chip, items:[str], footer, footer_tag}",
         "right": "{title, desc, chip, items:[str], cta}",
@@ -304,19 +375,35 @@ def _load_stage_schemas_cached(stage_html_str: str) -> dict[str, dict[str, Any]]
     stage_path = Path(stage_html_str)
     html = stage_path.read_text(encoding="utf-8")
     koubo3d_path = stage_path.parent / "koubo_3d.js"
-    fn_source = html + ("\n" + koubo3d_path.read_text(encoding="utf-8") if koubo3d_path.is_file() else "")
+    grammar_path = stage_path.parent / "motion_grammar.js"
+    grammar_src = grammar_path.read_text(encoding="utf-8") if grammar_path.is_file() else ""
+    fn_source = (
+        html
+        + ("\n" + koubo3d_path.read_text(encoding="utf-8") if koubo3d_path.is_file() else "")
+        + ("\n" + grammar_src if grammar_src else "")
+    )
     m = re.search(r"const\s+RENDERERS\s*=\s*\{([\s\S]*?)\};", html)
     if not m:
         raise RuntimeError(f"无法在 {stage_path} 中定位 RENDERERS 映射表")
 
-    pairs = re.findall(r"([a-z0-9_]+)\s*:\s*([A-Za-z0-9_]+)", m.group(1))
+    pairs = list(re.findall(r"([a-z0-9_]+)\s*:\s*([A-Za-z0-9_]+)", m.group(1)))
+    if grammar_src:
+        mg = re.search(r"const\s+RENDERERS\s*=\s*\{([\s\S]*?)\};", grammar_src)
+        if mg:
+            seen_ids = {p[0] for p in pairs}
+            for tpl_id, fn_name in re.findall(r"([a-z0-9_]+)\s*:\s*([A-Za-z0-9_]+)", mg.group(1)):
+                if tpl_id not in seen_ids:
+                    pairs.append((tpl_id, fn_name))
+                    seen_ids.add(tpl_id)
+
+    catalog_map = {item["id"]: item for item in STAGE_EFFECT_CATALOG}
     schemas: dict[str, dict[str, Any]] = {}
     for tpl_id, fn_name in pairs:
         body = _extract_js_function_body(fn_source, fn_name)
         fields = _parse_data_fields(body)
-        cat_info = _CATALOG_MAP.get(tpl_id) or {}
+        cat_info = catalog_map.get(tpl_id) or {}
         nested = dict(NESTED_FIELD_SHAPES.get(tpl_id) or {})
-        time_fields = [f for f in fields if f in _TIME_FIELD_HINTS]
+        time_fields = [f for f in fields if (f in _TIME_FIELD_HINTS or bool(TIME_FIELD_PATTERN.match(f)))]
         supports_right = ("layout" in fields) or ('"right"' in body and "is-right-stage" in body)
         rec_theme = "split" if tpl_id == "chapter_bumper" else ("dark" if tpl_id in _DARK_PREFERRED_TEMPLATES else "light")
         schemas[tpl_id] = {
@@ -696,6 +783,111 @@ def build_template_seed_data(
                 {"label": "常规工具", "value": round(base_num * 0.55, 1), "display": "3×", "highlight": False},
                 {"label": clauses[0][:8], "value": base_num, "display": metric_val, "highlight": True},
             ],
+        }
+    elif template_id == "kinetic_stamp_pop":
+        data = {
+            "variant": "stamp",
+            "text": headline,
+            "accent_words": [headline[:4]],
+            "start_at": round(start + 0.08, 2),
+            "eyebrow": f"POINT {shot_idx:02d}",
+            "eyebrow_at": round(start, 2),
+            "subline": sub,
+            "subline_at": t2,
+            "size": "xl",
+            "align": "center",
+            "fg": False,
+        }
+    elif template_id == "card_stack_3d":
+        data = {
+            "variant": "isometric",
+            "layers": [
+                {"index": "01", "label": clauses[0][:8], "kind": "media" if image_path else "text", "media": image_path or "", "title": clauses[0]},
+                {"index": "02", "label": clauses[1][:8], "kind": "chart", "title": clauses[1]},
+                {"index": "03", "label": clauses[2][:8], "kind": "text", "title": headline, "lines": [clauses[1], clauses[2]]},
+            ],
+            "top_frosted": True,
+            "tilt_at": round(start + 0.15, 2),
+            "separate_at": t1,
+            "pills_at": t2,
+            "legend": {"pos": "right"},
+        }
+    elif template_id == "card_flip_reveal":
+        data = {
+            "variant": "pair",
+            "title_pill": {"text": headline, "accent": [headline[:4]]},
+            "cards": [
+                {
+                    "front": {"index": "01", "title": clauses[0], "sub": "表象直觉"},
+                    "back": {"media": image_path or "", "media_kind": "image" if image_path else "component", "label": clauses[1], "index": "01"},
+                    "badge_front": "×",
+                    "badge_back": "✓",
+                },
+                {
+                    "front": {"index": "02", "title": clauses[1], "sub": "常见误区"},
+                    "back": {"media": "", "media_kind": "component", "label": clauses[2], "index": "02"},
+                    "badge_front": "×",
+                    "badge_back": "✓",
+                },
+            ],
+            "flip_at": t1,
+            "flip_ms": 400,
+            "stagger_ms": 200,
+        }
+    elif template_id == "framed_media_callout":
+        data = {
+            "clip_id": None,
+            "frame_box": None,
+            "variant": "pills_inside",
+            "pills": [
+                {"text": clauses[0][:10], "at": round(start + 0.15, 2)},
+                {"text": clauses[1][:10], "at": t2},
+            ],
+            "chapter_tag": f"{shot_idx:02d} {headline[:8]}",
+            "source_note": "实录画面",
+        }
+    elif template_id == "parallax_wall_hero":
+        tiles: list[dict[str, Any]] = [{"kind": "stat", "text": metric_val, "sub": clauses[0][:8]}]
+        if image_path:
+            tiles.insert(0, {"src": image_path})
+        tiles.append({"kind": "stat", "text": "100%", "sub": clauses[1][:8]})
+        data = {
+            "variant": "marquee",
+            "tiles": tiles,
+            "rows": 3,
+            "angle_deg": -11,
+            "eyebrow": clauses[0][:14],
+            "eyebrow_at": round(start + 0.1, 2),
+            "title": {"text": headline, "accent_words": [headline[:4]]},
+        }
+    elif template_id == "timeline_graph_flow":
+        data = {
+            "mode": "rail",
+            "nodes": [
+                {"id": "n1", "label": clauses[0][:10], "year": "01", "at": round(start + 0.1, 2)},
+                {"id": "n2", "label": clauses[1][:10], "year": "02", "at": t1},
+                {"id": "n3", "label": clauses[2][:10], "year": "03", "at": t2},
+            ],
+            "edges": [
+                {"from": "n1", "to": "n2", "at": round(start + 0.2, 2), "draw_ms": 500},
+                {"from": "n2", "to": "n3", "at": round(t1 + 0.1, 2), "draw_ms": 500},
+            ],
+            "camera": {"follow": True, "keys": []},
+            "layout": "auto",
+            "max_visible": 6,
+        }
+    elif template_id == "asymmetric_focus_morph":
+        data = {
+            "variant": "duo",
+            "panels": [
+                {"title": clauses[0][:12], "sub": sub, "media": image_path or "", "kpis": [{"label": "指标", "value": metric_val}]},
+                {"title": clauses[1][:12], "sub": clauses[2], "media": "", "kpis": [{"label": "结论", "value": "优选"}]},
+            ],
+            "focus_keys": [{"t": round(start, 2), "focus": 0}, {"t": t2, "focus": 1}],
+            "focus_w": 0.63,
+            "side_w": 0.26,
+            "side_opacity": 0.38,
+            "morph_ms": 750,
         }
     elif template_id == "spatial_carousel_deck_3d":
         data = {

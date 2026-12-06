@@ -24,7 +24,12 @@ from koubo.lookdev import DEFAULT_LOOKDEV_STYLES, generate_style_previews  # noq
 from koubo.matcher import get_engine_capabilities, match_project_assets  # noqa: E402
 from koubo.planner import build_storyboard_plan  # noqa: E402
 from koubo.probe import probe_video  # noqa: E402
-from koubo.qa import generate_assets_sheet, generate_contact_sheet, run_qa_audit  # noqa: E402
+from koubo.qa import (  # noqa: E402
+    generate_assets_sheet,
+    generate_contact_sheet,
+    generate_theme_check_sheets,
+    run_qa_audit,
+)
 from koubo.receipts import capture_topic_receipt, capture_web_receipt  # noqa: E402
 from koubo.roughcut import analyze_roughcut, apply_roughcut, restore_roughcut  # noqa: E402
 from koubo.scaffold import generate_storyboard_scaffold  # noqa: E402
@@ -247,6 +252,27 @@ def cmd_stills(args: argparse.Namespace) -> None:
 
 def cmd_render(args: argparse.Namespace) -> None:
     proj = Path(args.project).resolve()
+    if not getattr(args, "skip_gate", False):
+        contact_sheet = proj / "output" / "contact_sheet.jpg"
+        if not contact_sheet.is_file():
+            print(
+                "[GATE BLOCKED] 尚未生成审片接触表，禁止直接整片渲染！\n"
+                f"  1. 请先运行预审生成接触表: python make_video.py preflight {args.project} --strict\n"
+                f"  2. 将生成的 {contact_sheet} 与分镜方案发给用户验收确认后，再附加 --approved 渲染\n"
+                "     （仅当用户原话明确要求“跳过确认/直接渲染出片”时，方可使用 --skip-gate）。",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+        if not getattr(args, "approved", False):
+            print(
+                "[GATE BLOCKED] 整片渲染前必须经用户验收审片接触表并明确拍板！\n"
+                f"  - 请先向用户展示分镜方案与审片接触表: {contact_sheet}\n"
+                "  - 结束本轮等待用户回复确认或提出修改意见；\n"
+                f"  - 获用户确认后，再运行: python make_video.py render {args.project} --approved ...\n"
+                "    （“文案/动效你来安排”属于创意委托而非免确认豁免；仅用户原话明确要求跳过确认时可使用 --skip-gate）。",
+                file=sys.stderr,
+            )
+            sys.exit(2)
     if getattr(args, "autofill_sfx", False):
         af = autofill_project_sfx(proj, license_filter="cc0", bespoke=False, bind=True)
         print(
@@ -438,6 +464,17 @@ def cmd_preflight(args: argparse.Namespace) -> None:
                 print(f"  素材总览图 ({as_res['count']} 份): {as_res['assets_sheet_jpg']}")
     else:
         print("[preflight 3/3 · sheet] 已跳过 (--no-sheet)")
+
+    if getattr(args, "themes", None):
+        theme_list = [t.strip() for t in str(args.themes).split(",") if t.strip()]
+        if theme_list:
+            print(f"[preflight · themes] 正在渲染多主题防锁死验证接触表 ({', '.join(theme_list)})...")
+            tc = generate_theme_check_sheets(proj, theme_list, compact=not args.hd_sheet)
+            for th, path in tc["sheets"].items():
+                print(f"  - [{th}] -> {path}")
+            if tc["pairwise_delta_e"]:
+                de_str = ", ".join(f"{k}={v:.1f}" for k, v in tc["pairwise_delta_e"].items())
+                print(f"  [主题色差 ΔE] min={tc['min_delta_e']:.1f} ({de_str})")
 
     has_ledger_err = ls["reuse_violation_count"] > 0 or ls["missing_count"] > 0
     if args.strict and (has_ledger_err or qa_res["status"] != "pass"):
@@ -748,6 +785,10 @@ def cmd_sfx(args: argparse.Namespace) -> None:
 
 
 def cmd_catalog(args: argparse.Namespace) -> None:
+    if getattr(args, "count", False):
+        caps = get_engine_capabilities()
+        print(int(caps["stage_effects_count"]))
+        return
     if getattr(args, "schema", None):
         raw = str(args.schema).strip()
         tpl_ids = None if raw.lower() == "all" else [x.strip() for x in raw.split(",") if x.strip()]
@@ -994,6 +1035,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_render.add_argument("--draft-name", default=None, help="自定义剪映草稿名称")
     p_render.add_argument("--autofill-sfx", action="store_true", help="渲染前自动解析 storyboard.json 中的 sfx_query / search: 并补齐缺失实录音效")
     p_render.add_argument("--verify", action="store_true", help="渲染后自动执行 8 维 QA 验收并生成审片接触表")
+    p_render.add_argument("--approved", action="store_true", help="确认已向用户展示方案与 contact_sheet.jpg 并获用户明确批准")
+    p_render.add_argument("--skip-gate", action="store_true", help="仅当用户原话明确要求跳过确认直出时使用")
     p_render.set_defaults(func=cmd_render)
 
     p_draft = sub.add_parser("draft", help="基于现有分镜导出剪映专业版可编辑多轨草稿（含独立 B-roll 轨）")
@@ -1093,7 +1136,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cap.add_argument("--wait-ms", type=int, default=1200, help="页面渲染稳定等待毫秒数，默认 1200")
     p_cap.set_defaults(func=cmd_capture)
 
-    p_match = sub.add_parser("match", help="按逐字稿内容语义优先匹配自有素材与 51 套高定 SaaS 组件（默认克制外部截图与网抓空镜）")
+    p_match = sub.add_parser("match", help="按逐字稿内容语义优先匹配自有素材与全量高定舞台原语（默认克制外部截图与网抓空镜）")
     p_match.add_argument("project", help="项目目录，如 projects/my_video")
     p_match.add_argument("--own-dir", default=None, help="可选：导入自有实拍/录屏素材所在文件夹（自动排除出镜口播原片）")
     p_match.add_argument("--pacing", default="rich", choices=["rich", "ultra", "curated"], help="剪辑与特效密度档位：rich=丰沛快节奏，ultra=极致拉满")
@@ -1108,10 +1151,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_match.add_argument("--text", default=None, help="可选：在尚未运行 prep 时直接传入一段口播文案做匹配测试")
     p_match.set_defaults(func=cmd_match)
 
-    p_cat = sub.add_parser("catalog", help="查看全量 51 套舞台特效、36 类微音效、多源渠道与共享池库存")
+    p_cat = sub.add_parser("catalog", help="查看全量内置舞台特效原语、微音效、多源渠道与共享池库存")
+    p_cat.add_argument("--count", action="store_true", help="仅打印当前内置舞台原语实时总数（整数）")
     p_cat.add_argument("--seed", action="store_true", help="顺便将工作区历史项目中的实拍素材沉淀入库至 assets/broll_library")
     p_cat.add_argument("--verbose", action="store_true", help="打印全部特效与音效明细表")
-    p_cat.add_argument("--schema", default=None, help="按逗号分隔打印指定内置原语的精确 data 字段与嵌套结构（填 all 打印全部 51 套）")
+    p_cat.add_argument("--schema", default=None, help="按逗号分隔打印指定内置原语的精确 data 字段与嵌套结构（填 all 打印全部内置原语）")
     p_cat.set_defaults(func=cmd_catalog)
 
     p_ledger = sub.add_parser("ledger", help="生成/校验素材防复用台账 footage-ledger.json")
@@ -1140,6 +1184,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_pre.add_argument("--strict", action="store_true", help="台账违规或 QA 未通过时返回非零退出码（仍可先生成接触表便于定位）")
     p_pre.add_argument("--no-sheet", action="store_true", help="仅跑台账与 QA 预检，暂不渲染接触表")
     p_pre.add_argument("--hd-sheet", action="store_true", help="接触表使用高清尺寸而非紧凑版")
+    p_pre.add_argument("--themes", default=None, help="逗号分隔的多主题列表，按每个主题渲染接触表到 output/theme_check/<theme>.jpg 并计算 Lab ΔE")
     p_pre.add_argument("--verbose", action="store_true", help="展开打印全部 QA 通过项")
     p_pre.set_defaults(func=cmd_preflight)
 

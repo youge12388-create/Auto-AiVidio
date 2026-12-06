@@ -1,19 +1,22 @@
-"""原生 B-roll 媒体轨（media_clips）管理、静音高光切片与 PIL 亚像素推镜合成模块。
+"""原生 B-roll 媒体轨（media_clips）管理、分辨率感知自适应画框与 PIL 亚像素推镜合成模块。
 
-设计要点：
-- 支持 4 种融合布局：
-  1. full：全屏空镜切出（Cutaway，人声不断、原声强制静音、按需保留或隐藏顶栏）
-  2. overlay：避人脸侧翼悬浮（40%-55% 宽度，同片固定单侧不左右乱跳，带圆角投影与淡入淡出）
-  3. right_panel：右侧实拍画中画（配合左侧 9:16 主讲舱 panel）
-  4. bg_dim：暗化动态视频/实景底纹（位于舞台底层，配合透明 HTML 动态图叠层）
-- 静态配图/网页证据统一使用 PIL 浮点 box 亚像素推镜（默认 1.5%/s，上限 2.0%/s，绝不使用易抖动的 FFmpeg zoompan）。
-- 真视频片段经 FFmpeg 预裁切为标准 30fps 静音高光短片，既保障 compose 顺序解码零卡顿，又能直接进入剪映独立 B-roll 媒体轨。
+设计要点（Blueprint §3.3 B-1 & 契约 X3）：
+- 分辨率感知画框求解器 `resolve_adaptive_frame`：
+  * 非 ambient_bg/bg_dim 媒体默认 `fit="contain"`、面积克制在 24%–46%（横屏）/ 28%–50%（竖屏），硬上限放大倍率 `<= 1.25x`；
+  * 竖图/手机录屏（`ar < 0.9`）在 `layout="auto"` 下自动路由到 `device_phone`，绝不 cover 裁切或模糊拉伸；
+  * `full` 仅在放大 `<= 1.25x` 且（视频源 >= 1080p 或显式 `allow_fullbleed: true`）时保留，否则自动降级 `framed_center`；
+  * `ambient_bg` / `bg_dim` 是唯一显式全屏氛围层（强制 `blur >= 10`、暗场 `brightness <= 0.42` / 亮场 `light_frost` 0.72 + `pan_vec` 漂移）。
+- 6 种令牌化新框体（`mat / glass / browser / monitor / polaroid / device_phone`）+ 2 种兼容窗体（`saas_window / saas_window_dark`），
+  均从 `themes.get_tokens()` 读取主题色并统一具备圆角遮罩、1px 细亮边与双层阴影。
+- 支持入场/退场动画（`fade / spring_up / scale_pop / clip_reveal / glide_left / glide_right`）与 `box_keys` 画框变位插值（契约 X3 冻结缓动）。
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import math
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -36,9 +39,105 @@ from .probe import probe_video
 
 VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
-VALID_LAYOUTS = {"full", "overlay", "right_panel", "bg_dim"}
+
+VALID_LAYOUTS = {
+    "auto",
+    "framed_center",
+    "framed_left",
+    "framed_right",
+    "split_left",
+    "split_right",
+    "editorial_float",
+    "device_phone",
+    "pip_corner",
+    "ambient_bg",
+    # 旧值保留，但全部经过求解器护栏
+    "full",
+    "overlay",
+    "right_panel",
+    "bg_dim",
+}
+
+VALID_FRAMES = {
+    "auto",
+    "none",
+    "mat",
+    "glass",
+    "browser",
+    "monitor",
+    "polaroid",
+    "device_phone",
+    "saas_window",
+    "saas_window_dark",
+}
+
 VALID_MEDIA_TYPES = {"video", "photo", "receipt", "ai_image"}
+AMBIENT_LAYOUTS = {"ambient_bg", "bg_dim"}
+FRAMED_LAYOUTS = {
+    "framed_center",
+    "framed_left",
+    "framed_right",
+    "split_left",
+    "split_right",
+    "editorial_float",
+    "device_phone",
+    "pip_corner",
+    "overlay",
+    "right_panel",
+}
+
+MAX_UPSCALE_CRISP = 1.25
+MAX_UPSCALE_OVERRIDE = 1.50
 MAX_KEN_BURNS_RATE = 0.02
+DEFAULT_FRAMED_KB_RATE = 0.008
+
+# 预设面积、面积带、默认锚点与尺寸上限（横屏 16:9 基准）
+_LAYOUT_SPECS: dict[str, dict[str, Any]] = {
+    "framed_center": {"area": 0.34, "band": (0.24, 0.46), "anchor": (0.50, 0.52), "max_w": 0.62, "max_h": 0.72},
+    "framed_left": {"area": 0.28, "band": (0.22, 0.38), "anchor": (0.31, 0.52), "max_w": 0.56, "max_h": 0.72},
+    "framed_right": {"area": 0.28, "band": (0.22, 0.38), "anchor": (0.69, 0.52), "max_w": 0.56, "max_h": 0.72},
+    "split_left": {"area": 0.32, "band": (0.22, 0.44), "anchor": (0.28, 0.52), "max_w": 0.50, "max_h": 0.76},
+    "split_right": {"area": 0.32, "band": (0.22, 0.44), "anchor": (0.72, 0.52), "max_w": 0.50, "max_h": 0.76},
+    "editorial_float": {"area": 0.22, "band": (0.16, 0.34), "anchor": (0.50, 0.50), "max_w": 0.52, "max_h": 0.68},
+    "device_phone": {"area": 0.18, "band": (0.12, 0.34), "anchor": (0.50, 0.52), "max_w": 0.46, "max_h": 0.78},
+    "pip_corner": {"area": 0.06, "band": (0.04, 0.08), "anchor": (0.84, 0.78), "max_w": 0.30, "max_h": 0.34},
+    "overlay": {"area": 0.28, "band": (0.18, 0.42), "anchor": (0.72, 0.52), "max_w": 0.56, "max_h": 0.74},
+    "right_panel": {"area": 0.36, "band": (0.22, 0.48), "anchor": (0.63, 0.50), "max_w": 0.68, "max_h": 0.78},
+}
+
+# themes.py 未就绪时的内置 saas_violet 兜底令牌
+_FALLBACK_TOKENS: dict[str, dict[str, Any]] = {
+    "light": {
+        "bg": "#FFFFFF",
+        "bg_2": "#F6F5FA",
+        "ink": "#18171A",
+        "muted": "#6E6B7A",
+        "card": "#FFFFFF",
+        "rim": "rgba(24,23,26,0.12)",
+        "accent": "#8554E8",
+        "accent_2": "#6B46C1",
+        "accent_tint": "#F2EBFE",
+        "neg": "#E5464C",
+        "shadow": "0 24px 60px rgba(24,23,26,0.12)",
+        "scrim_rgb": "255,255,255",
+        "radius": {"card": 18, "frame": 16, "pill": 999},
+    },
+    "dark": {
+        "bg": "#18171A",
+        "bg_2": "#100F13",
+        "ink": "#F6F5FA",
+        "muted": "#A39EB2",
+        "card": "rgba(32,30,38,0.88)",
+        "rim": "rgba(255,255,255,0.16)",
+        "accent": "#D6C2FF",
+        "accent_2": "#9F7AEA",
+        "accent_tint": "rgba(214,194,255,0.16)",
+        "neg": "#FF6B6B",
+        "shadow": "0 32px 84px rgba(0,0,0,0.58)",
+        "scrim_rgb": "24,23,26",
+        "radius": {"card": 18, "frame": 16, "pill": 999},
+    },
+}
 
 
 def _clamp(v: float, lo: float, hi: float) -> float:
@@ -48,6 +147,96 @@ def _clamp(v: float, lo: float, hi: float) -> float:
 def _smoothstep(u: float) -> float:
     u = _clamp(u, 0.0, 1.0)
     return u * u * (3.0 - 2.0 * u)
+
+
+def eval_easing(name: str, u: float) -> float:
+    """契约 X3 冻结缓动公式（与 JS KouboStage.mediaBox 逐字等价）。"""
+    x = _clamp(float(u), 0.0, 1.0)
+    k = str(name or "inout_cubic").strip().lower()
+    if k == "linear":
+        return x
+    if k == "out_cubic":
+        return 1.0 - (1.0 - x) ** 3
+    if k == "inout_cubic":
+        return 4.0 * x * x * x if x < 0.5 else 1.0 - ((-2.0 * x + 2.0) ** 3) / 2.0
+    if k == "out_quart":
+        return 1.0 - (1.0 - x) ** 4
+    if k == "out_back":
+        return 1.0 + 2.70158 * ((x - 1.0) ** 3) + 1.70158 * ((x - 1.0) ** 2)
+    return 4.0 * x * x * x if x < 0.5 else 1.0 - ((-2.0 * x + 2.0) ** 3) / 2.0
+
+
+def _get_theme_tokens(
+    aesthetic: str = "saas_violet",
+    polarity: str = "dark",
+    overrides: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    pol = "light" if str(polarity).strip().lower() == "light" else "dark"
+    try:
+        from .themes import get_tokens  # type: ignore[import-not-found]
+
+        return dict(get_tokens(aesthetic, pol, overrides))
+    except Exception:
+        base = dict(_FALLBACK_TOKENS[pol])
+        if isinstance(overrides, dict):
+            pol_ov = overrides.get(pol)
+            if isinstance(pol_ov, dict):
+                base.update(pol_ov)
+        return base
+
+
+def _parse_rgb_color(raw: Any, default: tuple[int, int, int] = (24, 23, 26)) -> tuple[int, int, int]:
+    """解析 #RGB / #RRGGBB / rgb(...) / rgba(...) / 'r,g,b' 为 (R, G, B)。"""
+    if not raw:
+        return default
+    s = str(raw).strip()
+    if s.startswith("#"):
+        hx = s[1:]
+        if len(hx) == 3:
+            hx = "".join(ch * 2 for ch in hx)
+        if len(hx) >= 6:
+            try:
+                return int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16)
+            except ValueError:
+                return default
+    m = re.findall(r"\d+(?:\.\d+)?", s)
+    if len(m) >= 3:
+        try:
+            return (
+                int(_clamp(float(m[0]), 0, 255)),
+                int(_clamp(float(m[1]), 0, 255)),
+                int(_clamp(float(m[2]), 0, 255)),
+            )
+        except ValueError:
+            return default
+    return default
+
+
+def _rgb_to_bgr(rgb: tuple[int, int, int]) -> tuple[int, int, int]:
+    return (rgb[2], rgb[1], rgb[0])
+
+
+def _scene_polarity_at(storyboard: dict[str, Any], t: float) -> str:
+    """判定某时间点所处镜头的明暗极性（light | dark）。"""
+    for sc in storyboard.get("scenes") or []:
+        st = float(sc.get("start", 0.0))
+        ed = float(sc.get("end", 0.0))
+        if st - 1e-4 <= t <= ed + 1e-4:
+            th = str(sc.get("theme", "")).strip().lower()
+            if th in ("light", "dark"):
+                return th
+            if th == "split":
+                return "dark"
+    plan = (storyboard.get("meta") or {}).get("polarity_plan")
+    if isinstance(plan, list):
+        for seg in plan:
+            if not isinstance(seg, dict):
+                continue
+            if float(seg.get("start", 0.0)) - 1e-4 <= t <= float(seg.get("end", 0.0)) + 1e-4:
+                p = str(seg.get("polarity", "")).strip().lower()
+                if p in ("light", "dark"):
+                    return p
+    return "dark"
 
 
 def is_video_path(path: Path) -> bool:
@@ -81,7 +270,6 @@ def _resolve_default_overlay_side(storyboard: dict[str, Any], face: dict[str, An
     if meta_side in ("left", "right"):
         return meta_side
 
-    # 若存在左侧 card/panel 人像，默认放在右侧避让
     for kf in storyboard.get("person") or []:
         mode = kf.get("mode")
         if mode == "panel":
@@ -98,93 +286,441 @@ def _resolve_default_overlay_side(storyboard: dict[str, Any], face: dict[str, An
     return "right" if face_cx <= 0.52 else "left"
 
 
-def _resolve_clip_box(
-    clip: dict[str, Any],
+def _frame_chrome_insets(frame_style: str, inner_h: int) -> tuple[int, int, int, int]:
+    """返回框体装饰的四边外扩像素 (pad_l, pad_t, pad_r, pad_b)。"""
+    fs = str(frame_style or "none").strip().lower()
+    if fs in ("saas_window", "saas_window_dark"):
+        return (0, 46 if inner_h >= 180 else 34, 0, 0)
+    if fs == "browser":
+        return (0, 44 if inner_h >= 180 else 32, 0, 0)
+    if fs == "monitor":
+        return (12, 12, 12, 26)
+    if fs == "mat":
+        return (18, 18, 18, 18)
+    if fs == "polaroid":
+        return (18, 18, 18, 54)
+    if fs == "device_phone":
+        return (14, 24, 14, 24)
+    # glass / none 无额外外扩装饰边（描边与圆角绘制于边界内侧）
+    return (0, 0, 0, 0)
+
+
+def _default_radius_for_frame(frame_style: str, layout: str, tokens: dict[str, Any] | None = None) -> int:
+    if layout in ("ambient_bg", "bg_dim", "full"):
+        return 0
+    fs = str(frame_style or "none").strip().lower()
+    if fs == "device_phone":
+        return 38
+    if fs == "polaroid":
+        return 10
+    if fs == "mat":
+        return 12
+    if fs in ("browser", "saas_window", "saas_window_dark"):
+        return 18
+    if fs == "monitor":
+        return 20
+    if layout == "pip_corner":
+        return 16
+    if isinstance(tokens, dict):
+        rad = tokens.get("radius")
+        if isinstance(rad, dict) and rad.get("frame") is not None:
+            return int(rad["frame"])
+    return 18
+
+
+def _parse_crop_pct(raw: Any) -> tuple[float, float, float, float]:
+    if isinstance(raw, (list, tuple)) and len(raw) == 4:
+        ct, cb, cl, cr = [_clamp(float(v), 0.0, 0.42) for v in raw]
+        if ct + cb >= 0.85:
+            ct, cb = 0.0, 0.0
+        if cl + cr >= 0.85:
+            cl, cr = 0.0, 0.0
+        return (round(ct, 4), round(cb, 4), round(cl, 4), round(cr, 4))
+    return (0.0, 0.0, 0.0, 0.0)
+
+
+def _compute_cover_crop_loss(src_ar: float, box_ar: float) -> float:
+    if src_ar <= 1e-6 or box_ar <= 1e-6:
+        return 0.0
+    ratio = min(src_ar / box_ar, box_ar / src_ar)
+    return round(_clamp(1.0 - ratio, 0.0, 1.0), 4)
+
+
+def resolve_adaptive_frame(
+    src_w: int,
+    src_h: int,
+    crop_pct: tuple[float, float, float, float] | list[float] | None,
     canvas_w: int,
     canvas_h: int,
-    topbar_h: int,
-    src_ar: float,
-    default_side: str,
-) -> tuple[int, int, int, int]:
-    """计算媒体片段在 1920x1080 画布中的整数像素边界 (x, y, w, h)。"""
-    custom_box = clip.get("box")
-    if isinstance(custom_box, (list, tuple)) and len(custom_box) == 4:
-        bx, by, bw, bh = [int(round(float(v))) for v in custom_box]
-        bw = max(16, min(canvas_w, bw))
-        bh = max(16, min(canvas_h, bh))
-        bx = int(_clamp(bx, 0, canvas_w - bw))
-        by = int(_clamp(by, 0, canvas_h - bh))
-        return bx, by, bw, bh
+    *,
+    layout: str = "auto",
+    area: float | None = None,
+    anchor: tuple[float, float] | list[float] | None = None,
+    max_upscale: float = MAX_UPSCALE_CRISP,
+    topbar_h: int = 0,
+    bottom_safe: int = 150,
+    portrait_canvas: bool = False,
+    frame: str = "auto",
+    fit: str | None = None,
+    source_origin: str = "stock",
+    media_type: str = "photo",
+    actual_kind: str = "photo",
+    polarity: str = "dark",
+    allow_fullbleed: bool = False,
+    allow_upscale: bool = False,
+    keep_topbar: bool = True,
+    explicit_box: tuple[float, float, float, float] | list[float] | None = None,
+    overlay_side: str = "right",
+    overlay_width_ratio: float = 0.46,
+) -> dict[str, Any]:
+    """分辨率感知画框求解器（纯函数、零 IO，Blueprint §3.3 B-1 冻结契约）。
 
-    layout = clip["layout"]
-    is_portrait = canvas_h > canvas_w
-    if layout == "bg_dim":
-        return 0, 0, canvas_w, canvas_h
+    返回：
+        {
+          "layout": str,
+          "frame": str,
+          "box": [x0, y0, x1, y1],
+          "inner": [ix0, iy0, ix1, iy1],
+          "fit": "contain" | "cover",
+          "upscale": float,
+          "area_ratio": float,
+          "crop_loss": float,
+          "demoted_from": str | None,
+          "flags": list[str],
+        }
+    """
+    cw = max(64, int(canvas_w))
+    ch = max(64, int(canvas_h))
+    is_portrait_canvas = bool(portrait_canvas) or (ch > cw)
+    canvas_area = float(cw * ch)
 
-    if layout == "full":
-        y0 = topbar_h if clip.get("keep_topbar", True) else 0
-        return 0, y0, canvas_w, max(16, canvas_h - y0)
+    ct, cb, cl, cr = _parse_crop_pct(crop_pct)
+    eff_w = max(1.0, float(max(1, int(src_w))) * (1.0 - cl - cr))
+    eff_h = max(1.0, float(max(1, int(src_h))) * (1.0 - ct - cb))
+    ar = eff_w / eff_h
 
-    if layout == "right_panel":
-        if is_portrait:
-            # 9:16 竖屏：中下部宽幅实拍展示窗（避开顶部标题/主讲舱与底部 340px 字幕及抖音栏）
-            margin_x = int(clip.get("margin_x", 48))
-            w = max(320, canvas_w - margin_x * 2)
-            target_ar = _clamp(src_ar if src_ar > 0.1 else (16.0 / 9.0), 0.75, 1.95)
-            max_h = max(360, canvas_h - topbar_h - 680)
-            h = min(max_h, max(440, int(round(w / target_ar))))
-            x0 = (canvas_w - w) // 2
-            y0 = int(clip.get("y", max(topbar_h + 260, (canvas_h - 320 - h) // 2 + 120)))
-            y0 = int(_clamp(y0, topbar_h + 40, max(topbar_h + 40, canvas_h - 330 - h)))
-            return x0, y0, w, h
-        margin_r = int(clip.get("margin_x", 56))
-        x0 = int(clip.get("x", 456))
-        y0 = int(clip.get("y", max(topbar_h + 24, 96)))
-        bottom_safe = int(clip.get("bottom_safe", 142))
-        w = max(320, canvas_w - x0 - margin_r)
-        h = max(240, canvas_h - y0 - bottom_safe)
-        return x0, y0, w, h
+    req_layout = str(layout or "auto").strip().lower()
+    if req_layout not in VALID_LAYOUTS:
+        req_layout = "auto"
 
-    # overlay：横屏避人脸侧翼悬浮；竖屏居中偏上宽幅证据悬浮卡（留足底部 340px 字幕安全区）
-    if is_portrait:
-        width_ratio = _clamp(float(clip.get("overlay_width_ratio", 0.86)), 0.56, 0.92)
-        w = int(round(canvas_w * width_ratio))
-        top_safe = topbar_h + 110
-        bottom_safe = 390
-        max_h = max(320, canvas_h - top_safe - bottom_safe)
-        target_ar = _clamp(src_ar if src_ar > 0.1 else (16.0 / 9.0), 0.65, 2.0)
-        h = int(round(w / target_ar))
-        if h > max_h:
-            h = max_h
-        elif h < 360:
-            h = min(max_h, 420)
-        x0 = (canvas_w - w) // 2
-        y0 = top_safe + max(0, int((max_h - h) * 0.35))
-        return x0, y0, w, h
+    req_frame = str(frame or "auto").strip().lower()
+    if req_frame not in VALID_FRAMES:
+        req_frame = "auto"
 
-    width_ratio = _clamp(float(clip.get("overlay_width_ratio", 0.46)), 0.34, 0.56)
-    side = str(clip.get("overlay_side", "auto")).lower()
-    if side not in ("left", "right"):
-        side = default_side
+    flags: list[str] = []
+    demoted_from: str | None = None
 
-    margin_x = int(clip.get("margin_x", 64))
-    top_safe = topbar_h + 44
-    bottom_safe = 152
-    max_h = max(260, canvas_h - top_safe - bottom_safe)
+    req_max = max(0.5, float(max_upscale))
+    if allow_upscale:
+        cap_upscale = (
+            MAX_UPSCALE_OVERRIDE
+            if req_max <= MAX_UPSCALE_CRISP + 1e-6
+            else min(req_max, MAX_UPSCALE_OVERRIDE)
+        )
+    else:
+        cap_upscale = min(req_max, MAX_UPSCALE_CRISP)
 
-    w = int(round(canvas_w * width_ratio))
-    # 依据原素材宽高比估算舒适卡片高度，并钳位在视觉安全区内
-    target_ar = _clamp(src_ar if src_ar > 0.1 else (16.0 / 9.0), 0.75, 2.0)
-    h = int(round(w / target_ar))
-    if h > max_h:
-        h = max_h
-        w = min(int(canvas_w * 0.56), max(int(canvas_w * 0.36), int(round(h * target_ar))))
-    elif h < 360:
-        h = min(max_h, 420)
+    # 规则 6：ambient_bg / bg_dim 为唯一显式全屏氛围层，豁免放大上限
+    if req_layout in AMBIENT_LAYOUTS:
+        box = [0, 0, cw, ch]
+        upscale = max(cw / eff_w, ch / eff_h)
+        crop_loss = _compute_cover_crop_loss(ar, cw / ch)
+        return {
+            "layout": req_layout,
+            "frame": "none",
+            "box": box,
+            "inner": list(box),
+            "fit": "cover",
+            "upscale": round(upscale, 4),
+            "area_ratio": 1.0,
+            "crop_loss": crop_loss,
+            "demoted_from": None,
+            "flags": ["ambient_bg"],
+        }
 
-    x0 = (canvas_w - margin_x - w) if side == "right" else margin_x
-    y0 = top_safe + max(0, (max_h - h) // 2)
-    return x0, y0, w, h
+    # 规则 4：layout == "auto" 智能路由
+    resolved_layout = req_layout
+    resolved_frame = req_frame
+    if resolved_layout == "auto":
+        if ar < 0.9:
+            resolved_layout = "device_phone"
+            if resolved_frame == "auto":
+                resolved_frame = "device_phone"
+        elif media_type == "receipt" or source_origin == "receipt":
+            resolved_layout = "framed_center"
+            if resolved_frame == "auto":
+                resolved_frame = "browser"
+        elif source_origin == "own":
+            resolved_layout = "framed_left"
+            if resolved_frame == "auto":
+                resolved_frame = "monitor"
+        else:
+            resolved_layout = "framed_center"
+            if resolved_frame == "auto":
+                resolved_frame = "glass" if polarity == "dark" else "mat"
+
+    # 规则 5：full 降级检查
+    if resolved_layout == "full":
+        y0_full = int(topbar_h) if keep_topbar else 0
+        full_w = float(cw)
+        full_h = float(max(16, ch - y0_full))
+        use_fit = str(fit or "cover").strip().lower()
+        if use_fit not in ("cover", "contain"):
+            use_fit = "cover"
+        scale_full = (
+            max(full_w / eff_w, full_h / eff_h)
+            if use_fit == "cover"
+            else min(full_w / eff_w, full_h / eff_h)
+        )
+        is_hd_video = (actual_kind == "video") and (int(src_w) >= 1920 and int(src_h) >= 1080)
+        if scale_full <= cap_upscale + 1e-6 and (is_hd_video or allow_fullbleed):
+            box = [0, y0_full, cw, ch]
+            crop_loss = _compute_cover_crop_loss(ar, full_w / full_h) if use_fit == "cover" else 0.0
+            if allow_upscale and scale_full > MAX_UPSCALE_CRISP + 1e-6:
+                flags.append("upscale_override")
+            return {
+                "layout": "full",
+                "frame": "none" if resolved_frame == "auto" else resolved_frame,
+                "box": box,
+                "inner": list(box),
+                "fit": use_fit,
+                "upscale": round(scale_full, 4),
+                "area_ratio": round((full_w * full_h) / canvas_area, 4),
+                "crop_loss": crop_loss,
+                "demoted_from": None,
+                "flags": flags,
+            }
+        # 不满足全屏清晰度条件 -> 自动降级为 framed_center
+        demoted_from = "full"
+        resolved_layout = "framed_center"
+        flags.append("demoted_from_full")
+        if resolved_frame in ("auto", "none"):
+            resolved_frame = "glass" if polarity == "dark" else "mat"
+
+    # 为指定 layout 补齐 frame == "auto" 的默认框体
+    if resolved_frame == "auto":
+        if resolved_layout == "device_phone":
+            resolved_frame = "device_phone"
+        elif resolved_layout == "editorial_float":
+            resolved_frame = "polaroid"
+        elif resolved_layout == "pip_corner":
+            resolved_frame = "glass"
+        elif media_type == "receipt" or source_origin == "receipt":
+            resolved_frame = "browser"
+        elif source_origin == "own":
+            resolved_frame = "monitor"
+        else:
+            resolved_frame = "glass" if polarity == "dark" else "mat"
+
+    # 默认 fit = "contain"（保留原素材宽高比，零裁切）；device_phone 严禁 cover 裁切
+    if resolved_layout == "device_phone":
+        resolved_fit = "contain"
+    elif fit is not None and str(fit).strip().lower() in ("contain", "cover"):
+        resolved_fit = str(fit).strip().lower()
+    else:
+        resolved_fit = "contain"
+
+    # 安全区计算
+    margin_x = 36 if is_portrait_canvas else 56
+    safe_y0 = int(topbar_h) + (36 if is_portrait_canvas else 24)
+    eff_bottom_safe = int(bottom_safe)
+    if is_portrait_canvas and eff_bottom_safe < 310:
+        eff_bottom_safe = 310
+    safe_y1 = max(safe_y0 + 120, ch - eff_bottom_safe)
+    safe_h = float(safe_y1 - safe_y0)
+    safe_w = float(max(120, cw - margin_x * 2))
+
+    # 规则 5b：用户显式指定 box（[x0, y0, x1, y1]）同样受放大倍率护栏约束
+    if explicit_box is not None and len(explicit_box) == 4:
+        ex0, ey0, ex1, ey1 = [float(v) for v in explicit_box]
+        ew = max(16.0, ex1 - ex0)
+        eh = max(16.0, ey1 - ey0)
+        ecx = ex0 + ew * 0.5
+        ecy = ey0 + eh * 0.5
+        pl, pt, pr, pb = _frame_chrome_insets(resolved_frame, int(round(eh)))
+        in_w = max(16.0, ew - pl - pr)
+        in_h = max(16.0, eh - pt - pb)
+        req_scale = (
+            max(in_w / eff_w, in_h / eff_h)
+            if resolved_fit == "cover"
+            else min(in_w / eff_w, in_h / eff_h)
+        )
+        # 无论 contain 还是 cover，内框任何维度若超过 eff * cap 都做等比收敛
+        dim_scale = max(in_w / eff_w, in_h / eff_h) if resolved_fit == "cover" else min(in_w / eff_w, in_h / eff_h)
+        if dim_scale > cap_upscale + 1e-6:
+            shrink = cap_upscale / dim_scale
+            in_w = max(16.0, in_w * shrink)
+            in_h = max(16.0, in_h * shrink)
+            ew = in_w + pl + pr
+            eh = in_h + pt + pb
+            flags.append("explicit_box_capped")
+        ew = min(ew, float(cw))
+        eh = min(eh, float(ch))
+        nx0 = int(round(_clamp(ecx - ew * 0.5, 0.0, max(0.0, cw - ew))))
+        ny0 = int(round(_clamp(ecy - eh * 0.5, 0.0, max(0.0, ch - eh))))
+        ow = int(round(ew))
+        oh = int(round(eh))
+        nx1 = min(cw, nx0 + ow)
+        ny1 = min(ch, ny0 + oh)
+        ix0 = nx0 + pl
+        iy0 = ny0 + pt
+        ix1 = max(ix0 + 16, nx1 - pr)
+        iy1 = max(iy0 + 16, ny1 - pb)
+        final_in_w = float(ix1 - ix0)
+        final_in_h = float(iy1 - iy0)
+        upscale = (
+            max(final_in_w / eff_w, final_in_h / eff_h)
+            if resolved_fit == "cover"
+            else min(final_in_w / eff_w, final_in_h / eff_h)
+        )
+        if allow_upscale and upscale > MAX_UPSCALE_CRISP + 1e-6:
+            flags.append("upscale_override")
+        crop_loss = _compute_cover_crop_loss(ar, final_in_w / max(1.0, final_in_h)) if resolved_fit == "cover" else 0.0
+        if resolved_layout != "pip_corner" and (eff_w * MAX_UPSCALE_CRISP < 0.22 * cw):
+            flags.append("too_small")
+        return {
+            "layout": resolved_layout,
+            "frame": resolved_frame,
+            "box": [nx0, ny0, nx1, ny1],
+            "inner": [ix0, iy0, ix1, iy1],
+            "fit": resolved_fit,
+            "upscale": round(upscale, 4),
+            "area_ratio": round(((nx1 - nx0) * (ny1 - ny0)) / canvas_area, 4),
+            "crop_loss": crop_loss,
+            "demoted_from": demoted_from,
+            "flags": flags,
+        }
+
+    # 规则 2 & 3：按预设目标面积、安全区与 max_upscale 求解
+    spec = _LAYOUT_SPECS.get(resolved_layout, _LAYOUT_SPECS["framed_center"])
+    band_lo, band_hi = spec["band"]
+    max_w_ratio = float(spec["max_w"])
+    max_h_ratio = float(spec["max_h"])
+
+    if is_portrait_canvas and resolved_layout != "pip_corner":
+        band_lo, band_hi = 0.28, 0.50
+        max_w_ratio = 0.86
+        max_h_ratio = 0.76
+
+    if resolved_layout == "overlay":
+        if not is_portrait_canvas:
+            max_w_ratio = min(0.56, _clamp(float(overlay_width_ratio), 0.34, 0.56))
+        default_anchor = (0.50, 0.46) if is_portrait_canvas else (
+            (0.28, 0.52) if str(overlay_side).lower() == "left" else (0.72, 0.52)
+        )
+    elif resolved_layout == "right_panel" and is_portrait_canvas:
+        default_anchor = (0.50, 0.52)
+    else:
+        default_anchor = spec["anchor"]
+        if is_portrait_canvas and resolved_layout in ("framed_left", "framed_right", "split_left", "split_right"):
+            default_anchor = (0.50, 0.48)
+
+    # 先按画布与预设估算目标内容尺寸 (in_w, in_h)（与原素材同宽高比 ar）
+    if resolved_layout == "device_phone":
+        target_h = safe_h * 0.74
+        if area is not None:
+            est_w = math.sqrt(float(area) * canvas_area * ar)
+            target_h = _clamp(est_w / ar, safe_h * 0.62, safe_h * 0.78)
+        in_h = _clamp(target_h, safe_h * 0.62, safe_h * 0.78)
+        in_w = in_h * ar
+    else:
+        target_area = float(area) if area is not None else float(spec["area"])
+        if is_portrait_canvas and area is None and resolved_layout not in ("pip_corner",):
+            target_area = _clamp(target_area, band_lo, band_hi)
+        in_w = math.sqrt(max(0.01, target_area) * canvas_area * ar)
+        in_h = in_w / ar
+
+    # 预估框体装饰外扩
+    pl, pt, pr, pb = _frame_chrome_insets(resolved_frame, int(round(in_h)))
+
+    # ① 钳位到安全区（保证外框 box 不超安全区且保留准确 ar）
+    max_outer_w = min(safe_w, cw * max_w_ratio)
+    max_outer_h = min(safe_h, safe_h * max_h_ratio)
+    max_in_w_safe = max(32.0, max_outer_w - pl - pr)
+    max_in_h_safe = max(32.0, max_outer_h - pt - pb)
+
+    if in_w > max_in_w_safe:
+        in_w = max_in_w_safe
+        in_h = in_w / ar
+    if in_h > max_in_h_safe:
+        in_h = max_in_h_safe
+        in_w = in_h * ar
+
+    # ② 钳位到放大倍率上限（w <= eff_w * cap_upscale 且 h <= eff_h * cap_upscale）
+    capped_by_upscale = False
+    max_in_w_up = eff_w * cap_upscale
+    max_in_h_up = eff_h * cap_upscale
+    if in_w > max_in_w_up + 1e-6:
+        in_w = max_in_w_up
+        in_h = in_w / ar
+        capped_by_upscale = True
+    if in_h > max_in_h_up + 1e-6:
+        in_h = max_in_h_up
+        in_w = in_h * ar
+        capped_by_upscale = True
+
+    # 最终整数像素（向下取整，绝不因四舍五入突破 1.25x 上限）
+    in_wi = max(16, int(math.floor(in_w + 1e-6)))
+    in_hi = max(16, int(math.floor(in_h + 1e-6)))
+    # 重新按实际内容高度精确获取 chrome insets
+    pl, pt, pr, pb = _frame_chrome_insets(resolved_frame, in_hi)
+    outer_w = in_wi + pl + pr
+    outer_h = in_hi + pt + pb
+
+    # 若加上 chrome 后略超安全区，整体向内收缩并维持 ar
+    if outer_w > safe_w or outer_h > safe_h:
+        s_fit = min((safe_w - pl - pr) / max(1.0, float(in_wi)), (safe_h - pt - pb) / max(1.0, float(in_hi)))
+        s_fit = max(0.1, min(1.0, s_fit))
+        in_wi = max(16, int(math.floor(in_wi * s_fit)))
+        in_hi = max(16, int(math.floor(in_hi * s_fit)))
+        outer_w = in_wi + pl + pr
+        outer_h = in_hi + pt + pb
+
+    # 锚点定位并夹紧在安全区内
+    if anchor is not None and len(anchor) == 2:
+        ax, ay = float(anchor[0]), float(anchor[1])
+    else:
+        ax, ay = default_anchor
+    cx = ax * cw
+    cy = ay * ch
+    x0 = int(round(_clamp(cx - outer_w * 0.5, float(margin_x), max(float(margin_x), cw - margin_x - outer_w))))
+    y0 = int(round(_clamp(cy - outer_h * 0.5, float(safe_y0), max(float(safe_y0), safe_y1 - outer_h))))
+    x1 = min(cw, x0 + outer_w)
+    y1 = min(ch, y0 + outer_h)
+    ix0 = x0 + pl
+    iy0 = y0 + pt
+    ix1 = max(ix0 + 16, x1 - pr)
+    iy1 = max(iy0 + 16, y1 - pb)
+
+    actual_in_w = float(ix1 - ix0)
+    actual_in_h = float(iy1 - iy0)
+    actual_upscale = (
+        max(actual_in_w / eff_w, actual_in_h / eff_h)
+        if resolved_fit == "cover"
+        else min(actual_in_w / eff_w, actual_in_h / eff_h)
+    )
+    area_ratio = ((x1 - x0) * (y1 - y0)) / canvas_area
+    crop_loss = _compute_cover_crop_loss(ar, actual_in_w / max(1.0, actual_in_h)) if resolved_fit == "cover" else 0.0
+
+    if capped_by_upscale and resolved_layout != "device_phone" and area_ratio < band_lo - 1e-4:
+        flags.append("undersized")
+    if resolved_layout != "pip_corner" and (eff_w * MAX_UPSCALE_CRISP < 0.22 * cw):
+        flags.append("too_small")
+    if allow_upscale and actual_upscale > MAX_UPSCALE_CRISP + 1e-6:
+        flags.append("upscale_override")
+
+    return {
+        "layout": resolved_layout,
+        "frame": resolved_frame,
+        "box": [x0, y0, x1, y1],
+        "inner": [ix0, iy0, ix1, iy1],
+        "fit": resolved_fit,
+        "upscale": round(actual_upscale, 4),
+        "area_ratio": round(area_ratio, 4),
+        "crop_loss": crop_loss,
+        "demoted_from": demoted_from,
+        "flags": flags,
+    }
 
 
 def _probe_media_dimensions(path: Path) -> tuple[int, int, float]:
@@ -199,6 +735,29 @@ def _probe_media_dimensions(path: Path) -> tuple[int, int, float]:
     return int(w), int(h), 0.0
 
 
+def _convert_user_box_to_xyxy(raw_box: Any, canvas_w: int, canvas_h: int) -> list[float] | None:
+    """兼容读取显式 box：支持新版 [x0, y0, x1, y1] 与旧版 [x, y, w, h]。"""
+    if not isinstance(raw_box, (list, tuple)) or len(raw_box) != 4:
+        return None
+    a, b, c, d = [float(v) for v in raw_box]
+    # 若明显满足 x1 <= x0 或 y1 <= y0，必然是旧版 [x, y, w, h]
+    if c <= a or d <= b:
+        return [a, b, a + max(16.0, c), b + max(16.0, d)]
+    # 若 a + c > canvas_w + 1 或 b + d > canvas_h + 1，必然是 [x0, y0, x1, y1]
+    if (a + c) > canvas_w + 1 or (b + d) > canvas_h + 1:
+        return [a, b, c, d]
+    # 其余默认按契约 X3 的 [x0, y0, x1, y1] 解析
+    return [a, b, c, d]
+
+
+def _default_z_layer(layout: str) -> str:
+    if layout in AMBIENT_LAYOUTS:
+        return "under_stage"
+    if layout in ("full", "overlay", "pip_corner"):
+        return "over_person"
+    return "over_stage"
+
+
 def normalize_media_clips(
     proj: Path,
     storyboard: dict[str, Any],
@@ -208,13 +767,18 @@ def normalize_media_clips(
     topbar_h: int = TOP_BAR_HEIGHT,
     face: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """规范化 storyboard.media_clips，补全默认布局、时间区间、z_layer 与源尺寸。"""
+    """规范化 storyboard.media_clips，应用自适应画框求解、放大上限护栏、box_keys 与主题令牌。"""
     raw_clips = storyboard.get("media_clips") or []
     if not raw_clips:
         return []
 
-    face_cfg = face or (storyboard.get("meta") or {}).get("face") or {"cx": 0.5, "cy": 0.4, "size": 0.55}
+    meta = storyboard.get("meta") or {}
+    aesthetic = str(meta.get("aesthetic", "saas_violet")).strip().lower()
+    theme_overrides = meta.get("theme_overrides") if isinstance(meta.get("theme_overrides"), dict) else None
+    face_cfg = face or meta.get("face") or {"cx": 0.5, "cy": 0.4, "size": 0.55}
     default_side = _resolve_default_overlay_side(storyboard, face_cfg)
+    is_portrait_canvas = canvas_h > canvas_w
+    bottom_safe_default = 330 if is_portrait_canvas else 150
 
     normalized: list[dict[str, Any]] = []
     for idx, item in enumerate(raw_clips):
@@ -237,63 +801,6 @@ def normalize_media_clips(
         else:
             media_type = declared_type
 
-        layout = str(item.get("layout", "full")).strip().lower()
-        if layout not in VALID_LAYOUTS:
-            layout = "full"
-
-        src_w, src_h, src_dur = _probe_media_dimensions(src_path) if src_path.is_file() else (1920, 1080, 0.0)
-        src_ar = src_w / max(1, src_h)
-
-        # z_layer 决定在合成栈中的层级
-        default_z = {
-            "bg_dim": "under_stage",
-            "full": "over_person",
-            "right_panel": "over_stage",
-            "overlay": "over_person",
-        }[layout]
-        z_layer = str(item.get("z_layer", default_z))
-        if z_layer not in ("under_stage", "over_stage", "over_person"):
-            z_layer = default_z
-
-        # Ken Burns 参数（仅静图生效）
-        kb_raw = item.get("ken_burns")
-        if kb_raw is False:
-            kb_rate_raw = 0.0
-            kb_focus = (0.5, 0.45)
-        elif isinstance(kb_raw, dict):
-            default_r = 0.010 if media_type == "receipt" else 0.015
-            kb_rate_raw = float(kb_raw.get("rate_per_sec", default_r))
-            foc = kb_raw.get("focus")
-            if isinstance(foc, (list, tuple)) and len(foc) == 2:
-                kb_focus = (_clamp(float(foc[0]), 0.0, 1.0), _clamp(float(foc[1]), 0.0, 1.0))
-            else:
-                kb_focus = (0.5, 0.15 if media_type == "receipt" else 0.45)
-        else:
-            kb_rate_raw = 0.0 if actual_kind == "video" else (0.010 if media_type == "receipt" else 0.015)
-            kb_focus = (0.5, 0.15 if media_type == "receipt" else 0.45)
-
-        fade_in = min(float(item.get("fade_in", 0.18)), clip_dur * 0.4)
-        fade_out = min(float(item.get("fade_out", 0.18)), clip_dur * 0.4)
-        default_dim = 0.68 if layout == "bg_dim" else 0.0
-        default_blur = 16.0 if layout == "bg_dim" else 0.0
-        default_desat = 0.34 if layout == "bg_dim" else 0.0
-        default_radius = 22 if layout in ("overlay", "right_panel") else 0
-
-        crop_pct_raw = item.get("crop_pct")
-        if isinstance(crop_pct_raw, (list, tuple)) and len(crop_pct_raw) == 4:
-            ct, cb, cl, cr = [_clamp(float(v), 0.0, 0.42) for v in crop_pct_raw]
-            if ct + cb >= 0.85:
-                ct, cb = 0.0, 0.0
-            if cl + cr >= 0.85:
-                cl, cr = 0.0, 0.0
-            crop_pct = (round(ct, 4), round(cb, 4), round(cl, 4), round(cr, 4))
-        else:
-            crop_pct = (0.0, 0.0, 0.0, 0.0)
-
-        frame_style = str(item.get("frame", "none")).strip().lower()
-        if frame_style not in ("none", "saas_window", "saas_window_dark"):
-            frame_style = "none"
-
         raw_source = str(item.get("source", "")).strip().lower()
         if raw_source not in ("own", "stock", "receipt", "ai"):
             low_src = src_raw.replace("\\", "/").lower()
@@ -303,6 +810,241 @@ def normalize_media_clips(
                 raw_source = "own"
             else:
                 raw_source = "stock"
+
+        # 优先探测真实文件像素；若文件不存在且 item 显式给了 src_width/src_height（用于无盘单元测试）则采用
+        if src_path.is_file():
+            src_w, src_h, src_dur = _probe_media_dimensions(src_path)
+        else:
+            src_w = int(item.get("src_width") or 1920)
+            src_h = int(item.get("src_height") or 1080)
+            src_dur = float(item.get("src_duration") or 0.0)
+
+        crop_pct = _parse_crop_pct(item.get("crop_pct"))
+        polarity = str(item.get("polarity") or _scene_polarity_at(storyboard, (eff_start + eff_end) * 0.5)).lower()
+        if polarity not in ("light", "dark"):
+            polarity = "dark"
+
+        req_layout = str(item.get("layout", "auto")).strip().lower()
+        if req_layout not in VALID_LAYOUTS:
+            req_layout = "auto"
+
+        req_frame = str(item.get("frame", "auto")).strip().lower()
+        if req_frame not in VALID_FRAMES:
+            req_frame = "auto"
+
+        overlay_side = str(item.get("overlay_side", "auto")).strip().lower()
+        if overlay_side not in ("left", "right"):
+            overlay_side = default_side
+        overlay_width_ratio = _clamp(float(item.get("overlay_width_ratio", 0.46)), 0.34, 0.56)
+
+        explicit_xyxy = _convert_user_box_to_xyxy(item.get("box"), canvas_w, canvas_h)
+        allow_fullbleed = bool(item.get("allow_fullbleed", False))
+        allow_upscale = bool(item.get("allow_upscale", False))
+        max_upscale_req = float(item.get("max_upscale", MAX_UPSCALE_CRISP))
+        keep_topbar = bool(item.get("keep_topbar", True))
+        req_area = float(item["area"]) if item.get("area") is not None else None
+        req_anchor = item.get("anchor") if (isinstance(item.get("anchor"), (list, tuple)) and len(item["anchor"]) == 2) else None
+        req_fit = str(item["fit"]).strip().lower() if item.get("fit") is not None else None
+        b_safe = int(item.get("bottom_safe", bottom_safe_default))
+
+        solved = resolve_adaptive_frame(
+            src_w,
+            src_h,
+            crop_pct,
+            canvas_w,
+            canvas_h,
+            layout=req_layout,
+            area=req_area,
+            anchor=req_anchor,
+            max_upscale=max_upscale_req,
+            topbar_h=topbar_h,
+            bottom_safe=b_safe,
+            portrait_canvas=is_portrait_canvas,
+            frame=req_frame,
+            fit=req_fit,
+            source_origin=raw_source,
+            media_type=media_type,
+            actual_kind=actual_kind,
+            polarity=polarity,
+            allow_fullbleed=allow_fullbleed,
+            allow_upscale=allow_upscale,
+            keep_topbar=keep_topbar,
+            explicit_box=explicit_xyxy,
+            overlay_side=overlay_side,
+            overlay_width_ratio=overlay_width_ratio,
+        )
+
+        layout = solved["layout"]
+        frame_style = solved["frame"]
+        fit_mode = solved["fit"]
+        box_xyxy = list(solved["box"])
+        inner_xyxy = list(solved["inner"])
+        box_xywh = (
+            int(box_xyxy[0]),
+            int(box_xyxy[1]),
+            max(16, int(box_xyxy[2] - box_xyxy[0])),
+            max(16, int(box_xyxy[3] - box_xyxy[1])),
+        )
+
+        # 解析 box_keys（共享元素式画框变位，契约 X3）
+        keys: list[dict[str, Any]] = [
+            {
+                "t": round(eff_start, 4),
+                "box": list(box_xyxy),
+                "inner": list(inner_xyxy),
+            }
+        ]
+        raw_box_keys = item.get("box_keys") or []
+        if isinstance(raw_box_keys, list):
+            for bk in sorted(
+                [k for k in raw_box_keys if isinstance(k, dict) and k.get("t") is not None],
+                key=lambda k: float(k["t"]),
+            ):
+                kt = round(_clamp(float(bk["t"]), eff_start, eff_end), 4)
+                k_box_override = _convert_user_box_to_xyxy(bk.get("box"), canvas_w, canvas_h)
+                k_solved = resolve_adaptive_frame(
+                    src_w,
+                    src_h,
+                    crop_pct,
+                    canvas_w,
+                    canvas_h,
+                    layout=str(bk.get("layout", layout)),
+                    area=float(bk["area"]) if bk.get("area") is not None else req_area,
+                    anchor=bk.get("anchor") if (isinstance(bk.get("anchor"), (list, tuple)) and len(bk["anchor"]) == 2) else req_anchor,
+                    max_upscale=max_upscale_req,
+                    topbar_h=topbar_h,
+                    bottom_safe=b_safe,
+                    portrait_canvas=is_portrait_canvas,
+                    frame=str(bk.get("frame", frame_style)),
+                    fit=str(bk.get("fit", fit_mode)),
+                    source_origin=raw_source,
+                    media_type=media_type,
+                    actual_kind=actual_kind,
+                    polarity=polarity,
+                    allow_fullbleed=allow_fullbleed,
+                    allow_upscale=allow_upscale,
+                    keep_topbar=keep_topbar,
+                    explicit_box=k_box_override,
+                    overlay_side=overlay_side,
+                    overlay_width_ratio=overlay_width_ratio,
+                )
+                keys.append(
+                    {
+                        "t": kt,
+                        "box": list(k_solved["box"]),
+                        "inner": list(k_solved["inner"]),
+                        "dur_ms": max(1, int(bk.get("dur_ms", 333))),
+                        "ease": str(bk.get("ease", "inout_cubic")).strip().lower(),
+                    }
+                )
+
+        default_z = _default_z_layer(layout)
+        z_layer = str(item.get("z_layer", default_z)).strip().lower()
+        if z_layer not in ("under_stage", "over_stage", "over_person"):
+            z_layer = default_z
+
+        # 规则 7：推镜速率（含旧键兼容，画框内静图默认 0.008/s，且总放大 <= max_upscale）
+        is_framed_still = (actual_kind != "video") and (layout not in ("full", "ambient_bg", "bg_dim"))
+        kb_raw = item.get("ken_burns")
+        if kb_raw is False:
+            kb_rate_raw = 0.0
+            kb_focus = (0.5, 0.45)
+        elif isinstance(kb_raw, dict):
+            default_r = DEFAULT_FRAMED_KB_RATE if is_framed_still else (0.010 if media_type == "receipt" else 0.012)
+            raw_r = kb_raw.get("rate_per_sec", kb_raw.get("zoom_rate", default_r))
+            kb_rate_raw = float(raw_r if raw_r is not None else default_r)
+            foc = kb_raw.get("focus", kb_raw.get("pan"))
+            if isinstance(foc, (list, tuple)) and len(foc) == 2:
+                kb_focus = (_clamp(float(foc[0]), 0.0, 1.0), _clamp(float(foc[1]), 0.0, 1.0))
+            else:
+                kb_focus = (0.5, 0.15 if media_type == "receipt" else 0.45)
+        else:
+            if actual_kind == "video":
+                kb_rate_raw = 0.0
+            elif is_framed_still:
+                kb_rate_raw = DEFAULT_FRAMED_KB_RATE
+            else:
+                kb_rate_raw = 0.010 if media_type == "receipt" else 0.012
+            kb_focus = (0.5, 0.15 if media_type == "receipt" else 0.45)
+
+        base_scale = float(solved["upscale"])
+        req_max_kb = max(0.5, float(max_upscale_req))
+        cap_for_kb = (
+            (MAX_UPSCALE_OVERRIDE if req_max_kb <= MAX_UPSCALE_CRISP + 1e-6 else min(req_max_kb, MAX_UPSCALE_OVERRIDE))
+            if allow_upscale
+            else min(req_max_kb, MAX_UPSCALE_CRISP)
+        )
+        kb_rate_clamped = _clamp(kb_rate_raw, 0.0, MAX_KEN_BURNS_RATE)
+        if layout not in AMBIENT_LAYOUTS and actual_kind != "video" and kb_rate_clamped > 0.0:
+            if base_scale >= cap_for_kb - 1e-6:
+                kb_rate_clamped = 0.0
+            else:
+                max_rate_for_cap = max(0.0, (cap_for_kb / max(base_scale, 1e-6) - 1.0) / max(clip_dur, 0.04))
+                if kb_rate_clamped > max_rate_for_cap:
+                    kb_rate_clamped = max_rate_for_cap
+        effective_upscale = (
+            base_scale * (1.0 + kb_rate_clamped * clip_dur)
+            if (actual_kind != "video" and layout not in AMBIENT_LAYOUTS)
+            else base_scale
+        )
+
+        # 规则 6：ambient_bg / bg_dim 强制 blur >= 10 与暗场 brightness <= 0.42 / 亮场 light_frost
+        tokens = _get_theme_tokens(aesthetic, polarity, theme_overrides)
+        fade_in = min(float(item.get("fade_in", 0.18)), clip_dur * 0.4)
+        fade_out = min(float(item.get("fade_out", 0.18)), clip_dur * 0.4)
+
+        if layout in AMBIENT_LAYOUTS:
+            raw_blur = float(item.get("blur_sigma", item.get("blur", 16.0)))
+            blur_sigma = _clamp(max(10.0, raw_blur), 10.0, 48.0)
+            tint_mode = str(item.get("tint_mode", "light_frost" if polarity == "light" else "dark_dim")).strip().lower()
+            frost_opacity = _clamp(float(item.get("frost_opacity", 0.72)), 0.45, 0.92)
+            if tint_mode == "light_frost":
+                dim_val = _clamp(float(item.get("dim", 0.0)), 0.0, 0.5)
+                brightness_val = 1.0
+            else:
+                if item.get("brightness") is not None:
+                    brightness_val = _clamp(float(item["brightness"]), 0.08, 0.42)
+                    dim_val = round(1.0 - brightness_val, 4)
+                else:
+                    dim_val = _clamp(max(0.58, float(item.get("dim", 0.68))), 0.58, 0.92)
+                    brightness_val = round(1.0 - dim_val, 4)
+            desat_val = _clamp(float(item.get("desaturate", 0.34)), 0.0, 0.85)
+        else:
+            blur_sigma = _clamp(float(item.get("blur_sigma", item.get("blur", 0.0))), 0.0, 48.0)
+            tint_mode = "none"
+            frost_opacity = 0.0
+            dim_val = _clamp(float(item.get("dim", 0.0)), 0.0, 0.92)
+            brightness_val = round(1.0 - dim_val, 4)
+            desat_val = _clamp(float(item.get("desaturate", 0.0)), 0.0, 0.85)
+
+        raw_pan = item.get("pan_vec")
+        if isinstance(raw_pan, (list, tuple)) and len(raw_pan) == 2:
+            pan_vec = (float(raw_pan[0]), float(raw_pan[1]))
+        else:
+            pan_vec = (0.0, 0.0)
+
+        # 入场 / 退场动画（规则 10）
+        enter_raw = item.get("enter")
+        if isinstance(enter_raw, dict):
+            enter_cfg = {
+                "kind": str(enter_raw.get("kind", "fade")).strip().lower(),
+                "dur_ms": max(1, int(enter_raw.get("dur_ms", 420))),
+            }
+        else:
+            enter_cfg = {"kind": "fade", "dur_ms": max(1, int(round(fade_in * 1000)))}
+
+        exit_raw = item.get("exit")
+        if isinstance(exit_raw, dict):
+            exit_cfg = {
+                "kind": str(exit_raw.get("kind", "fade")).strip().lower(),
+                "dur_ms": max(1, int(exit_raw.get("dur_ms", 200))),
+            }
+        else:
+            exit_cfg = {"kind": "fade", "dur_ms": max(1, int(round(fade_out * 1000)))}
+
+        default_radius = _default_radius_for_frame(frame_style, layout, tokens)
+        radius = max(0, int(item.get("radius", default_radius)))
+        tilt_deg = float(item.get("tilt_deg", (-1.5 if idx % 2 == 0 else 1.5) if layout == "editorial_float" else 0.0))
 
         entry: dict[str, Any] = {
             **item,
@@ -314,6 +1056,7 @@ def normalize_media_clips(
             "actual_kind": actual_kind,
             "declared_media_type": declared_type or media_type,
             "layout": layout,
+            "requested_layout": req_layout,
             "z_layer": z_layer,
             "start": round(eff_start, 4),
             "end": round(eff_end, 4),
@@ -323,40 +1066,123 @@ def normalize_media_clips(
             "trim_start": max(0.0, float(item.get("trim_start", 0.0))),
             "loop": bool(item.get("loop", True)),
             "ken_burns_rate_raw": round(kb_rate_raw, 5),
-            "ken_burns_rate": round(_clamp(kb_rate_raw, 0.0, MAX_KEN_BURNS_RATE), 5),
+            "ken_burns_rate": round(kb_rate_clamped, 5),
             "ken_burns_focus": kb_focus,
-            "fit": str(item.get("fit", "cover")).lower(),
+            "fit": fit_mode,
             "crop_pct": crop_pct,
             "frame": frame_style,
             "window_title": str(item.get("window_title", "")).strip(),
             "status_badge": str(item.get("status_badge", "")).strip(),
-            "overlay_side": str(item.get("overlay_side", default_side)).lower()
-            if str(item.get("overlay_side", "auto")).lower() in ("left", "right")
-            else default_side,
-            "overlay_width_ratio": _clamp(float(item.get("overlay_width_ratio", 0.46)), 0.34, 0.56),
-            "dim": _clamp(float(item.get("dim", default_dim)), 0.0, 0.92),
-            "blur_sigma": _clamp(float(item.get("blur_sigma", item.get("blur", default_blur))), 0.0, 48.0),
-            "desaturate": _clamp(float(item.get("desaturate", default_desat)), 0.0, 0.85),
-            "vignette": bool(item.get("vignette", layout == "bg_dim")),
-            "radius": max(0, int(item.get("radius", default_radius))),
-            "keep_topbar": bool(item.get("keep_topbar", True)),
+            "overlay_side": overlay_side,
+            "overlay_width_ratio": overlay_width_ratio,
+            "dim": dim_val,
+            "brightness": brightness_val,
+            "tint_mode": tint_mode,
+            "frost_opacity": frost_opacity,
+            "pan_vec": pan_vec,
+            "blur_sigma": blur_sigma,
+            "desaturate": desat_val,
+            "vignette": bool(item.get("vignette", layout in AMBIENT_LAYOUTS)),
+            "radius": radius,
+            "tilt_deg": tilt_deg,
+            "keep_topbar": keep_topbar,
             "fade_in": max(0.0, fade_in),
             "fade_out": max(0.0, fade_out),
+            "enter": enter_cfg,
+            "exit": exit_cfg,
             "caption": str(item.get("caption", "")).strip(),
             "src_width": src_w,
             "src_height": src_h,
             "src_duration": round(src_dur, 3),
+            "aesthetic": aesthetic,
+            "polarity": polarity,
+            "theme_tokens": tokens,
+            # 兼容既有 (x, y, w, h) + 新版契约 X3 / B-1 字段
+            "box": box_xywh,
+            "box_xyxy": box_xyxy,
+            "inner_xyxy": inner_xyxy,
+            "keys": keys,
+            "upscale": round(base_scale, 4),
+            "effective_upscale": round(effective_upscale, 4),
+            "area_ratio": round(float(solved["area_ratio"]), 4),
+            "crop_loss": round(float(solved["crop_loss"]), 4),
+            "demoted_from": solved["demoted_from"],
+            "flags": list(solved["flags"]),
         }
-        entry["box"] = _resolve_clip_box(entry, canvas_w, canvas_h, topbar_h, src_ar, default_side)
         normalized.append(entry)
 
     normalized.sort(key=lambda c: (c["start"], c["id"]))
     return normalized
 
 
+def build_media_layout_payload(
+    proj: Path,
+    storyboard: dict[str, Any],
+    duration: float,
+    canvas_w: int = DEFAULT_WIDTH,
+    canvas_h: int = DEFAULT_HEIGHT,
+    topbar_h: int = TOP_BAR_HEIGHT,
+    face: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """构建契约 X3 的 `_media_layout` 字典，供 graphics.py 注入 window.loadStoryboard。"""
+    clips = normalize_media_clips(
+        proj,
+        storyboard,
+        duration=duration,
+        canvas_w=canvas_w,
+        canvas_h=canvas_h,
+        topbar_h=topbar_h,
+        face=face,
+    )
+    out: dict[str, Any] = {}
+    for c in clips:
+        out[c["id"]] = {
+            "start": round(float(c["start"]), 4),
+            "end": round(float(c["end"]), 4),
+            "layout": c["layout"],
+            "frame": c["frame"],
+            "radius": int(c["radius"]),
+            "keys": c["keys"],
+            "src_w": int(c["src_width"]),
+            "src_h": int(c["src_height"]),
+            "upscale": round(float(c["upscale"]), 4),
+        }
+    return out
+
+
+def eval_clip_box_at(keys: list[dict[str, Any]], t: float) -> tuple[list[float], list[float]]:
+    """按契约 X3 缓动在关键帧间插值返回当前时刻的 (box_xyxy, inner_xyxy)。"""
+    if not keys:
+        return [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0]
+    if len(keys) == 1 or t <= float(keys[0]["t"]):
+        return [float(v) for v in keys[0]["box"]], [float(v) for v in keys[0]["inner"]]
+
+    idx = 0
+    for i, kf in enumerate(keys):
+        if t >= float(kf["t"]):
+            idx = i
+        else:
+            break
+
+    cur = keys[idx]
+    if idx == 0:
+        return [float(v) for v in cur["box"]], [float(v) for v in cur["inner"]]
+
+    prev = keys[idx - 1]
+    dur_s = max(0.0, float(cur.get("dur_ms", 333)) / 1000.0)
+    dt = float(t) - float(cur["t"])
+    if dur_s <= 1e-6 or dt >= dur_s:
+        return [float(v) for v in cur["box"]], [float(v) for v in cur["inner"]]
+
+    k = eval_easing(str(cur.get("ease", "inout_cubic")), dt / dur_s)
+    box = [float(prev["box"][j]) + (float(cur["box"][j]) - float(prev["box"][j])) * k for j in range(4)]
+    inner = [float(prev["inner"][j]) + (float(cur["inner"][j]) - float(prev["inner"][j])) * k for j in range(4)]
+    return box, inner
+
+
 def collect_bg_dim_intervals(clips: list[dict[str, Any]]) -> list[tuple[float, float]]:
-    """收集所有需要舞台透明底层的 bg_dim 区间。"""
-    return [(c["start"], c["end"]) for c in clips if c["layout"] == "bg_dim"]
+    """收集所有需要舞台透明底层的 bg_dim / ambient_bg 区间。"""
+    return [(c["start"], c["end"]) for c in clips if c["layout"] in AMBIENT_LAYOUTS]
 
 
 def _cover_crop_box_float(
@@ -383,54 +1209,97 @@ def _cover_crop_box_float(
     return x0, y0, cw, ch
 
 
+def _apply_mild_usm(bgr: np.ndarray, amount: float = 0.3) -> np.ndarray:
+    """轻度反锐化掩模（用于 1.0 < scale <= 1.25 微放大，提升边缘清晰度）。"""
+    if amount <= 1e-4 or bgr.shape[0] < 16 or bgr.shape[1] < 16:
+        return bgr
+    blur = cv2.GaussianBlur(bgr, (0, 0), 1.0)
+    return cv2.addWeighted(bgr, 1.0 + amount, blur, -amount, 0)
+
+
+def _resize_crisp_bgr(img_bgr: np.ndarray, target_w: int, target_h: int) -> np.ndarray:
+    """规则 8：缩小用 INTER_AREA，微放大（1.0 < s <= 1.25）用 LANCZOS + 轻度 USM (0.3)。"""
+    sh, sw = img_bgr.shape[:2]
+    tw = max(2, int(target_w))
+    th = max(2, int(target_h))
+    if sw == tw and sh == th:
+        return img_bgr
+    scale = max(tw / max(1, sw), th / max(1, sh))
+    if scale < 0.999:
+        return cv2.resize(img_bgr, (tw, th), interpolation=cv2.INTER_AREA)
+    up = cv2.resize(img_bgr, (tw, th), interpolation=cv2.INTER_LANCZOS4)
+    if scale <= MAX_UPSCALE_CRISP + 0.02:
+        return _apply_mild_usm(up, amount=0.3)
+    return up
+
+
 def render_photo_subpixel(
     pil_img: Image.Image,
     target_w: int,
     target_h: int,
     elapsed_sec: float,
-    rate_per_sec: float = 0.015,
+    rate_per_sec: float = DEFAULT_FRAMED_KB_RATE,
     focus: tuple[float, float] = (0.5, 0.45),
-    fit: str = "cover",
+    fit: str = "contain",
+    bg_rgb: tuple[int, int, int] = (18, 20, 26),
+    pan_vec: tuple[float, float] = (0.0, 0.0),
 ) -> np.ndarray:
     """使用 PIL 浮点 box 进行亚像素缓慢推镜渲染（零整数像素抖动），返回 BGR 数组。"""
     src_w, src_h = pil_img.size
+    tw = max(2, int(target_w))
+    th = max(2, int(target_h))
     rate = _clamp(rate_per_sec, 0.0, MAX_KEN_BURNS_RATE)
     zoom = 1.0 + rate * max(0.0, elapsed_sec)
+    pvx, pvy = pan_vec
 
     if fit == "contain":
-        # 适合需要完整展示边框的证据图：先等比缩放贴入深色底板，再微推
-        scale = min(target_w / max(1, src_w), target_h / max(1, src_h))
+        scale = min(tw / max(1, src_w), th / max(1, src_h))
         nw = max(2, int(round(src_w * scale)))
         nh = max(2, int(round(src_h * scale)))
-        fitted = pil_img.resize((nw, nh), Image.Resampling.LANCZOS)
-        bg = Image.new("RGB", (target_w, target_h), (18, 20, 26))
-        bg.paste(fitted, ((target_w - nw) // 2, (target_h - nh) // 2))
-        if zoom <= 1.0001:
-            rgb = np.array(bg, dtype=np.uint8)
-            return rgb[:, :, ::-1].copy()
-        cw = target_w / zoom
-        ch = target_h / zoom
+        if scale < 0.999:
+            fitted = pil_img.resize((nw, nh), Image.Resampling.LANCZOS)
+        else:
+            fitted = pil_img.resize((nw, nh), Image.Resampling.LANCZOS)
+        bg = Image.new("RGB", (tw, th), bg_rgb)
+        bg.paste(fitted, ((tw - nw) // 2, (th - nh) // 2))
+        if zoom <= 1.0001 and abs(pvx) < 1e-4 and abs(pvy) < 1e-4:
+            bgr = np.array(bg, dtype=np.uint8)[:, :, ::-1].copy()
+            if 1.001 < scale <= MAX_UPSCALE_CRISP + 0.02:
+                bgr = _apply_mild_usm(bgr, amount=0.3)
+            return bgr
+        cw = tw / zoom
+        ch = th / zoom
         fx, fy = focus
-        x0 = _clamp(fx * target_w - cw * 0.5, 0.0, target_w - cw)
-        y0 = _clamp(fy * target_h - ch * 0.5, 0.0, target_h - ch)
-        zoomed = bg.resize((target_w, target_h), Image.Resampling.LANCZOS, box=(x0, y0, x0 + cw, y0 + ch))
-        rgb = np.array(zoomed, dtype=np.uint8)
-        return rgb[:, :, ::-1].copy()
+        x0 = _clamp(fx * tw - cw * 0.5 + pvx * elapsed_sec, 0.0, max(0.0, tw - cw))
+        y0 = _clamp(fy * th - ch * 0.5 + pvy * elapsed_sec, 0.0, max(0.0, th - ch))
+        zoomed = bg.resize((tw, th), Image.Resampling.LANCZOS, box=(x0, y0, x0 + cw, y0 + ch))
+        bgr = np.array(zoomed, dtype=np.uint8)[:, :, ::-1].copy()
+        eff_scale = scale * zoom
+        if 1.001 < eff_scale <= MAX_UPSCALE_CRISP + 0.02:
+            bgr = _apply_mild_usm(bgr, amount=0.3)
+        return bgr
 
-    bx, by, bw, bh = _cover_crop_box_float(src_w, src_h, target_w, target_h, focus)
-    cw = bw / zoom
-    ch = bh / zoom
+    bx, by, bw, bh = _cover_crop_box_float(src_w, src_h, tw, th, focus)
+    # 存在斜向漂移 pan_vec 时，自动增加轻微缩放余量以支持无黑边移动
+    eff_zoom = zoom
+    if abs(pvx) > 1e-3 or abs(pvy) > 1e-3:
+        eff_zoom = max(eff_zoom, 1.08)
+    cw = bw / eff_zoom
+    ch = bh / eff_zoom
     fx, fy = focus
-    cx = bx + bw * fx
-    cy = by + bh * fy
+    cx = bx + bw * fx + pvx * elapsed_sec
+    cy = by + bh * fy + pvy * elapsed_sec
     x0 = _clamp(cx - cw * 0.5, 0.0, max(0.0, src_w - cw))
     y0 = _clamp(cy - ch * 0.5, 0.0, max(0.0, src_h - ch))
     x1 = min(float(src_w), x0 + cw)
     y1 = min(float(src_h), y0 + ch)
 
-    out_im = pil_img.resize((target_w, target_h), Image.Resampling.LANCZOS, box=(x0, y0, x1, y1))
-    rgb = np.array(out_im, dtype=np.uint8)
-    return rgb[:, :, ::-1].copy()
+    out_im = pil_img.resize((tw, th), Image.Resampling.LANCZOS, box=(x0, y0, x1, y1))
+    bgr = np.array(out_im, dtype=np.uint8)[:, :, ::-1].copy()
+    eff_scale = max(tw / max(1.0, x1 - x0), th / max(1.0, y1 - y0))
+    if 1.001 < eff_scale <= MAX_UPSCALE_CRISP + 0.02:
+        bgr = _apply_mild_usm(bgr, amount=0.3)
+    return bgr
 
 
 def _clip_cache_signature(clip: dict[str, Any], fps: int) -> str:
@@ -443,7 +1312,8 @@ def _clip_cache_signature(clip: dict[str, Any], fps: int) -> str:
         "trim_start": clip["trim_start"],
         "duration": clip["duration"],
         "loop": clip["loop"],
-        "box": clip["box"],
+        "keys": clip.get("keys") or [],
+        "fit": clip.get("fit", "contain"),
         "crop_pct": clip.get("crop_pct", (0.0, 0.0, 0.0, 0.0)),
         "frame": clip.get("frame", "none"),
         "fps": fps,
@@ -454,29 +1324,43 @@ def _clip_cache_signature(clip: dict[str, Any], fps: int) -> str:
 def _saas_window_bar_height(frame_style: str, total_h: int) -> int:
     if frame_style in ("saas_window", "saas_window_dark") and total_h >= 240:
         return 46
+    if frame_style == "browser" and total_h >= 220:
+        return 44
     return 0
 
 
-_WINDOW_BAR_CACHE: dict[tuple[int, int, str, str, str], np.ndarray] = {}
+_WINDOW_BAR_CACHE: dict[tuple[int, int, str, str, str, str, str], np.ndarray] = {}
 
 
-def _get_saas_window_bar(
+def _get_window_bar(
     tw: int,
     bar_h: int,
     frame_style: str,
     window_title: str,
     status_badge: str,
+    polarity: str = "dark",
+    tokens: dict[str, Any] | None = None,
 ) -> np.ndarray:
-    """缓存高定 macOS SaaS 窗口顶栏图像，避免逐帧反复加载字体与重绘。"""
-    key = (tw, bar_h, frame_style, window_title, status_badge)
+    """缓存高定浏览器/SaaS 窗口顶栏图像，支持令牌自适应配色。"""
+    tok = tokens or _FALLBACK_TOKENS["dark" if polarity == "dark" else "light"]
+    accent_hex = str(tok.get("accent", "#8554E8"))
+    key = (tw, bar_h, frame_style, window_title, status_badge, polarity, accent_hex)
     cached = _WINDOW_BAR_CACHE.get(key)
     if cached is not None:
         return cached
 
-    is_dark = frame_style == "saas_window_dark"
-    bar_rgb = (24, 26, 34) if is_dark else (248, 249, 252)
-    sep_rgb = (44, 48, 60) if is_dark else (228, 231, 238)
-    title_rgb = (196, 202, 214) if is_dark else (92, 98, 112)
+    is_dark = (frame_style == "saas_window_dark") or (frame_style == "browser" and polarity == "dark")
+    if is_dark:
+        bar_rgb = _parse_rgb_color(tok.get("bg_2"), (22, 24, 32))
+        sep_rgb = (48, 52, 66)
+        title_rgb = _parse_rgb_color(tok.get("muted"), (190, 196, 210))
+        url_bg = (34, 36, 46)
+    else:
+        bar_rgb = _parse_rgb_color(tok.get("bg_2"), (246, 247, 251))
+        sep_rgb = (224, 227, 236)
+        title_rgb = _parse_rgb_color(tok.get("muted"), (92, 98, 112))
+        url_bg = (255, 255, 255)
+    accent_rgb = _parse_rgb_color(accent_hex, (133, 84, 232))
 
     bar_im = Image.new("RGB", (tw, bar_h), bar_rgb)
     draw = ImageDraw.Draw(bar_im)
@@ -484,17 +1368,30 @@ def _get_saas_window_bar(
 
     dot_cy = bar_h // 2
     for idx, col in enumerate(((255, 95, 86), (255, 189, 46), (39, 201, 63))):
-        cx = 24 + idx * 20
-        draw.ellipse([cx - 6, dot_cy - 6, cx + 6, dot_cy + 6], fill=col)
+        cx = 22 + idx * 18
+        draw.ellipse([cx - 5, dot_cy - 5, cx + 5, dot_cy + 5], fill=col)
 
     try:
-        font_title = ImageFont.truetype(str(DEFAULT_FONT_PATH), 18)
-        font_badge = ImageFont.truetype(str(DEFAULT_FONT_PATH), 15)
+        font_title = ImageFont.truetype(str(DEFAULT_FONT_PATH), 17)
+        font_badge = ImageFont.truetype(str(DEFAULT_FONT_PATH), 14)
     except Exception:
         font_title = ImageFont.load_default()
         font_badge = ImageFont.load_default()
 
-    if window_title:
+    # browser 样式在中间绘制紧凑地址胶囊
+    if frame_style == "browser":
+        pill_w = min(max(180, int(tw * 0.44)), max(180, tw - 180))
+        pill_h = max(24, bar_h - 16)
+        px0 = (tw - pill_w) // 2
+        py0 = (bar_h - pill_h) // 2
+        draw.rounded_rectangle([px0, py0, px0 + pill_w, py0 + pill_h], radius=pill_h // 2, fill=url_bg, outline=sep_rgb, width=1)
+        label = window_title or "evidence.local"
+        tb = draw.textbbox((0, 0), label, font=font_title)
+        text_w, text_h = tb[2] - tb[0], tb[3] - tb[1]
+        tx = px0 + max(12, (pill_w - text_w) // 2)
+        ty = py0 + (pill_h - text_h) // 2 - 1
+        draw.text((tx, ty), label, fill=title_rgb, font=font_title)
+    elif window_title:
         tb = draw.textbbox((0, 0), window_title, font=font_title)
         text_w = tb[2] - tb[0]
         text_h = tb[3] - tb[1]
@@ -506,24 +1403,130 @@ def _get_saas_window_bar(
         sb = draw.textbbox((0, 0), status_badge, font=font_badge)
         sw = sb[2] - sb[0]
         sh = sb[3] - sb[1]
-        pw = sw + 34
-        ph = 28
-        px1 = tw - 18
+        pw = sw + 32
+        ph = 26
+        px1 = tw - 16
         px0 = max(100, px1 - pw)
         py0 = (bar_h - ph) // 2
         pill_bg = (255, 255, 255) if is_dark else (20, 21, 27)
         pill_fg = (20, 21, 27) if is_dark else (255, 255, 255)
-        draw.rounded_rectangle([px0, py0, px1, py0 + ph], radius=14, fill=pill_bg)
-        gx = px0 + 13
+        draw.rounded_rectangle([px0, py0, px1, py0 + ph], radius=13, fill=pill_bg)
+        gx = px0 + 12
         gy = py0 + ph // 2
-        draw.ellipse([gx - 4, gy - 4, gx + 4, gy + 4], fill=(52, 211, 153))
-        draw.text((px0 + 23, py0 + (ph - sh) // 2 - 2), status_badge, fill=pill_fg, font=font_badge)
+        draw.ellipse([gx - 4, gy - 4, gx + 4, gy + 4], fill=accent_rgb)
+        draw.text((px0 + 22, py0 + (ph - sh) // 2 - 2), status_badge, fill=pill_fg, font=font_badge)
 
     bar_bgr = np.array(bar_im, dtype=np.uint8)[:, :, ::-1].copy()
-    if len(_WINDOW_BAR_CACHE) > 32:
+    if len(_WINDOW_BAR_CACHE) > 48:
         _WINDOW_BAR_CACHE.clear()
     _WINDOW_BAR_CACHE[key] = bar_bgr
     return bar_bgr
+
+
+def _apply_frame_chrome(
+    content_bgr: np.ndarray,
+    outer_w: int,
+    outer_h: int,
+    inner_rect_rel: tuple[int, int, int, int],
+    clip: dict[str, Any],
+) -> np.ndarray:
+    """按 6 种令牌化框体 + 2 种 SaaS 窗体包裹媒体内容，输出 (outer_h, outer_w, 3) BGR。"""
+    fs = str(clip.get("frame", "none")).strip().lower()
+    ix0, iy0, in_w, in_h = inner_rect_rel
+    in_w = max(8, min(outer_w, in_w))
+    in_h = max(8, min(outer_h, in_h))
+
+    if content_bgr.shape[1] != in_w or content_bgr.shape[0] != in_h:
+        body = _resize_crisp_bgr(content_bgr, in_w, in_h)
+    else:
+        body = content_bgr
+
+    if fs in ("none", "glass"):
+        if body.shape[1] != outer_w or body.shape[0] != outer_h:
+            return _resize_crisp_bgr(body, outer_w, outer_h)
+        return body
+
+    tokens = clip.get("theme_tokens") or _FALLBACK_TOKENS["dark"]
+    polarity = str(clip.get("polarity", "dark")).lower()
+
+    if fs in ("saas_window", "saas_window_dark", "browser"):
+        bar_h = max(0, iy0)
+        if bar_h <= 0:
+            return _resize_crisp_bgr(body, outer_w, outer_h)
+        bar_bgr = _get_window_bar(
+            outer_w,
+            bar_h,
+            fs,
+            str(clip.get("window_title", "")),
+            str(clip.get("status_badge", "")),
+            polarity=polarity,
+            tokens=tokens,
+        )
+        out = np.empty((outer_h, outer_w, 3), dtype=np.uint8)
+        out[:bar_h] = bar_bgr
+        rem_h = max(2, outer_h - bar_h)
+        out[bar_h:] = body if (body.shape[0] == rem_h and body.shape[1] == outer_w) else _resize_crisp_bgr(body, outer_w, rem_h)
+        return out
+
+    if fs == "monitor":
+        bezel_rgb = (22, 23, 28) if polarity == "dark" else (30, 32, 38)
+        out = np.full((outer_h, outer_w, 3), _rgb_to_bgr(bezel_rgb), dtype=np.uint8)
+        out[iy0 : iy0 + in_h, ix0 : ix0 + in_w] = body
+        # 底部细微金属下巴与状态指示灯
+        chin_y = iy0 + in_h + max(4, (outer_h - (iy0 + in_h)) // 2)
+        accent_bgr = _rgb_to_bgr(_parse_rgb_color(tokens.get("accent"), (133, 84, 232)))
+        if 0 <= chin_y < outer_h:
+            cv2.circle(out, (outer_w // 2, chin_y), 3, accent_bgr, -1, lineType=cv2.LINE_AA)
+        return out
+
+    if fs == "device_phone":
+        shell_rgb = (18, 19, 24)
+        out = np.full((outer_h, outer_w, 3), _rgb_to_bgr(shell_rgb), dtype=np.uint8)
+        out[iy0 : iy0 + in_h, ix0 : ix0 + in_w] = body
+        # 顶部灵动岛胶囊
+        pill_w = max(44, int(outer_w * 0.24))
+        pill_h = 10
+        px0 = (outer_w - pill_w) // 2
+        py0 = max(5, (iy0 - pill_h) // 2)
+        cv2.rectangle(out, (px0, py0), (px0 + pill_w, py0 + pill_h), (8, 9, 12), -1)
+        # 底部手势指示条
+        bar_w = max(54, int(outer_w * 0.30))
+        bx0 = (outer_w - bar_w) // 2
+        by0 = min(outer_h - 8, iy0 + in_h + max(6, (outer_h - (iy0 + in_h)) // 2))
+        cv2.line(out, (bx0, by0), (bx0 + bar_w, by0), (168, 172, 184), 3, lineType=cv2.LINE_AA)
+        return out
+
+    if fs in ("mat", "polaroid"):
+        mat_rgb = _parse_rgb_color(tokens.get("card"), (247, 244, 238) if polarity == "light" else (36, 34, 42))
+        if fs == "polaroid" and polarity == "dark":
+            # Polaroid 相纸在暗底也保持柔和纸感亮框，制造强实体对比
+            mat_rgb = (244, 241, 235)
+        out = np.full((outer_h, outer_w, 3), _rgb_to_bgr(mat_rgb), dtype=np.uint8)
+        out[iy0 : iy0 + in_h, ix0 : ix0 + in_w] = body
+        # 内框 1px 细压边
+        rim_col = (210, 206, 198) if sum(mat_rgb) > 380 else (68, 66, 78)
+        cv2.rectangle(out, (ix0 - 1, iy0 - 1), (ix0 + in_w, iy0 + in_h), _rgb_to_bgr(rim_col), 1)
+        if fs == "polaroid" and clip.get("caption"):
+            # 将 caption 精致地写在拍立得底部留白区
+            pil_card = Image.fromarray(out[:, :, ::-1])
+            draw = ImageDraw.Draw(pil_card)
+            try:
+                fnt = ImageFont.truetype(str(DEFAULT_FONT_PATH), 18)
+            except Exception:
+                fnt = ImageFont.load_default()
+            cap_text = str(clip["caption"])[:32]
+            tb = draw.textbbox((0, 0), cap_text, font=fnt)
+            cw_t = tb[2] - tb[0]
+            ch_t = tb[3] - tb[1]
+            tx = max(ix0, (outer_w - cw_t) // 2)
+            chin_top = iy0 + in_h
+            ty = chin_top + max(6, (outer_h - chin_top - ch_t) // 2 - 2)
+            ink = (42, 40, 38) if sum(mat_rgb) > 380 else (232, 228, 222)
+            draw.text((tx, ty), cap_text, font=fnt, fill=ink)
+            out = np.array(pil_card, dtype=np.uint8)[:, :, ::-1].copy()
+        return out
+
+    return _resize_crisp_bgr(body, outer_w, outer_h)
 
 
 def _apply_saas_window_frame(
@@ -534,21 +1537,24 @@ def _apply_saas_window_frame(
     window_title: str = "",
     status_badge: str = "",
 ) -> np.ndarray:
-    """为自有实机录屏/证据图套上高定 macOS SaaS 窗口顶栏（带缓存，零逐帧字体绘制开销）。"""
+    """兼容旧版调用：为自有实机录屏/证据图套上高定 macOS SaaS 窗口顶栏。"""
     bar_h = _saas_window_bar_height(frame_style, th)
     if bar_h <= 0:
         return content_bgr
-    body_h = max(16, th - bar_h)
-    if content_bgr.shape[1] != tw or content_bgr.shape[0] != body_h:
-        body_bgr = cv2.resize(content_bgr, (tw, body_h), interpolation=cv2.INTER_LINEAR)
-    else:
-        body_bgr = content_bgr
-
-    bar_bgr = _get_saas_window_bar(tw, bar_h, frame_style, window_title, status_badge)
-    out = np.empty((th, tw, 3), dtype=np.uint8)
-    out[:bar_h] = bar_bgr
-    out[bar_h:] = body_bgr
-    return out
+    polarity = "dark" if frame_style == "saas_window_dark" else "light"
+    return _apply_frame_chrome(
+        content_bgr,
+        tw,
+        th,
+        (0, bar_h, tw, max(16, th - bar_h)),
+        {
+            "frame": frame_style,
+            "window_title": window_title,
+            "status_badge": status_badge,
+            "polarity": polarity,
+            "theme_tokens": _FALLBACK_TOKENS[polarity],
+        },
+    )
 
 
 def prepare_broll_video_clip(
@@ -556,7 +1562,7 @@ def prepare_broll_video_clip(
     out_dir: Path,
     fps: int = DEFAULT_FPS,
 ) -> Path:
-    """将真视频 B-roll 预裁切为标准 30fps 静音高光 MP4（带缓存，供合成与剪映共享）。"""
+    """将真视频 B-roll 预裁切为标准定帧率静音高光 MP4（带缓存，供合成与剪映共享）。"""
     src_path: Path = clip["src_path"]
     if not src_path.is_file():
         raise FileNotFoundError(f"找不到 B-roll 视频素材: {src_path}")
@@ -571,12 +1577,18 @@ def prepare_broll_video_clip(
         return out_mp4
 
     ffmpeg_bin, _ = resolve_ffmpeg_binaries()
-    _, _, tw, th = clip["box"]
-    bar_h = _saas_window_bar_height(str(clip.get("frame", "none")), th)
-    target_h = max(16, th - bar_h)
-    # H.264 yuv420p 要求宽高为偶数
-    enc_w = max(2, tw - (tw % 2))
-    enc_h = max(2, target_h - (target_h % 2))
+    # 若存在 box_keys，取全部关键帧中的最大内框尺寸进行编码，避免变位放大时发糊
+    keys = clip.get("keys") or []
+    if keys:
+        max_w = max(max(16, int(round(k["inner"][2] - k["inner"][0]))) for k in keys)
+        max_h = max(max(16, int(round(k["inner"][3] - k["inner"][1]))) for k in keys)
+    else:
+        ix0, iy0, ix1, iy1 = clip.get("inner_xyxy") or [0, 0, clip["box"][2], clip["box"][3]]
+        max_w = max(16, int(ix1 - ix0))
+        max_h = max(16, int(iy1 - iy0))
+
+    enc_w = max(2, max_w - (max_w % 2))
+    enc_h = max(2, max_h - (max_h % 2))
     trim_start = float(clip["trim_start"])
     dur = float(clip["duration"])
     src_dur = float(clip["src_duration"])
@@ -589,12 +1601,20 @@ def prepare_broll_video_clip(
         h_ratio = max(0.1, 1.0 - ct - cb)
         crop_prefix = f"crop=iw*{w_ratio:.4f}:ih*{h_ratio:.4f}:iw*{cl:.4f}:ih*{ct:.4f},"
 
-    vf = (
-        f"fps={fps},"
-        f"{crop_prefix}"
-        f"scale={enc_w}:{enc_h}:force_original_aspect_ratio=increase:flags=lanczos,"
-        f"crop={enc_w}:{enc_h},setsar=1"
-    )
+    if clip.get("fit", "contain") == "contain":
+        vf = (
+            f"fps={fps},"
+            f"{crop_prefix}"
+            f"scale={enc_w}:{enc_h}:force_original_aspect_ratio=decrease:flags=lanczos,"
+            f"pad={enc_w}:{enc_h}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1"
+        )
+    else:
+        vf = (
+            f"fps={fps},"
+            f"{crop_prefix}"
+            f"scale={enc_w}:{enc_h}:force_original_aspect_ratio=increase:flags=lanczos,"
+            f"crop={enc_w}:{enc_h},setsar=1"
+        )
 
     cmd: list[str] = [ffmpeg_bin, "-y", "-hide_banner", "-v", "error"]
     if need_loop:
@@ -630,12 +1650,20 @@ def _apply_dim_and_vignette(
     vignette: bool,
     blur_sigma: float = 0.0,
     desaturate: float = 0.0,
+    tint_mode: str = "none",
+    frost_opacity: float = 0.72,
+    frost_bgr: tuple[int, int, int] = (255, 255, 255),
 ) -> np.ndarray:
-    if dim <= 0.005 and not vignette and blur_sigma <= 0.2 and desaturate <= 0.01:
+    if (
+        dim <= 0.005
+        and not vignette
+        and blur_sigma <= 0.2
+        and desaturate <= 0.01
+        and tint_mode != "light_frost"
+    ):
         return frame_bgr
     work = frame_bgr
     h, w = work.shape[:2]
-    # 电影级大光圈奶油景深柔焦（降采样高速高斯滤波，消除实拍锐边与前景图表打架）
     if blur_sigma > 0.25 and w >= 32 and h >= 32:
         down = 6
         sw, sh = max(8, w // down), max(8, h // down)
@@ -645,20 +1673,26 @@ def _apply_dim_and_vignette(
         work = cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR)
 
     out = work.astype(np.float32)
-    # 适度收敛背景花哨饱和度，守护全片 60-30-10 单强调色纯净度
     if desaturate > 0.01:
         luma = (0.114 * out[:, :, 0] + 0.587 * out[:, :, 1] + 0.299 * out[:, :, 2])[:, :, None]
         ds = _clamp(desaturate, 0.0, 0.85)
         out = out * (1.0 - ds) + luma * ds
 
-    if dim > 0.005:
-        out *= (1.0 - _clamp(dim, 0.0, 0.92))
+    if tint_mode == "light_frost":
+        fo = _clamp(frost_opacity, 0.45, 0.92)
+        veil = np.array(frost_bgr, dtype=np.float32)[None, None, :]
+        out = out * (1.0 - fo) + veil * fo
+    elif dim > 0.005:
+        out *= 1.0 - _clamp(dim, 0.0, 0.92)
 
     if vignette:
         yy = np.linspace(-1.0, 1.0, h, dtype=np.float32)[:, None]
         xx = np.linspace(-1.0, 1.0, w, dtype=np.float32)[None, :]
         dist2 = xx * xx + yy * yy
-        vig = np.clip(1.0 - 0.36 * dist2, 0.44, 1.0)[:, :, None]
+        if tint_mode == "light_frost":
+            vig = np.clip(1.0 - 0.10 * dist2, 0.86, 1.0)[:, :, None]
+        else:
+            vig = np.clip(1.0 - 0.36 * dist2, 0.44, 1.0)[:, :, None]
         out *= vig
     return np.clip(out, 0, 255).astype(np.uint8)
 
@@ -696,18 +1730,77 @@ def _draw_caption_badge(frame_bgr: np.ndarray, caption: str, font_path: str = DE
     return frame_bgr
 
 
-def _clip_envelope_alpha(clip: dict[str, Any], t: float) -> float:
-    st, ed = clip["start"], clip["end"]
+def _eval_enter_exit_transform(clip: dict[str, Any], t: float) -> tuple[float, float, float, float, float]:
+    """计算入场/退场动画状态，返回 (alpha, dx_px, dy_px, scale, clip_reveal_ratio)。"""
+    st, ed = float(clip["start"]), float(clip["end"])
     if t < st or t > ed:
-        return 0.0
-    a = 1.0
-    fi = clip["fade_in"]
-    fo = clip["fade_out"]
-    if fi > 0.001 and (t - st) < fi:
-        a = min(a, _smoothstep((t - st) / fi))
-    if fo > 0.001 and (ed - t) < fo:
-        a = min(a, _smoothstep((ed - t) / fo))
-    return _clamp(a, 0.0, 1.0)
+        return 0.0, 0.0, 0.0, 1.0, 1.0
+
+    alpha = 1.0
+    dx, dy, scale, reveal = 0.0, 0.0, 1.0, 1.0
+
+    enter = clip.get("enter") or {"kind": "fade", "dur_ms": int(round(clip.get("fade_in", 0.18) * 1000))}
+    e_dur = min(float(enter.get("dur_ms", 420)) / 1000.0, clip["duration"] * 0.45)
+    e_kind = str(enter.get("kind", "fade")).strip().lower()
+    if e_dur > 0.001 and (t - st) < e_dur:
+        u = _clamp((t - st) / e_dur, 0.0, 1.0)
+        if e_kind == "spring_up":
+            k = eval_easing("out_back", u)
+            alpha = min(alpha, _clamp(u * 2.4, 0.0, 1.0))
+            dy += (1.0 - k) * 48.0
+            scale *= 0.94 + 0.06 * _clamp(k, 0.0, 1.08)
+        elif e_kind == "scale_pop":
+            k = eval_easing("out_back", u)
+            alpha = min(alpha, _clamp(u * 2.5, 0.0, 1.0))
+            scale *= 0.86 + 0.14 * _clamp(k, 0.0, 1.08)
+        elif e_kind == "clip_reveal":
+            k = eval_easing("out_cubic", u)
+            reveal = min(reveal, max(0.02, k))
+            alpha = min(alpha, _clamp(u * 3.0, 0.0, 1.0))
+        elif e_kind == "glide_left":
+            k = eval_easing("out_cubic", u)
+            alpha = min(alpha, _clamp(u * 2.2, 0.0, 1.0))
+            dx += (1.0 - k) * 90.0
+        elif e_kind == "glide_right":
+            k = eval_easing("out_cubic", u)
+            alpha = min(alpha, _clamp(u * 2.2, 0.0, 1.0))
+            dx -= (1.0 - k) * 90.0
+        else:
+            alpha = min(alpha, _smoothstep(u))
+
+    exit_cfg = clip.get("exit") or {"kind": "fade", "dur_ms": int(round(clip.get("fade_out", 0.18) * 1000))}
+    x_dur = min(float(exit_cfg.get("dur_ms", 200)) / 1000.0, clip["duration"] * 0.45)
+    x_kind = str(exit_cfg.get("kind", "fade")).strip().lower()
+    if x_dur > 0.001 and (ed - t) < x_dur:
+        u = _clamp((ed - t) / x_dur, 0.0, 1.0)  # 1 -> 0
+        if x_kind == "spring_up":
+            k = eval_easing("out_cubic", u)
+            alpha = min(alpha, k)
+            dy += (1.0 - k) * 32.0
+        elif x_kind == "scale_pop":
+            k = eval_easing("out_cubic", u)
+            alpha = min(alpha, k)
+            scale *= 0.92 + 0.08 * k
+        elif x_kind == "clip_reveal":
+            reveal = min(reveal, max(0.02, eval_easing("out_cubic", u)))
+            alpha = min(alpha, _clamp(u * 2.5, 0.0, 1.0))
+        elif x_kind == "glide_left":
+            k = eval_easing("out_cubic", u)
+            alpha = min(alpha, k)
+            dx -= (1.0 - k) * 70.0
+        elif x_kind == "glide_right":
+            k = eval_easing("out_cubic", u)
+            alpha = min(alpha, k)
+            dx += (1.0 - k) * 70.0
+        else:
+            alpha = min(alpha, _smoothstep(u))
+
+    return _clamp(alpha, 0.0, 1.0), dx, dy, scale, reveal
+
+
+def _clip_envelope_alpha(clip: dict[str, Any], t: float) -> float:
+    a, _, _, _, _ = _eval_enter_exit_transform(clip, t)
+    return a
 
 
 class _RoundedMaskCache:
@@ -716,7 +1809,7 @@ class _RoundedMaskCache:
     def __init__(self) -> None:
         self._cache: dict[tuple[int, int, int, int], tuple[np.ndarray, np.ndarray]] = {}
 
-    def get(self, w: int, h: int, r: int, border_px: int = 3) -> tuple[np.ndarray, np.ndarray]:
+    def get(self, w: int, h: int, r: int, border_px: int = 2) -> tuple[np.ndarray, np.ndarray]:
         key = (w, h, min(r, w // 2, h // 2), border_px)
         if key in self._cache:
             return self._cache[key]
@@ -743,7 +1836,7 @@ class _RoundedMaskCache:
             )
         stroke_mask = np.array(stroke_hi.resize((mw, mh), Image.Resampling.LANCZOS), dtype=np.float32) / 255.0
 
-        if len(self._cache) > 48:
+        if len(self._cache) > 64:
             self._cache.clear()
         self._cache[key] = (fill_mask, stroke_mask)
         return fill_mask, stroke_mask
@@ -755,40 +1848,55 @@ def composite_media_clip(
     clip: dict[str, Any],
     alpha_w: float,
     mask_cache: _RoundedMaskCache,
+    *,
+    box_override: tuple[int, int, int, int] | None = None,
+    inner_rel_override: tuple[int, int, int, int] | None = None,
+    clip_reveal: float = 1.0,
 ) -> None:
-    """将单个 B-roll 画面按布局、圆角投影与淡入淡出合成到 canvas。"""
+    """将单个 B-roll 画面按框体、圆角遮罩、1px 细亮边、双层阴影与动画合成到 canvas。"""
     if alpha_w <= 0.005:
         return
 
     ch, cw = canvas.shape[:2]
-    x, y, tw, th = clip["box"]
-    frame_style = str(clip.get("frame", "none"))
-    bar_h = _saas_window_bar_height(frame_style, th)
-    if bar_h > 0:
-        clip_bgr = _apply_saas_window_frame(
-            clip_bgr,
-            tw,
-            th,
-            frame_style=frame_style,
-            window_title=str(clip.get("window_title", "")),
-            status_badge=str(clip.get("status_badge", "")),
-        )
-    elif clip_bgr.shape[1] != tw or clip_bgr.shape[0] != th:
-        clip_bgr = cv2.resize(clip_bgr, (tw, th), interpolation=cv2.INTER_LANCZOS4)
+    if box_override is not None:
+        x, y, tw, th = box_override
+    else:
+        x, y, tw, th = clip["box"]
+    tw = max(4, int(tw))
+    th = max(4, int(th))
 
+    if inner_rel_override is not None:
+        inner_rel = inner_rel_override
+    else:
+        bxy = clip.get("box_xyxy") or [x, y, x + tw, y + th]
+        ixy = clip.get("inner_xyxy") or bxy
+        inner_rel = (
+            max(0, int(round(ixy[0] - bxy[0]))),
+            max(0, int(round(ixy[1] - bxy[1]))),
+            max(4, int(round(ixy[2] - ixy[0]))),
+            max(4, int(round(ixy[3] - ixy[1]))),
+        )
+
+    framed = _apply_frame_chrome(clip_bgr, tw, th, inner_rel, clip)
+
+    tokens = clip.get("theme_tokens") or _FALLBACK_TOKENS["dark"]
+    frost_bgr = _rgb_to_bgr(_parse_rgb_color(tokens.get("scrim_rgb"), (255, 255, 255)))
     img = _apply_dim_and_vignette(
-        clip_bgr,
-        clip["dim"],
-        clip["vignette"],
+        framed,
+        float(clip.get("dim", 0.0)),
+        bool(clip.get("vignette", False)),
         blur_sigma=float(clip.get("blur_sigma", 0.0)),
         desaturate=float(clip.get("desaturate", 0.0)),
+        tint_mode=str(clip.get("tint_mode", "none")),
+        frost_opacity=float(clip.get("frost_opacity", 0.72)),
+        frost_bgr=frost_bgr,
     )
-    if clip["caption"]:
+    if clip.get("caption") and str(clip.get("frame", "")) != "polaroid":
         img = _draw_caption_badge(img, clip["caption"])
 
-    radius = int(clip["radius"])
-    # 无圆角全幅（full / bg_dim）走快速矩形混合路径
-    if radius <= 1 and clip["layout"] in ("full", "bg_dim"):
+    radius = int(clip.get("radius", 0))
+    is_full_unframed = (radius <= 1) and (clip["layout"] in ("full", "bg_dim", "ambient_bg"))
+    if is_full_unframed:
         x0, y0 = max(0, x), max(0, y)
         x1, y1 = min(cw, x + tw), min(ch, y + th)
         pw, ph = x1 - x0, y1 - y0
@@ -803,54 +1911,71 @@ def composite_media_clip(
             canvas[y0:y1, x0:x1] = np.clip(out, 0, 255).astype(np.uint8)
         return
 
-    border_px = 2 if clip["layout"] in ("overlay", "right_panel") else 0
+    # 规则 9：所有画框布局一律绘制圆角遮罩、1px 细亮边与双层阴影
+    border_px = 1 if clip["layout"] not in ("full", "bg_dim", "ambient_bg") else 0
     pad = border_px + 2
-    fill_mask, stroke_mask = mask_cache.get(tw, th, radius, border_px=border_px)
+    fill_mask, stroke_mask = mask_cache.get(tw, th, radius, border_px=max(1, border_px))
+    if clip_reveal < 0.999:
+        vis_h = max(2, int(round(th * _clamp(clip_reveal, 0.02, 1.0))))
+        fill_mask = fill_mask.copy()
+        stroke_mask = stroke_mask.copy()
+        fill_mask[pad + vis_h :, :] = 0.0
+        stroke_mask[pad + vis_h :, :] = 0.0
+
     mh, mw = fill_mask.shape
     px0 = x - pad
     py0 = y - pad
 
-    # 双层柔和弥散悬浮阴影（仅操作底边与侧边外溢带，避免对整块窗口内部做无意义的 float32 乘法）
-    if clip["layout"] in ("overlay", "right_panel"):
-        for off_x, off_y, strength in ((0, 20, 0.16), (0, 8, 0.18)):
-            sx0 = px0 + off_x
-            sy0 = py0 + off_y
-            dx0, dy0 = max(0, sx0), max(0, sy0)
-            dx1, dy1 = min(cw, sx0 + mw), min(ch, sy0 + mh)
-            if dx1 > dx0 and dy1 > dy0:
-                # 若不透明卡片完全盖住内部，只暗化底部露出的阴影条（加速 ~10x）
-                if alpha_w >= 0.995 and off_x == 0 and off_y > 0:
-                    strip_y0 = max(dy0, y + th - radius - 4)
-                    if dy1 > strip_y0:
-                        mx0, my0 = dx0 - sx0, strip_y0 - sy0
-                        mx1, my1 = mx0 + (dx1 - dx0), my0 + (dy1 - strip_y0)
-                        sh_a = fill_mask[my0:my1, mx0:mx1, None] * strength
-                        roi_s = canvas[strip_y0:dy1, dx0:dx1].astype(np.float32)
-                        canvas[strip_y0:dy1, dx0:dx1] = (roi_s * (1.0 - sh_a)).astype(np.uint8)
-                else:
-                    mx0, my0 = dx0 - sx0, dy0 - sy0
-                    mx1, my1 = mx0 + (dx1 - dx0), my0 + (dy1 - dy0)
-                    sh_a = fill_mask[my0:my1, mx0:mx1, None] * (strength * alpha_w)
-                    roi_s = canvas[dy0:dy1, dx0:dx1].astype(np.float32)
-                    canvas[dy0:dy1, dx0:dx1] = (roi_s * (1.0 - sh_a)).astype(np.uint8)
+    # 规则 9：双层柔和弥散阴影（任何画框布局不再跳过）
+    is_dark_pol = str(clip.get("polarity", "dark")).lower() == "dark"
+    shadow_layers = ((0, 22, 0.24 if is_dark_pol else 0.14), (0, 8, 0.22 if is_dark_pol else 0.15))
+    for off_x, off_y, strength in shadow_layers:
+        sx0 = px0 + off_x
+        sy0 = py0 + off_y
+        dx0, dy0 = max(0, sx0), max(0, sy0)
+        dx1, dy1 = min(cw, sx0 + mw), min(ch, sy0 + mh)
+        if dx1 > dx0 and dy1 > dy0:
+            if alpha_w >= 0.995 and clip_reveal >= 0.999 and off_x == 0 and off_y > 0:
+                strip_y0 = max(dy0, y + th - radius - 4)
+                if dy1 > strip_y0:
+                    mx0, my0 = dx0 - sx0, strip_y0 - sy0
+                    mx1, my1 = mx0 + (dx1 - dx0), my0 + (dy1 - strip_y0)
+                    sh_a = fill_mask[my0:my1, mx0:mx1, None] * strength
+                    roi_s = canvas[strip_y0:dy1, dx0:dx1].astype(np.float32)
+                    canvas[strip_y0:dy1, dx0:dx1] = (roi_s * (1.0 - sh_a)).astype(np.uint8)
+            else:
+                mx0, my0 = dx0 - sx0, dy0 - sy0
+                mx1, my1 = mx0 + (dx1 - dx0), my0 + (dy1 - dy0)
+                sh_a = fill_mask[my0:my1, mx0:mx1, None] * (strength * alpha_w)
+                roi_s = canvas[dy0:dy1, dx0:dx1].astype(np.float32)
+                canvas[dy0:dy1, dx0:dx1] = (roi_s * (1.0 - sh_a)).astype(np.uint8)
 
     dx0, dy0 = max(0, px0), max(0, py0)
     dx1, dy1 = min(cw, px0 + mw), min(ch, py0 + mh)
     if dx1 <= dx0 or dy1 <= dy0:
         return
 
-    # 极速不透明路径（95%+ 的视频实录帧）：内部矩形直接零拷贝贴入，仅对四周圆角/细边带做浮点抗锯齿混合
-    if alpha_w >= 0.995 and x >= 0 and y >= 0 and x + tw <= cw and y + th <= ch and tw > radius * 2 + 12 and th > radius * 2 + 12:
-        band = radius + pad + 4
-        is_dark_bg = float(np.mean(canvas[dy0 : min(dy1, dy0 + 16), dx0 : min(dx1, dx0 + 32)])) < 115.0
-        bcol = np.array([250.0, 250.0, 252.0] if is_dark_bg else [24.0, 26.0, 32.0], dtype=np.float32)
+    # 令牌化 1px 细亮边颜色
+    rim_rgb = _parse_rgb_color(tokens.get("rim"), (250, 250, 252) if is_dark_pol else (24, 26, 32))
+    bcol = np.array([float(rim_rgb[2]), float(rim_rgb[1]), float(rim_rgb[0])], dtype=np.float32)
+    rim_alpha = 0.34 if is_dark_pol else 0.24
 
-        # 1. 中心大片不透明区域零浮点极速拷贝
+    # 极速不透明路径（内部零浮点拷贝，仅四边抗锯齿混合）
+    if (
+        alpha_w >= 0.995
+        and clip_reveal >= 0.999
+        and x >= 0
+        and y >= 0
+        and x + tw <= cw
+        and y + th <= ch
+        and tw > radius * 2 + 12
+        and th > radius * 2 + 12
+    ):
+        band = radius + pad + 4
         ix0, iy0 = x + band - pad, y + band - pad
         ix1, iy1 = x + tw - (band - pad), y + th - (band - pad)
         canvas[iy0:iy1, ix0:ix1] = img[iy0 - y : iy1 - y, ix0 - x : ix1 - x]
 
-        # 2. 仅对四条薄边带做圆角+细描边抗锯齿混合（像素量缩减 ~85%）
         def _blend_strip(sy0_: int, sy1_: int, sx0_: int, sx1_: int) -> None:
             if sy1_ <= sy0_ or sx1_ <= sx0_:
                 return
@@ -858,24 +1983,21 @@ def composite_media_clip(
             lmx1, lmy1 = sx1_ - px0, sy1_ - py0
             af_s = fill_mask[lmy0:lmy1, lmx0:lmx1, None]
             roi_s = canvas[sy0_:sy1_, sx0_:sx1_].astype(np.float32)
-            # 映射回 img 的有效子块
             fg_s = np.zeros_like(roi_s)
-            fx0 = max(sx0_, x)
-            fy0 = max(sy0_, y)
-            fx1 = min(sx1_, x + tw)
-            fy1 = min(sy1_, y + th)
+            fx0, fy0 = max(sx0_, x), max(sy0_, y)
+            fx1, fy1 = min(sx1_, x + tw), min(sy1_, y + th)
             if fx1 > fx0 and fy1 > fy0:
                 fg_s[fy0 - sy0_ : fy1 - sy0_, fx0 - sx0_ : fx1 - sx0_] = img[fy0 - y : fy1 - y, fx0 - x : fx1 - x]
             out_s = roi_s * (1.0 - af_s) + fg_s * af_s
             if border_px > 0:
-                as_s = stroke_mask[lmy0:lmy1, lmx0:lmx1, None] * 0.28
+                as_s = stroke_mask[lmy0:lmy1, lmx0:lmx1, None] * rim_alpha
                 out_s = out_s * (1.0 - as_s) + bcol * as_s
             canvas[sy0_:sy1_, sx0_:sx1_] = np.clip(out_s, 0, 255).astype(np.uint8)
 
-        _blend_strip(dy0, iy0, dx0, dx1)  # 顶边带
-        _blend_strip(iy1, dy1, dx0, dx1)  # 底边带
-        _blend_strip(iy0, iy1, dx0, ix0)  # 左边带
-        _blend_strip(iy0, iy1, ix1, dx1)  # 右边带
+        _blend_strip(dy0, iy0, dx0, dx1)
+        _blend_strip(iy1, dy1, dx0, dx1)
+        _blend_strip(iy0, iy1, dx0, ix0)
+        _blend_strip(iy0, iy1, ix1, dx1)
         return
 
     padded = np.zeros((mh, mw, 3), dtype=np.float32)
@@ -884,20 +2006,18 @@ def composite_media_clip(
     mx0, my0 = dx0 - px0, dy0 - py0
     mx1, my1 = mx0 + (dx1 - dx0), my0 + (dy1 - dy0)
     af = fill_mask[my0:my1, mx0:mx1, None] * alpha_w
-    as_ = stroke_mask[my0:my1, mx0:mx1, None] * (0.28 * alpha_w)
+    as_ = stroke_mask[my0:my1, mx0:mx1, None] * (rim_alpha * alpha_w)
 
     roi = canvas[dy0:dy1, dx0:dx1].astype(np.float32)
     fg = padded[my0:my1, mx0:mx1]
     out = roi * (1.0 - af) + fg * af
     if border_px > 0:
-        is_dark_bg = float(np.mean(roi)) < 115.0
-        bcol = np.array([250.0, 250.0, 252.0] if is_dark_bg else [24.0, 26.0, 32.0], dtype=np.float32)
         out = out * (1.0 - as_) + bcol * as_
     canvas[dy0:dy1, dx0:dx1] = np.clip(out, 0, 255).astype(np.uint8)
 
 
 class MediaClipTrack:
-    """管理整条视频的所有 media_clips 预裁切、缓存图像解码与按层合成。"""
+    """管理整条视频的所有 media_clips 预裁切、缓存图像解码、box_keys 插值与按层合成。"""
 
     def __init__(
         self,
@@ -943,7 +2063,7 @@ class MediaClipTrack:
         return collect_bg_dim_intervals(self.clips)
 
     def is_bg_dim_active(self, t: float) -> bool:
-        return any(c["layout"] == "bg_dim" and c["start"] <= t <= c["end"] for c in self.clips)
+        return any(c["layout"] in AMBIENT_LAYOUTS and c["start"] <= t <= c["end"] for c in self.clips)
 
     def has_full_cover_no_topbar(self, t: float) -> bool:
         return any(
@@ -1008,11 +2128,29 @@ class MediaClipTrack:
         for clip in self.clips:
             if clip["z_layer"] != z_layer:
                 continue
-            alpha_w = _clip_envelope_alpha(clip, t)
+            alpha_w, dx, dy, sc, reveal = _eval_enter_exit_transform(clip, t)
             if alpha_w <= 0.005:
                 continue
             elapsed = max(0.0, t - clip["start"])
-            _, _, tw, th = clip["box"]
+
+            box_xyxy, inner_xyxy = eval_clip_box_at(clip.get("keys") or [], t)
+            bx0, by0, bx1, by1 = box_xyxy
+            ix0, iy0, ix1, iy1 = inner_xyxy
+            ow = max(8.0, bx1 - bx0)
+            oh = max(8.0, by1 - by0)
+            # 应用入场/退场位移与微缩放
+            cx = (bx0 + bx1) * 0.5 + dx
+            cy = (by0 + by1) * 0.5 + dy
+            now_w = max(8, int(round(ow * sc)))
+            now_h = max(8, int(round(oh * sc)))
+            now_x = int(round(cx - now_w * 0.5))
+            now_y = int(round(cy - now_h * 0.5))
+
+            rel_l = max(0, int(round((ix0 - bx0) * sc)))
+            rel_t = max(0, int(round((iy0 - by0) * sc)))
+            rel_w = max(4, int(round((ix1 - ix0) * sc)))
+            rel_h = max(4, int(round((iy1 - iy0) * sc)))
+
             if clip["actual_kind"] == "video":
                 frame_bgr = self._read_video_frame(clip, elapsed, sequential=sequential)
             else:
@@ -1026,17 +2164,30 @@ class MediaClipTrack:
                         int(round(iw * (1.0 - cr))),
                         int(round(ih * (1.0 - cb))),
                     ))
-                bar_h = _saas_window_bar_height(str(clip.get("frame", "none")), th)
+                tok = clip.get("theme_tokens") or _FALLBACK_TOKENS["dark"]
+                bg_rgb = _parse_rgb_color(tok.get("bg_2"), (18, 20, 26))
                 frame_bgr = render_photo_subpixel(
                     pil_im,
-                    tw,
-                    max(16, th - bar_h),
+                    rel_w,
+                    rel_h,
                     elapsed_sec=elapsed,
                     rate_per_sec=clip["ken_burns_rate"],
                     focus=clip["ken_burns_focus"],
                     fit=clip["fit"],
+                    bg_rgb=bg_rgb,
+                    pan_vec=clip.get("pan_vec", (0.0, 0.0)),
                 )
-            composite_media_clip(canvas, frame_bgr, clip, alpha_w, self._mask_cache)
+
+            composite_media_clip(
+                canvas,
+                frame_bgr,
+                clip,
+                alpha_w,
+                self._mask_cache,
+                box_override=(now_x, now_y, now_w, now_h),
+                inner_rel_override=(rel_l, rel_t, rel_w, rel_h),
+                clip_reveal=reveal,
+            )
             rendered_any = True
 
         if sequential:

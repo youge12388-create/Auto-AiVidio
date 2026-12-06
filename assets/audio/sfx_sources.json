@@ -106,8 +106,8 @@
     "bass_drop": { "query": "short sub bass drop", "max_dur": 1.5, "tags": ["低频", "重音", "砸屏", "大数字", "bass", "drop", "sub"] },
     "strike_slash": { "query": "fast knife swipe slash", "max_dur": 0.7, "tags": ["划除", "否定", "误区", "红线", "slash", "swipe", "cut"] },
     "heartbeat_pulse": { "query": "single double heartbeat", "max_dur": 1.5, "tags": ["心跳", "悬念", "钩子", "危机", "heartbeat", "pulse"] },
-    "whoosh_cut": { "query": "soft whoosh", "max_dur": 1.2, "tags": ["卡片飞入", "飞入", "划入", "转场", "切镜", "风声", "whoosh", "swoosh", "transition"] },
-    "swoosh_reverse": { "query": "reverse whoosh transition", "max_dur": 0.9, "tags": ["反向", "吸气", "聚拢", "切入", "reverse", "swoosh", "suck"] },
+    "whoosh_cut": { "query": "soft silky air whoosh transition", "max_dur": 0.8, "tags": ["卡片飞入", "飞入", "划入", "转场", "切镜", "风声", "whoosh", "swoosh", "transition"] },
+    "swoosh_reverse": { "query": "reverse air whoosh swell short", "max_dur": 0.9, "tags": ["反向", "吸气", "聚拢", "切入", "reverse", "swoosh", "suck"] },
     "whip_pan": { "query": "fast whip pan whoosh", "max_dur": 0.6, "tags": ["甩镜", "快切", "推镜", "whip", "pan", "fast whoosh"] },
     "camera_shutter": { "query": "dslr camera shutter click", "max_dur": 0.8, "tags": ["快门", "截图", "实拍", "证据", "camera", "shutter", "snap"] },
     "shutter_burst": { "query": "camera burst shutter", "max_dur": 1.5, "tags": ["连拍", "快门", "拼贴", "shutter", "burst", "photo"] },
@@ -129,6 +129,9 @@
     "success_chord": { "query": "clean success confirmation chime", "max_dur": 1.2, "tags": ["成功", "通关", "完成", "闭环", "success", "complete", "confirm"] },
     "error_buzz": { "query": "soft ui error alert tone", "max_dur": 0.7, "tags": ["错误", "报错", "失败", "警告", "error", "wrong", "buzz"] },
     "warm_swell": { "query": "warm soft ambient pad swell", "max_dur": 2.0, "tags": ["温情", "暖弦", "共鸣", "柔和", "warm", "swell", "pad"] },
-    "magic_shimmer": { "query": "subtle sparkle shimmer chime", "max_dur": 1.4, "tags": ["魔法", "星尘", "闪烁", "生成", "shimmer", "sparkle", "magic"] }
+    "magic_shimmer": { "query": "subtle sparkle shimmer chime", "max_dur": 1.4, "tags": ["魔法", "星尘", "闪烁", "生成", "shimmer", "sparkle", "magic"] },
+    "micro_pop_soft": { "query": "soft subtle wood marimba pop short", "max_dur": 0.35, "tags": ["逐字弹出", "微弹", "木质微响", "胶囊弹出", "micro_pop", "burst", "pop"] },
+    "card_snap_crisp": { "query": "playing card snap flick crisp", "max_dur": 0.45, "tags": ["翻牌", "卡片翻转", "扣合", "纸塑轻弹", "card_snap", "flick", "snap"] },
+    "air_slide_soft": { "query": "minimal soft air slide ui whoosh", "max_dur": 0.65, "tags": ["空气侧滑", "框图入场", "丝滑滑入", "air_slide", "glide", "soft whoosh"] }
   }
 }

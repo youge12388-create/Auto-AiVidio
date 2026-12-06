@@ -1,0 +1,233 @@
+{
+  "project": "grammar_smoke",
+  "summary": {
+    "total_assets_indexed": 8,
+    "used_unique_assets": 8,
+    "used_video_assets": 2,
+    "used_photo_assets": 6,
+    "total_usages": 8,
+    "reviewed_used_count": 8,
+    "missing_count": 0,
+    "reuse_violation_count": 0
+  },
+  "missing_files": [],
+  "reuse_violations": [],
+  "assets": [
+    {
+      "sha256": "54bbadccab49315e149d96ab885cff934d68909868dd8a956b0962d1fe211f57",
+      "path": "D:\\codex-all\\auto-AiViedio\\tests\\fixtures\\grammar_smoke\\assets\\clip_720p.mp4",
+      "rel_path": "assets/clip_720p.mp4",
+      "actual_kind": "video",
+      "media_type": "video",
+      "provider": "project_local",
+      "license": "unspecified",
+      "source": "",
+      "width": 1280,
+      "height": 720,
+      "duration_sec": 4.0,
+      "review_score": 5.0,
+      "review_note": "720p calibration video framed cleanly (upscale <= 1.25x).",
+      "usages": [
+        {
+          "source_kind": "media_clip",
+          "ref_id": "clip_720p",
+          "layout": "framed_left",
+          "media_type": "video",
+          "start": 6.5,
+          "end": 10.5,
+          "trim_start": 0.0,
+          "trim_end": 4.0
+        }
+      ]
+    },
+    {
+      "sha256": "3dbdc4ae610cbd7a039592d3623f369f77e747884f97f80bd71f3fa4c1a8dd9b",
+      "path": "D:\\codex-all\\auto-AiViedio\\tests\\fixtures\\grammar_smoke\\assets\\flip_back_720p.mp4",
+      "rel_path": "assets/flip_back_720p.mp4",
+      "actual_kind": "video",
+      "media_type": "video",
+      "provider": "project_local",
+      "license": "unspecified",
+      "source": "",
+      "width": 1280,
+      "height": 720,
+      "duration_sec": 3.0,
+      "review_score": 5.0,
+      "review_note": "Dedicated 720p video for 3D flip card back face.",
+      "usages": [
+        {
+          "source_kind": "scene_embed",
+          "ref_id": "scene_03:card_flip_reveal:cards[0].back.media",
+          "layout": "scene_embed",
+          "media_type": "video",
+          "start": 10.5,
+          "end": 13.5,
+          "trim_start": 0.0,
+          "trim_end": 3.0
+        }
+      ]
+    },
+    {
+      "sha256": "cec1385de852dfb9ac9e6ea439f25fbad61c9ac28556bba278d41ff683772df9",
+      "path": "D:\\codex-all\\auto-AiViedio\\tests\\fixtures\\grammar_smoke\\assets\\flip_card_b.jpg",
+      "rel_path": "assets/flip_card_b.jpg",
+      "actual_kind": "photo",
+      "media_type": "photo",
+      "provider": "project_local",
+      "license": "unspecified",
+      "source": "",
+      "width": 1280,
+      "height": 720,
+      "duration_sec": 0.0,
+      "review_score": 5.0,
+      "review_note": "Dedicated high-res image for second 3D flip card.",
+      "usages": [
+        {
+          "source_kind": "scene_embed",
+          "ref_id": "scene_03:card_flip_reveal:cards[1].back.media",
+          "layout": "scene_embed",
+          "media_type": "photo",
+          "start": 10.5,
+          "end": 13.5,
+          "trim_start": 0.0,
+          "trim_end": 3.0
+        }
+      ]
+    },
+    {
+      "sha256": "4d82277a2ec63b5fdddf0d46635ab03759417e533736ce03a2a536e0f6ccafad",
+      "path": "D:\\codex-all\\auto-AiViedio\\tests\\fixtures\\grammar_smoke\\assets\\lowres_800x600.jpg",
+      "rel_path": "assets/lowres_800x600.jpg",
+      "actual_kind": "photo",
+      "media_type": "photo",
+      "provider": "project_local",
+      "license": "unspecified",
+      "source": "",
+      "width": 800,
+      "height": 600,
+      "duration_sec": 0.0,
+      "review_score": 4.0,
+      "review_note": "800x600 editorial chart strictly bounded by adaptive frame solver without blowup.",
+      "usages": [
+        {
+          "source_kind": "media_clip",
+          "ref_id": "clip_lowres",
+          "layout": "framed_center",
+          "media_type": "photo",
+          "start": 13.5,
+          "end": 16.5,
+          "trim_start": 0.0,
+          "trim_end": 3.0
+        }
+      ]
+    },
+    {
+      "sha256": "d1a45203b981d28500cf580390381fcc6a57eed4cbf5f9c78a2635dba28ad207",
+      "path": "D:\\codex-all\\auto-AiViedio\\tests\\fixtures\\grammar_smoke\\assets\\morph_panel_d.jpg",
+      "rel_path": "assets/morph_panel_d.jpg",
+      "actual_kind": "photo",
+      "media_type": "photo",
+      "provider": "project_local",
+      "license": "unspecified",
+      "source": "",
+      "width": 1280,
+      "height": 720,
+      "duration_sec": 0.0,
+      "review_score": 5.0,
+      "review_note": "Dedicated image for asymmetric focus morph comparison panel.",
+      "usages": [
+        {
+          "source_kind": "scene_embed",
+          "ref_id": "scene_07:asymmetric_focus_morph:panels[1].media",
+          "layout": "scene_embed",
+          "media_type": "photo",
+          "start": 22.0,
+          "end": 24.0,
+          "trim_start": 0.0,
+          "trim_end": 2.0
+        }
+      ]
+    },
+    {
+      "sha256": "73cfae22ff9088276140c1a88bb0428322a17a8d6ec5b7abfa98fa3f9637c103",
+      "path": "D:\\codex-all\\auto-AiViedio\\tests\\fixtures\\grammar_smoke\\assets\\portrait_1080x1920.jpg",
+      "rel_path": "assets/portrait_1080x1920.jpg",
+      "actual_kind": "photo",
+      "media_type": "photo",
+      "provider": "project_local",
+      "license": "unspecified",
+      "source": "",
+      "width": 1080,
+      "height": 1920,
+      "duration_sec": 0.0,
+      "review_score": 5.0,
+      "review_note": "9:16 portrait screen routed cleanly to device_phone without cover crop.",
+      "usages": [
+        {
+          "source_kind": "media_clip",
+          "ref_id": "clip_portrait",
+          "layout": "device_phone",
+          "media_type": "photo",
+          "start": 19.5,
+          "end": 22.0,
+          "trim_start": 0.0,
+          "trim_end": 2.5
+        }
+      ]
+    },
+    {
+      "sha256": "4f8dd976f2ed2245e5fffbcaf41c1e6ee6bf7d747ccb1fde99cfa320aa4cf9be",
+      "path": "D:\\codex-all\\auto-AiViedio\\tests\\fixtures\\grammar_smoke\\assets\\stack_layer_c.jpg",
+      "rel_path": "assets/stack_layer_c.jpg",
+      "actual_kind": "photo",
+      "media_type": "photo",
+      "provider": "project_local",
+      "license": "unspecified",
+      "source": "",
+      "width": 1280,
+      "height": 720,
+      "duration_sec": 0.0,
+      "review_score": 5.0,
+      "review_note": "Dedicated bottom-layer media for isometric 3D card stack.",
+      "usages": [
+        {
+          "source_kind": "scene_embed",
+          "ref_id": "scene_05:card_stack_3d:layers[0].media",
+          "layout": "scene_embed",
+          "media_type": "photo",
+          "start": 16.5,
+          "end": 19.5,
+          "trim_start": 0.0,
+          "trim_end": 3.0
+        }
+      ]
+    },
+    {
+      "sha256": "8a4f3edadfb8669e9d10fd5c332d3777a0060a3372602b6dbe0973d4d22e97ae",
+      "path": "D:\\codex-all\\auto-AiViedio\\tests\\fixtures\\grammar_smoke\\assets\\wall_tile_a.jpg",
+      "rel_path": "assets/wall_tile_a.jpg",
+      "actual_kind": "photo",
+      "media_type": "photo",
+      "provider": "project_local",
+      "license": "unspecified",
+      "source": "",
+      "width": 960,
+      "height": 540,
+      "duration_sec": 0.0,
+      "review_score": 5.0,
+      "review_note": "Distinct marquee hero tile.",
+      "usages": [
+        {
+          "source_kind": "scene_embed",
+          "ref_id": "scene_00:parallax_wall_hero:tiles[0].src",
+          "layout": "scene_embed",
+          "media_type": "photo",
+          "start": 0.0,
+          "end": 3.2,
+          "trim_start": 0.0,
+          "trim_end": 3.2
+        }
+      ]
+    }
+  ]
+}
