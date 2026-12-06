@@ -427,8 +427,11 @@ def evaluate_media_framing_checks(norm_clips: list[dict[str, Any]]) -> list[dict
         if layout not in ("full", "pip_corner") and (area_r < min_area - 1e-4 or area_r > 0.60 + 1e-4):
             area_band_warns.append(f"{cid}({layout}:{area_r:.1%})")
 
-        if layout == "full" and int(c.get("src_width", 0)) < 1600:
-            fullbleed_lowres_fails.append(f"{cid}({c.get('src_width', 0)}px)")
+        src_w = int(c.get("src_width", 0))
+        src_h = int(c.get("src_height", 0))
+        is_portrait_hd_full = (src_h > src_w) and (src_w >= 1080) and (src_h >= 1600)
+        if layout == "full" and src_w < 1600 and not is_portrait_hd_full:
+            fullbleed_lowres_fails.append(f"{cid}({src_w}x{src_h})" if src_h > 0 else f"{cid}({src_w}px)")
 
     if upscale_fails:
         checks.append(_check_item(
@@ -486,8 +489,8 @@ def evaluate_media_framing_checks(norm_clips: list[dict[str, Any]]) -> list[dict
             "fullbleed_lowres",
             "framing",
             "fail",
-            f"非 ambient 媒体全屏铺满但源宽 < 1600px: {', '.join(fullbleed_lowres_fails)}",
-            "改为 layout:'auto' 走自适应画框，或替换为 >=1080p 原生高清素材",
+            f"非 ambient 媒体全屏铺满但原生清晰度不足（横屏需宽 >= 1600px，竖屏需 >= 1080x1600）: {', '.join(fullbleed_lowres_fails)}",
+            "改为 layout:'auto' 走自适应画框，或替换为对应画幅的 >=1080p 原生高清素材",
         ))
     else:
         checks.append(_check_item("fullbleed_lowres", "framing", "pass", "无低清媒体全屏铺满违规"))
@@ -637,9 +640,10 @@ def run_qa_audit(
     else:
         checks.append(_check_item("template_diversity", "anti_template", "pass", f"视觉组件类型丰富：{len(unique_tpls)} 种非同质化场景"))
 
-    # 短片防“特效大杂烩”视觉收束门禁（避免 40 秒硬塞 12 种毫无统一感的特效）
+    # 短片防“特效大杂烩”视觉收束门禁（避免 40 秒硬塞 12 种毫无统一感的特效；允许 meta.visual_restraint='free' 放开）
+    restraint_mode = str(meta.get("visual_restraint") or "").strip().lower()
     pacing_meta = str(meta.get("pacing") or (storyboard.get("audio") or {}).get("sfx_policy") or "rich").strip().lower()
-    if 15.0 <= duration < 60.0 and pacing_meta not in ("ultra", "max"):
+    if 15.0 <= duration < 60.0 and pacing_meta not in ("ultra", "max") and restraint_mode not in ("free", "off", "none"):
         max_coherent_tpls = max(7, int(round(duration / 5.5)))
         if len(unique_tpls) > max_coherent_tpls:
             checks.append(_check_item(
@@ -647,7 +651,7 @@ def run_qa_audit(
                 "anti_template",
                 "warn",
                 f"短片（{duration:.0f}s）混用了 {len(unique_tpls)} 种不同模板（建议 <= {max_coherent_tpls} 种），视觉语言偏碎片化",
-                "收束至 4-6 套同母版核心组件并允许非相邻温和复用，留出呼吸感",
+                "保持同主题视觉质感统一；若每镜语义完全不同，可适度复用核心组件或设 meta.visual_restraint='free'",
             ))
         else:
             checks.append(_check_item("visual_restraint", "anti_template", "pass", f"短片视觉语言克制统一（{len(unique_tpls)} 种组件）"))
@@ -906,29 +910,37 @@ def run_qa_audit(
     # --- 4. 色温呼吸、明暗翻转、节奏与机位校验 ---
     polarity_flips = _count_polarity_flips(scenes)
     metrics["polarity_flip_count"] = polarity_flips
-    if duration >= 100.0 and polarity_flips < 2:
+    single_polarity_ok = bool(meta.get("single_polarity", False))
+    if single_polarity_ok:
         checks.append(_check_item(
             "polarity_flip_count",
             "rhythm",
-            "warn",
-            f"长片（{duration:.0f}s）明暗极性翻转仅 {polarity_flips} 次（建议 >= 2 次）",
-            "通过 meta.polarity_plan 与 scene.theme 规划深浅节奏呼吸，缓解视觉疲劳",
+            "pass",
+            f"已显式声明统一明暗基调（single_polarity=true，切换 {polarity_flips} 次）",
         ))
-    elif duration >= 45.0 and polarity_flips < 1:
+    elif duration >= 150.0 and polarity_flips < 2:
         checks.append(_check_item(
             "polarity_flip_count",
             "rhythm",
             "warn",
-            f"中长片（{duration:.0f}s）缺少明暗极性翻转（当前 {polarity_flips} 次，建议 >= 1 次）",
-            "在中段关键转折处安排 light <-> dark 全画布极性翻转",
+            f"长片（{duration:.0f}s）明暗极性切换仅 {polarity_flips} 次（建议 >= 2 次以区分大幕）",
+            "可在大章节转折处通过 scene.theme 安排深浅切换；若刻意保持统一明暗基调请设 meta.single_polarity: true",
+        ))
+    elif duration >= 75.0 and polarity_flips < 1:
+        checks.append(_check_item(
+            "polarity_flip_count",
+            "rhythm",
+            "warn",
+            f"中长片（{duration:.0f}s）缺少明暗极性切换（当前 {polarity_flips} 次，建议 >= 1 次）",
+            "可在中段关键转折处安排深浅切换；若刻意保持统一明暗基调请设 meta.single_polarity: true",
         ))
     else:
-        checks.append(_check_item("polarity_flip_count", "rhythm", "pass", f"明暗极性翻转节奏健康（共 {polarity_flips} 次翻转）"))
+        checks.append(_check_item("polarity_flip_count", "rhythm", "pass", f"明暗基调节奏自然（共 {polarity_flips} 次切换）"))
 
-    if duration >= 60.0 and len(themes) < 2:
-        checks.append(_check_item("theme_contrast", "rhythm", "warn", f"全片仅单一色温主题 {sorted(themes)}，建议深浅双色温呼吸"))
+    if duration >= 90.0 and len(themes) < 2 and not single_polarity_ok:
+        checks.append(_check_item("theme_contrast", "rhythm", "warn", f"长片仅单一色温主题 {sorted(themes)}，可按大幕适度加入深浅呼吸"))
     else:
-        checks.append(_check_item("theme_contrast", "rhythm", "pass", f"具备多色温/氛围切换: {sorted(themes)}"))
+        checks.append(_check_item("theme_contrast", "rhythm", "pass", f"色温氛围配置合理: {sorted(themes)}"))
 
     spatial_anim_tpls = {
         "saas_hero_metric",
@@ -1047,6 +1059,86 @@ def run_qa_audit(
         checks.append(_check_item("camera_flicker", "camera", "fail", f"存在极短人像闪现片段 (<0.7s): {', '.join(flickers)}"))
     else:
         checks.append(_check_item("camera_flicker", "camera", "pass", "机位切换无异常闪现"))
+
+    # --- 4b. 剪辑手法克制与粗剪接缝校验（融合 Editing Craft / kelip-edit 统计红线） ---
+    short_text_scenes = [
+        f"scene {i} ({sc.get('template')} {float(sc.get('end', 0.0)) - float(sc.get('start', 0.0)):.2f}s)"
+        for i, sc in enumerate(scenes)
+        if str(sc.get("template") or "") not in ("", "none")
+        and not bool(sc.get("montage", False))
+        and (float(sc.get("end", 0.0)) - float(sc.get("start", 0.0))) < 1.0
+    ]
+    if short_text_scenes:
+        checks.append(_check_item(
+            "editorial_text_dwell",
+            "rhythm",
+            "warn",
+            f"存在停留不足 1.0s 的图文场景: {'; '.join(short_text_scenes[:5])}",
+            "头部作者 91–93% 字/图至少停留 1.0s（中位 3.1–3.4s）；延长镜头或将快切蒙太奇标 montage: true",
+        ))
+    else:
+        checks.append(_check_item("editorial_text_dwell", "rhythm", "pass", "全部图文场景停留均 ≥ 1.0s，阅读窗口充足"))
+
+    trn_scenes = []
+    for sc in scenes:
+        tr = sc.get("enter_transition")
+        tr_k = tr.get("kind", "") if isinstance(tr, dict) else (str(tr) if isinstance(tr, str) else "")
+        if tr_k and tr_k.lower() not in ("none", "hard", "cut"):
+            trn_scenes.append(tr_k)
+    trn_ratio = len(trn_scenes) / max(1, len(scenes))
+    metrics["transition_ratio"] = round(trn_ratio, 3)
+    if len(scenes) >= 4 and trn_ratio > 0.45:
+        checks.append(_check_item(
+            "editorial_transition_restraint",
+            "rhythm",
+            "warn",
+            f"可见转场占比偏高 ({trn_ratio:.0%}, {len(trn_scenes)}/{len(scenes)} 镜)",
+            "头部作者换镜头 87–95% 采用干脆硬切，可见转场仅占 5–13%；请仅在大章节明暗翻转或共享形变处保留转场",
+        ))
+    else:
+        checks.append(_check_item("editorial_transition_restraint", "rhythm", "pass", f"转场使用克制（可见转场占比 {trn_ratio:.0%}，以硬切为主）"))
+
+    try:
+        from .editorial import check_edit_plan as _check_edit_plan, extract_project_seams as _extract_seams
+
+        seams, _ = _extract_seams(proj, w0=0.0, w1=duration)
+        if seams and has_presenter:
+            cut_times = sorted(
+                {round(float(s.get("start", 0.0)), 3) for s in scenes}
+                | {round(float(c["start"]), 3) for c in norm_clips}
+                | {round(float(k.get("t", 0.0)), 3) for k in person_kfs}
+            )
+            exposed_seams: list[str] = []
+            for s_t in seams:
+                pm = str(_person_kf_at(person_kfs, s_t).get("mode", "full"))
+                if pm != "hidden" and not any(abs(ct - s_t) <= 0.10 for ct in cut_times):
+                    exposed_seams.append(f"{s_t:.2f}s")
+            metrics["roughcut_seams_total"] = len(seams)
+            metrics["roughcut_seams_exposed"] = exposed_seams
+            if exposed_seams:
+                checks.append(_check_item(
+                    "editorial_seam_cover",
+                    "camera",
+                    "warn",
+                    f"检测到 {len(exposed_seams)}/{len(seams)} 处粗剪接缝处主讲人可见且无切镜掩盖: {', '.join(exposed_seams[:6])}",
+                    "在接缝帧放换素材、Punch Zoom (zoom 1.14) 或隐藏人像盖住摄像头跳帧",
+                ))
+            else:
+                checks.append(_check_item("editorial_seam_cover", "camera", "pass", f"全部 {len(seams)} 处粗剪接缝均已安全掩盖"))
+
+        declared_style = str(meta.get("editing_style") or "").strip()
+        if declared_style and (proj / "storyboard.json").is_file():
+            ed_res = _check_edit_plan(proj / "storyboard.json", style=declared_style, project_dir=proj)
+            metrics["editorial_audit"] = {
+                "style": ed_res["style"],
+                "style_name": ed_res["style_name"],
+                "rows": [
+                    {"measure": r["measure"], "plan": r["plan_txt"], "ref": r["ref_txt"], "status": r["status"]}
+                    for r in ed_res["rows"]
+                ],
+            }
+    except Exception:
+        pass
 
     # --- 5. 字幕质量与错别字巡检 ---
     overlong_subs = [f"#{i}:{s['text']}" for i, s in enumerate(subtitles) if _char_count(str(s.get("text", ""))) > 16]

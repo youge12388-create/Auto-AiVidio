@@ -13,6 +13,9 @@
   - **Gate A · 真实内容风格定调预演图（`lookdev`）**：用当前视频的真实出镜帧与真实口播金句，3–5 秒合成 4 套美学母版对比拼图 `output/style_preview.jpg`；支持 `--ref <对标视频或截图>` 自动抽帧提取明暗基调与主强调色生成复刻方案，告别文字盲猜与盲渲返工；
   - **Gate B · 逐镜可读分镜确认表（`plan`）**：先导出 `storyboard_plan.md` 明列每镜时间戳、原话台词、人像/自有实录层、动效组件与音效点，支持按镜号点菜调整；
   - **Gate C · 本地浏览器微调工作台（`studio`）**：启动 `127.0.0.1` 轻量可视化工作台，实时拖拽字幕 Y 轴、调整字号/错别字、元素缩放、动效时长、人像推镜与主强调色，满意后一键导出成片、三路独立音轨（`output/stems/{voice,bgm,sfx}.wav`）与剪映草稿。
+- **融合 `skJack/kelip-edit` 的口播剪辑决策引擎（Editing Craft Skill + `make_video.py editplan`）**：
+  - 将小Lin说、何同学、影视飓风 613 分钟 / 14,663 个剪辑点的量化统计（27 类句子语义 × 7 类画面需求 × 9 族 108 项剪辑手法）完整映射到 `Auto-AiVidio` 的 64 套舞台原语、四态人像机位、自适应画框与峰值音效配方（详见 [skills/editing-craft/SKILL.md](skills/editing-craft/SKILL.md)）；
+  - 原生集成 `make_video.py editplan` 四大子命令：`estimate`（录前按稿估算逐字时间轴）、`resolve`（挂词精确帧号解析、人声音量门限修正 Whisper 开口、停顿后 120ms / 句中 0ms 双口径提前量、整屏吸进停顿、停留/收尾/语义依据/粗剪接缝帧级核查）、`check`（一键对标 `xiaolin`/`hetongxue`/`mediastorm`/`koubo_pip`，同时支持 `edit_plan.resolved.json` 与原生 `storyboard.json`）与 `guide`（低耗按需速查）。
 - **热词 ASR + 文本级口播粗剪 + 自动人脸构图**：
   - `prep --hotwords`（及项目 `hotwords.txt`）注入品牌词与术语，前置轻量滤波降噪大幅降低中英混杂错字；
   - `roughcut` 基于词级时间戳自动识别独立口癖、NG 卡壳重录句与超长气口，审定后一键重剪并无损重算字幕时间轴（自动备份 `cut_raw.mp4` 支持 `--restore` 一键回滚）；
@@ -266,13 +269,17 @@ cp .env.example .env
 # 2. Gate A：3-5 秒生成真实内容风格预演图（支持 --ref 拖入对标视频/截图反推配色）
 .venv\Scripts\python.exe make_video.py lookdev projects/my_video --ref "D:\path\to\reference.mp4"
 
-# 3. Gate B：自有优先内容匹配（可加 --autofill-sfx 同步拉取项目专属外部实录音效）+ 导出逐镜可读分镜确认表
+# 3. Gate B：词锚点剪辑决策 + 自有优先内容匹配 + 导出逐镜可读分镜确认表
+.venv\Scripts\python.exe make_video.py editplan guide --style xiaolin --sentence 数据,转折,对比
+# 可选（精剪或录前规划）：estimate / resolve / check
+# .venv\Scripts\python.exe make_video.py editplan resolve projects/my_video --plan projects/my_video/edit_plan.json
 .venv\Scripts\python.exe make_video.py match projects/my_video --own-dir "<自有素材目录>" --pacing curated
 .venv\Scripts\python.exe make_video.py sfx autofill projects/my_video --license cc0
 .venv\Scripts\python.exe make_video.py plan projects/my_video --pacing curated --aesthetic saas_violet
 
-# 4. 编写 storyboard.json（及可选轻量 custom_stage.js/css）后校验 SHA-256 防复用与审片台账
+# 4. 编写 storyboard.json（及可选轻量 custom_stage.js/css）后校验 SHA-256 防复用与头部节奏对标
 .venv\Scripts\python.exe make_video.py ledger projects/my_video --strict
+.venv\Scripts\python.exe make_video.py editplan check projects/my_video --style xiaolin
 
 # 5. Gate C：渲染前 QA 预检 + 一屏审片接触表 + 可选本地浏览器可视化微调工作台
 .venv\Scripts\python.exe make_video.py verify projects/my_video --mode plan --strict
@@ -290,9 +297,10 @@ cp .env.example .env
 ```text
 Auto-AiVidio/
 ├── skills/
-│   ├── auto-aividio/SKILL.md      # 标准跨 Agent Skill（前置三闸口防返工交互 SOP）
+│   ├── auto-aividio/SKILL.md      # 标准跨 Agent Skill（前置双闸口交互与双引擎 SOP）
+│   ├── editing-craft/             # 融合 skJack/kelip-edit 的口播剪辑决策与手法运用大师 Skill（含 27 类语义/9 族手法映射与量化基准）
 │   └── sound/SKILL.md             # 融合 vibe-motion/sound 的多源动效音效选材与质检 Skill
-├── make_video.py                  # 统一命令行入口（16 个子命令，含 sfx 多源音效子命令组）
+├── make_video.py                  # 统一命令行入口（17 个子命令，含 editplan 剪辑决策与 sfx 多源音效子命令组）
 ├── AGENTS.md                      # 混合制生产铁律与前置三闸口闭环 SOP
 ├── scripts/
 │   ├── fetch_bgm.py               # 一键拉取并校验 8 首 CC-BY 3.0 真实多段编曲 BGM
@@ -318,7 +326,8 @@ Auto-AiVidio/
 │   ├── asr.py                     # 剪映/人工 SRT 零耗时直通导入 + 热词降噪本地转写
 │   ├── roughcut.py                # 基于词级时间戳的文本级口播粗剪与无损字幕重算
 │   ├── lookdev.py                 # 前置真实内容风格定调预演图（支持 10 主题与 --themes）+ 对标抽色
-│   ├── planner.py                 # 逐镜可读分镜确认表 storyboard_plan.md/json 生成器
+│   ├── editorial.py               # 融合 skJack/kelip-edit 的录前估时、词锚点解析、停顿纠偏、接缝核查与头部节奏对标引擎
+│   ├── planner.py                 # 逐镜可读分镜确认表 storyboard_plan.md/json 生成器（支持挂词/why/no_edit 呈现）
 │   ├── studio.py                  # 本地 127.0.0.1 可视化微调工作台服务端（Range 视频流 + 在线保存 + 一键导出）
 │   ├── matcher.py                 # 自有素材优先拆解与 64 套特效 / 39 槽音效排期推荐
 │   ├── sfx.py                     # 融合 vibe-motion/sound 的多源动效音效检索、峰值/频谱质检与标准化安装
@@ -329,7 +338,7 @@ Auto-AiVidio/
 │   ├── graphics.py / compose.py   # 插件注入、`stage_bg/stage_fg` 双通道前景排版、横竖屏合成与 Punch Zoom
 │   ├── jianying.py                # 剪映专业版独立多轨草稿导出
 │   └── qa.py                      # 全维自动化 QA 门禁（含分辨率放大/多样性/明暗翻转/音频）与多主题接触表
-└── tests/                         # 全链路自动化单元测试套件（82 项）
+└── tests/                         # 全链路自动化单元测试套件（94 项）
 ```
 
 ---
@@ -348,6 +357,7 @@ Auto-AiVidio/
 - [ArtCog/chatmonteur](https://github.com/ArtCog/chatmonteur)（MIT）
 - [iart-ai/b-roll-skills](https://github.com/iart-ai/b-roll-skills)
 - [nateherkai/herk-edit-kit](https://github.com/nateherkai/herk-edit-kit)
+- [skJack/kelip-edit](https://github.com/skJack/kelip-edit)（MIT · 613 分钟头部口播剪辑量化统计、词锚点时机、27 类句子语义与 9 族手法分类体系）
 - [vibe-motion/sound](https://github.com/vibe-motion/sound)（浙大猫学长 · Sound Skill 动效音效检索与人类反馈选材方法论）
 - [Kenney.nl](https://kenney.nl/)（CC0 1.0 真实物理/界面 Foley 音效包）
 - [Kevin MacLeod / incompetech.com](https://incompetech.com/)（CC-BY 3.0 情绪背景音乐）

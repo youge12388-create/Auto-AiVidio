@@ -320,7 +320,10 @@ def _build_person_timeline(
     topbar_h: int = TOP_BAR_HEIGHT,
     face_override: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    raw_kfs = storyboard.get("person") or [{"t": 0.0, "mode": "full"}]
+    if bool((storyboard.get("meta") or {}).get("no_presenter")):
+        raw_kfs = [{"t": 0.0, "mode": "hidden"}]
+    else:
+        raw_kfs = storyboard.get("person") or [{"t": 0.0, "mode": "full"}]
     kfs = sorted(raw_kfs, key=lambda item: float(item.get("t", 0.0)))
     face = face_override or (storyboard.get("meta") or {}).get("face") or {"cx": 0.5, "cy": 0.4, "size": 0.55}
 

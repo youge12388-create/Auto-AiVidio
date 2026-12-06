@@ -119,7 +119,9 @@ def _build_person_segments(
     storyboard: dict[str, Any],
     total_us: int,
 ) -> list[dict[str, Any]]:
-    """根据 person 关键帧切分人物轨道区间（跳过 hidden 段）。"""
+    """根据 person 关键帧切分人物轨道区间（跳过 hidden 段与 no_presenter 纯配音模式）。"""
+    if bool((storyboard.get("meta") or {}).get("no_presenter")):
+        return []
     raw_kfs = storyboard.get("person") or [{"t": 0.0, "mode": "full"}]
     kfs = sorted(raw_kfs, key=lambda x: float(x.get("t", 0.0)))
 

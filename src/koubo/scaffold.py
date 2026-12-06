@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,11 @@ from PIL import Image
 from .config import resolve_canvas_size
 from .matcher import analyze_content_slots
 from .media import DEFAULT_FRAMED_KB_RATE
+from .primitives import (
+    load_primitive_usage_history,
+    rank_primitives_for_slot,
+    record_project_primitives,
+)
 from .probe import probe_video
 from .schema import build_template_seed_data, get_template_schema
 
@@ -82,46 +88,7 @@ _GENRE_RECIPES: dict[str, dict[str, Any]] = {
     },
 }
 
-# 按视觉句式（钩子 / 证据 / 对比 / 结构 / 数据 / 金句）组织的原语候选池（不再写死首尾固定模板）
-_ROLE_PRIMITIVE_POOLS: dict[str, list[str]] = {
-    "hook": [
-        "kinetic_stamp_pop",
-        "parallax_wall_hero",
-        "atelier_title_plate",
-        "floating_wing_badges",
-        "shader_tyndall_reveal",
-    ],
-    "evidence": [
-        "framed_media_callout",
-        "vision_curved_terminal_3d",
-        "editorial_stat_sheet",
-        "saas_window_stage",
-    ],
-    "compare": [
-        "card_flip_reveal",
-        "asymmetric_focus_morph",
-        "saas_compare_flow",
-        "myth_buster",
-    ],
-    "structure": [
-        "card_stack_3d",
-        "timeline_graph_flow",
-        "bento_glass_stack_3d",
-        "pipeline",
-    ],
-    "data": [
-        "prism_metric_monolith_3d",
-        "saas_hero_metric",
-        "cinema_stage_chart",
-        "editorial_stat_sheet",
-    ],
-    "verdict": [
-        "kinetic_stamp_pop",
-        "stamp_verdict_seal",
-        "saas_receipt_verdict",
-        "atelier_title_plate",
-    ],
-}
+# 全部 64 套舞台组件已迁至 koubo.primitives 平等选角池（不再维护偏斜的少数固定候选池）
 
 _MUTATION_FEELS = ("snappy", "editorial", "playful", "cinematic")
 _MUTATION_TRANSITIONS = ("curtain_up", "radial_wipe", "camera_pan", "fade")
@@ -320,26 +287,29 @@ def _build_polarity_plan(
     slots: list[dict[str, Any]],
     duration: float,
     start_polarity: str = "dark",
+    *,
+    single_polarity: bool = False,
 ) -> list[dict[str, Any]]:
-    """按叙事节拍规划全片明暗翻转（>=45s 至少 1 次翻转，>=100s 至少 2 次翻转；告别 idx % 3）。"""
+    """按叙事大幕温和规划明暗基调：短片不硬翻，支持 single_polarity 保持统一画风。"""
     n = len(slots)
     first_pol = "light" if str(start_polarity).lower() == "light" else "dark"
     other_pol = "dark" if first_pol == "light" else "light"
 
-    if duration >= 100.0 and n >= 4:
-        # 4 幕（3 次翻转）：钩子 -> 痛点 -> 干货 -> 收尾
+    if single_polarity or n < 2 or duration < 35.0:
+        return [{"start": 0.0, "end": round(duration, 2), "polarity": first_pol}]
+
+    if duration >= 150.0 and n >= 4:
+        # 超长片 4 幕（3 次切换）：钩子 -> 痛点 -> 干货 -> 收尾
         cuts = [0, max(1, n // 4), max(2, n // 2), max(3, (3 * n) // 4), n]
         pols = [first_pol, other_pol, first_pol, other_pol]
-    elif duration >= 45.0 and n >= 3:
-        # 3 幕（2 次翻转）：钩子/立论 -> 拆解 -> 收尾
+    elif duration >= 90.0 and n >= 3:
+        # 长片 3 幕（2 次切换）：立论 -> 拆解 -> 收尾
         cuts = [0, max(1, n // 3), max(2, (2 * n) // 3), n]
         pols = [first_pol, other_pol, first_pol]
-    elif duration >= 18.0 and n >= 2:
-        # 2 幕（1 次翻转）：开场 -> 主体展开
+    else:
+        # 35s-89s 温和 2 幕（仅 1 次中段转折，不频繁跳闪）
         cuts = [0, max(1, n // 2), n]
         pols = [first_pol, other_pol]
-    else:
-        return [{"start": 0.0, "end": round(duration, 2), "polarity": first_pol}]
 
     plan: list[dict[str, Any]] = []
     for idx_seg, pol in enumerate(pols):
@@ -366,90 +336,49 @@ def _polarity_at(plan: list[dict[str, Any]], t: float) -> str:
     return plan[-1]["polarity"] if plan else "dark"
 
 
-def _infer_visual_role(slot: dict[str, Any], idx: int, total: int) -> str:
-    """根据位置与口播语义簇映射视觉句式角色。"""
-    if idx == 0:
-        return "hook"
-    if idx == total - 1 and total >= 3:
-        return "verdict"
-    cluster = str(slot.get("cluster") or "").strip().lower()
-    said = str(slot.get("text") or "")
-    if any(k in cluster for k in ("compare", "contrast", "myth", "vs")) or any(
-        w in said for w in ("对比", "传统", "区别", "相反", "而是", "误区")
-    ):
-        return "compare"
-    if any(k in cluster for k in ("metric", "number", "data", "stat", "kpi")) or any(
-        w in said for w in ("倍", "%", "万", "亿", "数据", "提升", "成本")
-    ):
-        return "data"
-    if any(k in cluster for k in ("step", "flow", "pipeline", "timeline", "arch")) or any(
-        w in said for w in ("步骤", "三步", "流程", "链路", "架构", "历史", "阶段")
-    ):
-        return "structure"
-    if idx % 2 == 1:
-        return "structure"
-    return "data"
-
-
-def _choose_template_by_grammar(
+def _choose_template_by_casting(
     slot: dict[str, Any],
     idx: int,
     total: int,
+    *,
+    duration: float,
+    aspect: str,
+    global_text: str,
     prev_tpl: str,
     tpl_counts: dict[str, int],
-    distinct_used: list[str],
+    high_energy_used: int,
+    cross_project_usage: dict[str, float],
     proj_name: str,
-    is_short: bool,
-) -> str:
-    """按视觉句式加权选型，遵守相邻不重复、单一原语占比 <=30% 与短片 <=6 套原语收束。"""
-    role = _infer_visual_role(slot, idx, total)
-    candidates = list(_ROLE_PRIMITIVE_POOLS.get(role, _ROLE_PRIMITIVE_POOLS["structure"]))
-
-    # 若语义匹配器给了推荐模板且已注册，前置加权
-    rec = str(((slot.get("recommended_effect") or {}).get("template")) or "").strip()
-    if rec and get_template_schema(rec) and rec not in candidates:
-        candidates.insert(1, rec)
-
-    # 过滤掉未在 schema 注册的模板（兼容阶段防御），并按项目名种子做偏移防锁死
-    valid_cands = [t for t in candidates if get_template_schema(t) or t in _ROLE_PRIMITIVE_POOLS["hook"] or t in (
-        "kinetic_stamp_pop",
-        "card_stack_3d",
-        "card_flip_reveal",
-        "framed_media_callout",
-        "parallax_wall_hero",
-        "timeline_graph_flow",
-        "asymmetric_focus_morph",
-    )]
-    if not valid_cands:
-        valid_cands = ["kinetic_stamp_pop", "card_stack_3d", "saas_hero_metric"]
-
-    rot = _seed_int(proj_name, f"slot_{idx}_{role}") % len(valid_cands)
-    ordered = valid_cands[rot:] + valid_cands[:rot]
-
-    # 单一原语占比 <= 30%（至少允许 1 次，n>=4 时 ceil(n*0.30) 或 floor）
-    max_per_tpl = max(1, int(total * 0.30)) if total >= 4 else max(1, total - 1)
-    # 短片保持总独立模板 <= 6（含可能的 framed_media_callout，留 1 个余量）
-    short_cap = 5
-
-    # 优先选满足不重复 + 不超 30% + 不超短片上限的模板
-    for cand in ordered:
-        if cand == prev_tpl:
-            continue
-        if tpl_counts.get(cand, 0) >= max_per_tpl:
-            continue
-        if is_short and (cand not in distinct_used) and len(distinct_used) >= short_cap:
-            continue
-        return cand
-
-    # 若短片已达上限，从已用池中挑非相邻且未超占比的
-    for cand in distinct_used:
-        if cand != prev_tpl and tpl_counts.get(cand, 0) < max_per_tpl:
-            return cand
-
-    for cand in ordered:
-        if cand != prev_tpl:
-            return cand
-    return ordered[0]
+) -> tuple[str, str, list[dict[str, str]], str]:
+    """在全部 64 套舞台组件里平等打分选角，返回 (主选模板, 入选理由, 备选列表, 能量档位)。"""
+    said = str(slot.get("text") or "").strip()
+    cluster = str(slot.get("cluster") or "").strip() or None
+    rank_res = rank_primitives_for_slot(
+        said,
+        slot_idx=idx,
+        total_slots=total,
+        duration=duration,
+        aspect=aspect,
+        cluster=cluster,
+        global_text=global_text,
+        has_media=False,
+        allow_sandwich=False,
+        prev_tpl=prev_tpl,
+        used_in_video=tpl_counts,
+        high_energy_used=high_energy_used,
+        cross_project_usage=cross_project_usage,
+        seed_key=proj_name,
+        top_k=3,
+    )
+    sel = rank_res.get("selected") or {}
+    tpl = str(sel.get("id") or "title_card")
+    why = str(sel.get("why") or "按口播语义匹配")
+    energy = str(sel.get("energy") or "low")
+    alts = [
+        {"template": str(a["id"]), "title": str(a["title"]), "why": str(a["why"])}
+        for a in (rank_res.get("alternatives") or [])[:2]
+    ]
+    return tpl, why, alts, energy
 
 
 def _build_framed_callout_data(
@@ -504,15 +433,21 @@ def generate_storyboard_scaffold(
     aesthetic: str = "saas_violet",
     aspect: str = "16:9",
     pacing: str = "curated",
+    editing_style: str | None = None,
+    single_polarity: bool = False,
     brand: str = "",
     no_presenter: bool = False,
     overwrite: bool = False,
+    usage_ledger_path: str | Path | None = None,
+    record_usage: bool = True,
 ) -> dict[str, Any]:
-    """一键生成合规五轴语法三层混合制 `storyboard.json` 底稿（带 `_needs_polish` 质量门禁）。"""
+    """一键生成合规三层混合制 `storyboard.json` 底稿（全量 64 套平等选角 + 尊重剪辑风格 + `_needs_polish` 质量门禁）。"""
     proj = Path(project_dir).resolve()
     sb_path = proj / "storyboard.json"
     if sb_path.is_file() and not overwrite:
         raise FileExistsError(f"{sb_path} 已存在；如需重新生成底稿，请加 --overwrite。")
+
+    norm_edit_style = str(editing_style or "").strip().lower() or None
 
     cut_path = proj / "cut.mp4"
     probe_path = proj / "probe.json"
@@ -533,7 +468,6 @@ def generate_storyboard_scaffold(
     if duration <= 0.5:
         raise FileNotFoundError(f"无法确定项目时长（缺少 cut.mp4 / probe.json / subtitles.json）：{proj}")
 
-    is_short = duration < 60.0
     meta_probe = {"aspect": aspect}
     cw, ch, is_portrait = resolve_canvas_size(meta_probe)
 
@@ -542,15 +476,32 @@ def generate_storyboard_scaffold(
         mdata = json.loads(match_path.read_text(encoding="utf-8"))
         raw_slots = mdata.get("slots") or []
     elif subtitles:
-        raw_slots = analyze_content_slots(subtitles, pacing=pacing)
+        raw_slots = analyze_content_slots(
+            subtitles,
+            pacing=pacing,
+            aspect=aspect,
+            project_name=proj.name,
+            usage_ledger_path=usage_ledger_path,
+        )
 
     slots = _normalize_slot_windows(raw_slots, duration)
     for sl in slots:
         if not str(sl.get("text") or "").strip() and subtitles:
             sl["text"] = _said_in_span(subtitles, sl["start"], sl["end"])
 
+    global_text = " ".join(str(sl.get("text") or "") for sl in slots)
+    cross_usage = load_primitive_usage_history(
+        ledger_path=usage_ledger_path,
+        exclude_project=proj.name,
+    )
+
     recipe_id, recipe = _resolve_recipe_for_aesthetic(aesthetic, proj.name)
-    polarity_plan = _build_polarity_plan(slots, duration, start_polarity=recipe["start_polarity"])
+    polarity_plan = _build_polarity_plan(
+        slots,
+        duration,
+        start_polarity=recipe["start_polarity"],
+        single_polarity=single_polarity,
+    )
 
     media_pool = _discover_project_media(proj)
 
@@ -560,7 +511,7 @@ def generate_storyboard_scaffold(
     scenes: list[dict[str, Any]] = []
     used_media_rels: set[str] = set()
     tpl_counts: dict[str, int] = {}
-    distinct_non_media_tpls: list[str] = []
+    high_energy_used = 0
 
     available_videos = [m for m in media_pool if m["media_type"] == "video"]
     available_photos = [m for m in media_pool if m["media_type"] in ("photo", "receipt")]
@@ -660,39 +611,53 @@ def generate_storyboard_scaffold(
                 pz_kf.pop("dur", None)
                 person_kfs.append(pz_kf)
 
-        # 2. 若本镜分配真实素材，写入自适应画框 media_clips（告别写死大框），并同步生成 framed_media_callout 夹心镜头
+        # 2. 若本镜分配真实素材：按剪辑导演风格决定“高清实拍裸全屏”还是“自适应画框 + 夹心标注”
         if m_item is not None:
             is_own = m_item["source"] == "own"
             is_vid = m_item["media_type"] == "video"
+            src_w = int(m_item.get("width") or 0)
+            src_h = int(m_item.get("height") or 0)
+            is_native_hd_vid = is_vid and (
+                (src_w >= 1080 and src_h >= 1600) if is_portrait else (src_w >= 1920 and src_h >= 1080)
+            )
+            prefer_raw_fullbleed = is_native_hd_vid and norm_edit_style in ("hetongxue", "mediastorm")
             clip_id = f"clip_{idx + 1:02d}_{Path(m_item['rel']).stem[:20]}"
             clip_obj: dict[str, Any] = {
                 "id": clip_id,
                 "src": m_item["rel"],
                 "media_type": m_item["media_type"],
                 "source": m_item["source"],
-                "layout": "auto",
-                "frame": "auto",
+                "layout": "full" if prefer_raw_fullbleed else "auto",
+                "frame": "none" if prefer_raw_fullbleed else "auto",
                 "start": round(st, 2),
                 "end": round(ed, 2),
-                "enter": {"kind": "spring_up", "dur_ms": 380},
-                "exit": {"kind": "fade", "dur_ms": 200},
-                "src_width": int(m_item.get("width") or 0),
-                "src_height": int(m_item.get("height") or 0),
+                "enter": {"kind": "fade" if prefer_raw_fullbleed else "spring_up", "dur_ms": 180 if prefer_raw_fullbleed else 380},
+                "exit": {"kind": "fade", "dur_ms": 180 if prefer_raw_fullbleed else 200},
+                "src_width": src_w,
+                "src_height": src_h,
             }
+            if prefer_raw_fullbleed:
+                clip_obj["allow_fullbleed"] = True
+                clip_obj["keep_topbar"] = False
             if is_vid:
                 clip_obj["trim_start"] = float(m_item.get("_trim_start", 0.0))
                 clip_obj["loop"] = bool(m_item["duration"] > 0 and m_item["duration"] < dur_sc)
             else:
                 # B-3 修复：使用 media.py 真正消费的 rate_per_sec / focus 键名
                 clip_obj["ken_burns"] = {"rate_per_sec": DEFAULT_FRAMED_KB_RATE, "focus": [0.5, 0.45]}
-            if is_own:
+            if is_own and not prefer_raw_fullbleed:
                 clip_obj["crop_pct"] = [0.08, 0.045, 0.0, 0.0]
                 clip_obj["window_title"] = Path(m_item["rel"]).stem
                 clip_obj["status_badge"] = "LIVE · 实机实录"
             media_clips.append(clip_obj)
             used_media_rels.add(m_item["rel"])
 
-            # B-3：有媒体时不再跳过舞台文字，改为生成 media_sandwich 夹心镜头（framed_media_callout）
+            if prefer_raw_fullbleed:
+                # 剪辑风格（hetongxue/mediastorm）原生高清实拍直出全屏，不硬塞卡片画框干扰画面
+                prev_polarity = cur_polarity
+                continue
+
+            # 非裸全屏媒体：生成 media_sandwich 夹心镜头（framed_media_callout）
             callout_data = _build_framed_callout_data(clip_obj, m_item, said, st, ed, idx + 1)
             sc_media: dict[str, Any] = {
                 "start": round(st, 2),
@@ -700,6 +665,7 @@ def generate_storyboard_scaffold(
                 "theme": cur_polarity,
                 "layer": "media_sandwich",
                 "template": "framed_media_callout",
+                "why": "带真实素材的自适应画框标注，保留画面清晰度与文字层次",
                 "data": callout_data,
             }
             if polarity_flipped:
@@ -714,21 +680,24 @@ def generate_storyboard_scaffold(
             prev_polarity = cur_polarity
             continue
 
-        # 3. 纯舞台镜头：按视觉句式加权选择，遵守防锁死与多样性约束
+        # 3. 纯舞台镜头：全量 64 套平等选角，按句意/题材/画幅/能量配额/跨片新鲜度综合打分
         last_scene_tpl = scenes[-1]["template"] if scenes else ""
-        tpl = _choose_template_by_grammar(
+        tpl, sel_why, sel_alts, sel_energy = _choose_template_by_casting(
             sl,
             idx,
             n,
-            last_scene_tpl,
-            tpl_counts,
-            distinct_non_media_tpls,
-            proj.name,
-            is_short=is_short,
+            duration=dur_sc,
+            aspect=aspect,
+            global_text=global_text,
+            prev_tpl=last_scene_tpl,
+            tpl_counts=tpl_counts,
+            high_energy_used=high_energy_used,
+            cross_project_usage=cross_usage,
+            proj_name=proj.name,
         )
         tpl_counts[tpl] = tpl_counts.get(tpl, 0) + 1
-        if tpl not in distinct_non_media_tpls:
-            distinct_non_media_tpls.append(tpl)
+        if sel_energy == "high":
+            high_energy_used += 1
 
         sc_schema = get_template_schema(tpl) or {}
         rec_theme = str(sc_schema.get("recommended_theme") or "")
@@ -749,6 +718,8 @@ def generate_storyboard_scaffold(
             "end": round(ed, 2),
             "theme": theme,
             "template": tpl,
+            "why": sel_why,
+            "alternatives": sel_alts,
             "data": seed_data,
         }
         if polarity_flipped:
@@ -812,38 +783,44 @@ def generate_storyboard_scaffold(
     except Exception:
         pass
 
-    storyboard: dict[str, Any] = {
-        "meta": {
-            "title": f"{proj.name} · 精剪底稿（待导演精修文案）",
-            "aspect": aspect,
-            "brand": brand or proj.name.upper(),
-            "status_pill": "实测 · 精讲",
-            "aesthetic": aesthetic,
-            "recipe_ref": recipe_id,
-            "theme_overrides": {
-                "motion_feel": recipe["mutated_motion_feel"],
-                "surface": recipe["mutated_surface"],
-            },
-            "polarity_plan": polarity_plan,
-            "subtitle": {"style": sub_default, "accent_words": []},
-            "subtitle_style": sub_default,
-            "pacing": pacing,
-            "width": cw,
-            "height": ch,
-            "fps": 30,
-            "no_presenter": bool(no_presenter),
-            "audio": {
-                "sfx_mode": "auto",
-                "master_profile": recipe["master_profile"],
-            },
-            "visual_reviews": visual_reviews,
-            "_needs_polish": True,
-            "_polish_checklist": [
-                "1. 查看 output/assets_sheet.jpg，逐条将 visual_reviews 中的 score(1-5) 与 note 替换为真实审片结果",
-                "2. 按各镜口播核心观点精炼 scenes[].data 标题/数字/对比项与 chapters 名称（杜绝照抄整句字幕）",
-                "3. 核对字幕错别字写入 subtitle_overrides，完成后删除 _needs_polish 与 _polish_checklist",
-            ],
+    meta_dict: dict[str, Any] = {
+        "title": f"{proj.name} · 精剪底稿（待导演精修文案）",
+        "aspect": aspect,
+        "brand": brand or proj.name.upper(),
+        "status_pill": "实测 · 精讲",
+        "aesthetic": aesthetic,
+        "recipe_ref": recipe_id,
+        "theme_overrides": {
+            "motion_feel": recipe["mutated_motion_feel"],
+            "surface": recipe["mutated_surface"],
         },
+        "polarity_plan": polarity_plan,
+        "subtitle": {"style": sub_default, "accent_words": []},
+        "subtitle_style": sub_default,
+        "pacing": pacing,
+        "width": cw,
+        "height": ch,
+        "fps": 30,
+        "no_presenter": bool(no_presenter),
+        "audio": {
+            "sfx_mode": "auto",
+            "master_profile": recipe["master_profile"],
+        },
+        "visual_reviews": visual_reviews,
+        "_needs_polish": True,
+        "_polish_checklist": [
+            "1. 查看 output/assets_sheet.jpg，逐条将 visual_reviews 中的 score(1-5) 与 note 替换为真实审片结果",
+            "2. 按各镜口播核心观点精炼 scenes[].data 标题/数字/对比项与 chapters 名称（杜绝照抄整句字幕）",
+            "3. 核对字幕错别字写入 subtitle_overrides，完成后删除 _needs_polish 与 _polish_checklist",
+        ],
+    }
+    if norm_edit_style:
+        meta_dict["editing_style"] = norm_edit_style
+    if single_polarity:
+        meta_dict["single_polarity"] = True
+
+    storyboard: dict[str, Any] = {
+        "meta": meta_dict,
         "audio": {
             "voice_denoise": "auto",
             "bgm_volume": 0.13,
@@ -862,6 +839,32 @@ def generate_storyboard_scaffold(
     }
 
     sb_path.write_text(json.dumps(storyboard, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    # 登记到跨片防撞脸账本（临时目录跑单测时不污染仓库默认账本，显式传入 usage_ledger_path 时照常写入）
+    non_media_tpls = [
+        str(s["template"])
+        for s in scenes
+        if s.get("template") and s.get("template") != "framed_media_callout"
+    ]
+    is_temp_proj = False
+    try:
+        proj.relative_to(Path(tempfile.gettempdir()).resolve())
+        is_temp_proj = True
+    except ValueError:
+        is_temp_proj = False
+    if record_usage and non_media_tpls and (usage_ledger_path is not None or not is_temp_proj):
+        try:
+            record_project_primitives(
+                proj.name,
+                non_media_tpls,
+                ledger_path=usage_ledger_path,
+                aesthetic=aesthetic,
+                editing_style=norm_edit_style or "",
+                aspect=aspect,
+            )
+        except Exception:
+            pass
+
     distinct_tpls = sorted({s["template"] for s in scenes})
     return {
         "storyboard_path": str(sb_path),
@@ -869,6 +872,7 @@ def generate_storyboard_scaffold(
         "duration": round(duration, 2),
         "aspect": aspect,
         "aesthetic": aesthetic,
+        "editing_style": norm_edit_style,
         "recipe_ref": recipe_id,
         "polarity_flips": max(0, len(polarity_plan) - 1),
         "pacing": pacing,

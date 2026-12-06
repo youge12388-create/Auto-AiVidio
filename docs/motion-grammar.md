@@ -44,16 +44,17 @@ flowchart LR
 
 ## 二、 反模板锁死宪章（Anti-Lock-In Constitution）
 
-以下 5 条规则同时作为策划审片准则与自动化 QA 校验依据：
+以下 6 条规则同时作为策划审片准则与自动化 QA 校验依据：
 
-1. **配方至少偏离 2 条轴（Mandatory ≥2-Axis Deviation）**：第六节的 6 条品类参考配方仅是设计起点。任意一条成片**最多原样沿用某条参考配方的 3 条轴，必须至少在 2 条轴上主动偏离**（例如沿用 `news_swiss` 的画框与声音结构，但改用 `archival_paper` 主题 + `camera_pan` 转场；或自定义 `meta.theme_overrides`）。在 **Gate 1 策划案** 中必须显式写出：“参考配方 = X，偏离轴 = 轴 A（改为…）+ 轴 B（改为…）”。
-2. **原语与视觉风格完全解耦**：`templates/motion_grammar.js` 中所有新原语严禁出现硬编码 Hex 颜色字面量，必须 100% 读取 `--t-*` 运行时令牌；每个原语至少提供 2 种 `variant` 版式变体，并同时兼容 `light` 与 `dark` 双极性。
-3. **严禁抄袭对标作者品牌印记**：严禁复刻外部创作者水印、固定角标文案、标志性开场台词或整片分镜结构；对标色板仅作为 10 套主题中的若干可选项，**不强制设为全仓默认**。
-4. **结构多样性与呼吸护栏**：
+1. **全量 64 套平等竞选 + 跨片防撞脸账本（Equal Casting & Cross-Project Freshness）**：所有内置舞台原语（包含旧版经典原语、SaaS 组件、3D 引擎与 `motion_grammar.js` 7 套原语）都在 `src/koubo/primitives.py` 拥有统一能力卡，按内容句意、题材、画幅、能量配额与跨片使用记录（`cache/primitive_usage_ledger.json`）**平等打分竞选**，**任何对标复刻原语均零特权**；拆解优质参考片只沉淀可复用的**动作招式（`moves`）**，不制造常驻特权模板。
+2. **配方至少偏离 2 条轴（Mandatory ≥2-Axis Deviation）**：第六节的 6 条品类参考配方仅是设计起点。任意一条成片**最多原样沿用某条参考配方的 3 条轴，必须至少在 2 条轴上主动偏离**（例如沿用 `news_swiss` 的画框与声音结构，但改用 `archival_paper` 主题 + `camera_pan` 转场；或自定义 `meta.theme_overrides`）。
+3. **原语与视觉风格完全解耦**：所有原语严禁硬编码绑死主题，统一读取 `--t-*` 运行时令牌；10 套双极性主题只管服化道（色板/字体系/底纹/手感），**绝不与某几个原语绑定**。
+4. **严禁抄袭对标作者品牌印记**：严禁复刻外部创作者水印、固定角标文案、标志性开场台词或整片分镜结构；对标色板仅作为 10 套主题中的若干可选项，**不强制设为全仓默认**。
+5. **结构多样性与温和明暗呼吸护栏**：
    - 相邻镜头禁止复用同一个 `template`（QA `primitive_diversity` 告警）；
    - 任一原语在全片中的镜头占比 **≤ 30%**；
-   - 成片时长 **≥ 45s 至少安排 1 次全画布明暗翻转**，**≥ 100s 至少 2 次**（QA `polarity_flip_count` 告警）。
-5. **动态口径不写死总数**：任何文档、策划案、脚本提示中涉及原语数量，统一调用 `make_video.py catalog --count` 获取，杜绝文档漂移。
+   - 明暗切换按大幕节奏自然服务叙事：**中长片 ≥ 75s 建议 ≥ 1 次、长片 ≥ 150s 建议 ≥ 2 次**；短片（`< 60s`）不强制频繁明暗翻转，若刻意追求全片统一暗调或亮调可设 `meta.single_polarity: true`。
+6. **动态口径不写死总数**：任何文档、策划案、脚本提示中涉及原语数量，统一调用 `make_video.py catalog --count` 获取；按句意检索推荐候选统一调用 `make_video.py catalog --recommend "<文案>"`。
 
 ---
 
@@ -113,9 +114,9 @@ flowchart LR
 
 ---
 
-## 五、 七大核心可组合原语使用指南（`templates/motion_grammar.js`）
+## 五、 扩展语法原语速查（`templates/motion_grammar.js`，与其余 57 套原语平等竞选）
 
-> 精确字段清单随时用 `make_video.py catalog --schema <id>` 查阅；所有绝对时间字段均遵守 **X1 时间锚点规则**（`^(at|t|.*_at|beats|clicks|steps|roll_start)$`），支持 `tts generate` 自动重映射。
+> **零特权说明**：以下 7 套原语是全仓 **64 套**舞台原语的组成部分，在 `src/koubo/primitives.py` 中与旧版数据、对比、图解、3D 原语完全平等竞选，**绝非每片必用的常驻默认**。精确字段随时用 `make_video.py catalog --schema <id>` 查阅；所有绝对时间字段均遵守 **X1 时间锚点规则**（`^(at|t|.*_at|beats|clicks|steps|roll_start)$`），支持 `tts generate` 自动重映射。
 
 | 原语 ID | 核心能力与适用场景（何时用） | 不该用（避坑） | 关键参数区间与变体 | 自动配对 SFX 配方（X5） |
 | :--- | :--- | :--- | :--- | :--- |

@@ -92,7 +92,7 @@ description: >-
 2. **说话期 vs 气口期双音量天花板**：人声活跃期装饰音退让 `-6.5 dB`（落在人声下 `-13` 至 `-17 dB`）、重语义/转场退让 `-4.0 dB`（`-10` 至 `-12 dB`）；气口停顿期自然回升至 `-7` 至 `-10 dB`。
 3. **分原型簇密度预算（Burst / Compound 组计作 1 簇）**：`editorial_cinema` `6–12` 簇/分；`viral_explainer` `14–22` 簇/分；`music_showcase` 纯音乐展示段放开至 `35–80` 次/分并吸附节拍网格。
 4. **并发声道 ≤ 2 且禁止长尾叠糊**：任意 `100 ms` 窗口内（同一 `compound` 组除外）并发 ≤ 2；禁止两段长尾音（`riser_hit` / `warm_swell` / `magic_shimmer` / `bumper_hit`）在 `0.65s` 内相互叠加。
-5. **金句与口语反差绝对留白**：在核心观点收口、模仿对话镜头上标注 `scene.sfx_silence: true`，静音全部自动装饰音。
+5. **金句、口语反差与切回主讲留白**：在核心观点收口、模仿对话镜头上标注 `scene.sfx_silence: true` 静音全部装饰音；按 `skills/editing-craft/SKILL.md` 剪辑习惯，**切回主讲人默认不加音效**，仅在从主讲切出进重磅证据/图表时给清晰引导音。
 6. **框内高频快切（`< 1s/张`）禁用 Whoosh**：连续媒体切图间隔 `< 1.0s` 时强制降级为极轻 `micro_tick` 或留白，严禁连发 `whoosh_cut` / `swoosh_reverse`。
 
 ---

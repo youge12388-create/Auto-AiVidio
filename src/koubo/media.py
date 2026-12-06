@@ -472,7 +472,13 @@ def resolve_adaptive_frame(
             if use_fit == "cover"
             else min(full_w / eff_w, full_h / eff_h)
         )
-        is_hd_video = (actual_kind == "video") and (int(src_w) >= 1920 and int(src_h) >= 1080)
+        is_landscape_hd_video = (actual_kind == "video") and (int(src_w) >= 1920 and int(src_h) >= 1080)
+        is_portrait_hd_video = (
+            (actual_kind == "video")
+            and is_portrait_canvas
+            and (int(src_w) >= 1080 and int(src_h) >= 1600)
+        )
+        is_hd_video = is_landscape_hd_video or is_portrait_hd_video
         if scale_full <= cap_upscale + 1e-6 and (is_hd_video or allow_fullbleed):
             box = [0, y0_full, cw, ch]
             crop_loss = _compute_cover_crop_loss(ar, full_w / full_h) if use_fit == "cover" else 0.0

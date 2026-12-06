@@ -12,6 +12,7 @@ from typing import Any
 
 from .audio import get_custom_audio_summary
 from .media import IMAGE_EXTS, VIDEO_EXTS
+from .primitives import load_primitive_usage_history, rank_primitives_for_slot
 from .receipts import capture_topic_receipt
 from .sfx import get_sfx_sources_status, resolve_motion_cue_query
 from .stock import (
@@ -314,118 +315,57 @@ def _pick_template_for_text(
     matched_clusters: list[dict[str, Any]],
     used_recent: list[str],
     pacing: str,
-) -> tuple[str, str]:
-    """结合台词句式特征与领域簇，从全量舞台原语目录中智能挑选不重样的视觉原语与音效。"""
-    t = text.strip()
-    candidates: list[tuple[str, str]] = []
+    *,
+    duration: float = 4.0,
+    aspect: str = "16:9",
+    global_text: str | None = None,
+    cross_project_usage: dict[str, float] | None = None,
+    seed_key: str = "matcher",
+) -> tuple[str, str, list[dict[str, Any]], str]:
+    """基于 64 套全量平等能力名片按句意、题材、能量与新鲜度打分选角（返回 首选、音效、备选列表、入选理由）。"""
+    used_counts: dict[str, int] = {}
+    for u in used_recent:
+        used_counts[u] = used_counts.get(u, 0) + 1
+    prev_tpl = used_recent[-1] if used_recent else ""
+    primary_cluster = matched_clusters[0]["name"] if matched_clusters else None
+    titles = {item["id"]: item["title"] for item in STAGE_EFFECT_CATALOG}
 
-    if slot_idx == 0:
-        if re.search(r"(照片|图片|案例|作品|skill|技能|拍了|一组|条视频|发了)", t, re.I):
-            candidates.extend([("parallax_wall_hero", "magic_shimmer"), ("ar_spatial_orbit_3d", "magic_shimmer")])
-        candidates.extend([("kinetic_stamp_pop", "bass_drop"), ("person_callout", "whip_pan")])
-    elif slot_idx == total_slots - 1 and total_slots >= 4:
-        candidates.extend([("kinetic_stamp_pop", "stamp_slam"), ("stamp_verdict_seal", "stamp_slam"), ("person_callout", "success_chord")])
-
-    # 可组合语法原语与 3D 强视觉语义联想
-    if re.search(r"(照片|相册|画廊|案例集|一组|拍了|加上这个\s*skill|环绕)", t, re.I):
-        candidates.extend([("parallax_wall_hero", "magic_shimmer"), ("ar_spatial_orbit_3d", "magic_shimmer")])
-    if re.search(r"(命令行|终端|提示词|输入|安装|运行|一键|skill|agent|claude|codex)", t, re.I):
-        candidates.append(("vision_curved_terminal_3d", "keyboard_burst"))
-    if re.search(r"(上色|调色|显影|光影|旋焦|丁达尔|原理|模糊|高清|画质|特效|shader)", t, re.I):
-        candidates.append(("shader_tyndall_reveal", "riser_hit"))
-    if re.search(r"(架构|分层|底层|工作流|模块|管线|引擎|三层)", t, re.I):
-        candidates.extend([("card_stack_3d", "laser_zap"), ("bento_glass_stack_3d", "laser_zap")])
-    if re.search(r"(对比|盘点|方案|矩阵|多维|卡组|挑选)", t, re.I):
-        candidates.extend([("asymmetric_focus_morph", "page_flip"), ("spatial_carousel_deck_3d", "page_flip")])
-
-    # 句式结构强信号优先
-    if re.search(r"(不是|误区|以为|其实|恰恰相反|错了|别再|淘汰)", t):
-        candidates.extend([
-            ("card_flip_reveal", "page_flip"),
-            ("myth_buster", "strike_slash"),
-            ("danmaku_barrage_storm", "bubble_pop"),
-            ("before_after_wipe", "whip_pan"),
-        ])
-    if re.search(r"(警告|风险|踩坑|封号|崩溃|报错|小心|红线|漏洞)", t):
-        candidates.extend([
-            ("glitch_cyber_alert", "glitch_spark"),
-            ("spotlight_x_ray", "scan_ping"),
-            ("split_showcase", "error_buzz"),
-        ])
-    if re.search(r"(\d+\s*[%倍万亿秒小时天元块]|\d{2,})", t):
-        candidates.extend([
-            ("kinetic_stamp_pop", "riser_hit"),
-            ("prism_metric_monolith_3d", "riser_hit"),
-            ("counter_equation", "cash_chime"),
-            ("particle_converge", "riser_hit"),
-            ("bar_race_leaderboard", "tick_roll"),
-            ("metrics", "glass_ting"),
-        ])
-    if re.search(r"(对比|相比|碾压|差距|以前|现在|传统|vs|VS|天平|权衡)", t):
-        candidates.extend([
-            ("asymmetric_focus_morph", "soft_thud"),
-            ("card_flip_reveal", "page_flip"),
-            ("paper_balance_scale", "soft_thud"),
-            ("speed_race", "clock_tick"),
-            ("before_after_wipe", "whip_pan"),
-            ("compare", "wood_tap"),
-        ])
-    if re.search(r"(第一步|第二步|首先|接着|然后|最后|流程|闭环|交接|全自动|流水线|时间线|演进|历史|脉络)", t):
-        candidates.extend([
-            ("timeline_graph_flow", "pen_click"),
-            ("sticker_relay_handoff", "pop_card"),
-            ("pipeline", "digital_telemetry"),
-            ("timeline_evolution", "pen_click"),
-        ])
-    if re.search(r"(漏斗|转化|筛选|留存|成交)", t):
-        candidates.append(("funnel_conversion", "coin_cascade"))
-    if re.search(r"(维度|全面|能力|评测|六边形|雷达)", t):
-        candidates.append(("radar_pentagon_chart", "digital_telemetry"))
-    if re.search(r"(报告|论文|文件|规定|指南|简章|划重点)", t):
-        candidates.append(("highlighter_doc_extract", "marker_swipe"))
-    if re.search(r"(结论|总结|记住|一句话|核心就是|答案)", t):
-        candidates.extend([
-            ("stamp_verdict_seal", "stamp_slam"),
-            ("kinetic_typo_stomp", "bass_drop"),
-            ("quote", "highlight_chime"),
-        ])
-
-    # 领域簇推荐模板
-    for cl in matched_clusters:
-        for tpl in cl.get("templates", []):
-            candidates.append((tpl, cl.get("sfx", "wood_tap")))
-
-    # 高质感丰富度轮换池（平衡 5 轴语法原语与 3D/信息图原语，避免模板锁死）
-    rich_rotation = [
-        ("kinetic_stamp_pop", "glass_ting"),
-        ("card_flip_reveal", "page_flip"),
-        ("card_stack_3d", "laser_zap"),
-        ("timeline_graph_flow", "pen_click"),
-        ("asymmetric_focus_morph", "soft_thud"),
-        ("parallax_wall_hero", "magic_shimmer"),
-        ("floating_wing_badges", "glass_ting"),
-        ("vision_curved_terminal_3d", "ui_click"),
-        ("bento_glass_stack_3d", "laser_zap"),
-        ("spatial_carousel_deck_3d", "page_flip"),
-        ("prism_metric_monolith_3d", "riser_hit"),
-        ("magazine_editorial_split", "paper_rustle"),
+    ranked = rank_primitives_for_slot(
+        text,
+        slot_idx=slot_idx,
+        total_slots=total_slots,
+        duration=duration,
+        aspect=aspect,
+        cluster=primary_cluster,
+        global_text=global_text,
+        has_media=False,
+        allow_sandwich=False,
+        prev_tpl=prev_tpl,
+        used_in_video=used_counts,
+        cross_project_usage=cross_project_usage,
+        seed_key=seed_key,
+        top_k=3,
+        catalog_titles=titles,
+    )
+    sel = ranked["selected"]
+    if not sel:
+        return "title_card", "wood_tap", [], "兜底通用承接"
+    alts = [
+        {"template": a["id"], "title": a["title"], "why": a["why"]}
+        for a in ranked["alternatives"]
     ]
-    offset = (slot_idx * 3) % len(rich_rotation)
-    candidates.extend(rich_rotation[offset:] + rich_rotation[:offset])
-
-    recent_window = 4 if pacing in ("rich", "ultra") else 2
-    blocked = set(used_recent[-recent_window:])
-    for tpl, sfx in candidates:
-        if tpl not in blocked:
-            return tpl, sfx
-    return candidates[0]
+    return str(sel["id"]), str(sel.get("sfx") or "wood_tap"), alts, str(sel.get("why") or "")
 
 
 def analyze_content_slots(
     subtitles: list[dict[str, Any]],
     pacing: str = "rich",
+    *,
+    aspect: str = "16:9",
+    project_name: str = "matcher",
+    usage_ledger_path: str | Path | None = None,
 ) -> list[dict[str, Any]]:
-    """将口播字幕流按内容密度切分为高密度视觉槽位，并生成每个槽位的多路素材检索词与特效编排建议。"""
+    """将口播字幕流按内容密度切分为高密度视觉槽位，并生成每个槽位的多路素材检索词与 64 套平等选角建议。"""
     if not subtitles:
         return []
 
@@ -435,6 +375,10 @@ def analyze_content_slots(
 
     full_text = " ".join(str(s.get("text", "")) for s in subtitles)
     global_clusters = _detect_dominant_clusters(full_text)
+    cross_hist = load_primitive_usage_history(
+        ledger_path=usage_ledger_path,
+        exclude_project=project_name,
+    )
 
     # 1. 聚合相邻短句为节奏舒适的视觉槽位
     raw_slots: list[dict[str, Any]] = []
@@ -496,13 +440,18 @@ def analyze_content_slots(
         vid_queries.append(_FALLBACK_VIDEO_POOL[idx % len(_FALLBACK_VIDEO_POOL)])
         img_queries.append(_FALLBACK_IMAGE_POOL[idx % len(_FALLBACK_IMAGE_POOL)])
 
-        tpl, sfx = _pick_template_for_text(
+        tpl, sfx, alts, sel_why = _pick_template_for_text(
             txt,
             slot_idx=idx,
             total_slots=len(raw_slots),
             matched_clusters=active_clusters,
             used_recent=used_templates,
             pacing=pacing_norm,
+            duration=round(slot["end"] - slot["start"], 2),
+            aspect=aspect,
+            global_text=full_text,
+            cross_project_usage=cross_hist,
+            seed_key=project_name,
         )
         used_templates.append(tpl)
 
@@ -536,6 +485,8 @@ def analyze_content_slots(
             },
             "recommended_effect": {
                 "template": tpl,
+                "why": sel_why,
+                "alternatives": alts,
                 "theme": "dark" if idx % 3 != 1 else "light",
                 "sfx": sfx,
                 "sfx_source": "custom_cc0_foley" if sfx in custom_sfx_set else "synth_fallback",

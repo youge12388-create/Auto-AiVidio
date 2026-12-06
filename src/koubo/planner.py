@@ -157,11 +157,13 @@ def build_storyboard_plan(
             "aspect": "9:16" if is_portrait else "16:9",
             "resolution": f"{cw}x{ch}",
             "aesthetic": str(meta.get("aesthetic", "saas_violet")),
+            "editing_style": str(meta.get("editing_style") or ""),
             "pacing": str(audio_cfg.get("sfx_policy", pacing)),
             "no_presenter": bool(meta.get("no_presenter", False)),
             "brand": str(meta.get("brand", "")),
             "subtitle_style": str((meta.get("subtitle") or {}).get("style") or meta.get("subtitle_style") or "pill"),
         }
+        no_edit_notes = meta.get("no_edit") if isinstance(meta.get("no_edit"), list) else []
         person_kfs = sorted(sb.get("person") or [], key=lambda x: float(x.get("t", 0.0)))
         media_clips = sb.get("media_clips") or []
         sfx_cues = audio_cfg.get("sfx_cues") or []
@@ -180,23 +182,49 @@ def build_storyboard_plan(
             if sc.get("sfx"):
                 sfx_tags.insert(0, str(sc["sfx"]))
 
+            anchor_word = str(sc.get("anchor_word") or sc.get("at") or "").strip()
+            sentence_type = str(sc.get("sentence_type") or "").strip()
+            why_note = str(sc.get("why") or "").strip()
+            said_txt = _said_in_range(subtitles, st, ed)
+            if anchor_word and anchor_word in said_txt:
+                said_txt = said_txt.replace(anchor_word, f"**{anchor_word}**", 1)
+            elif anchor_word:
+                said_txt = f"{said_txt}（挂词：**{anchor_word}**）" if said_txt else f"挂词：**{anchor_word}**"
+            visual_note = _summarize_scene_data(sc)
+            editorial_bits = [x for x in (sentence_type, why_note) if x]
+            if editorial_bits:
+                editorial_str = " · ".join(editorial_bits)
+                visual_note = f"{visual_note} | {editorial_str}" if visual_note else editorial_str
+            alts = sc.get("alternatives") if isinstance(sc.get("alternatives"), list) else []
+            alt_labels = [
+                str(a.get("title") or a.get("template") or a) if isinstance(a, dict) else str(a)
+                for a in alts[:2]
+            ]
+            if alt_labels:
+                visual_note = (f"{visual_note} | " if visual_note else "") + f"备选：{' / '.join(alt_labels)}"
+
             rows.append(
                 {
                     "shot": idx,
                     "start": round(st, 2),
                     "end": round(ed, 2),
                     "duration": round(max(0.0, ed - st), 2),
-                    "said": _said_in_range(subtitles, st, ed),
+                    "said": said_txt,
+                    "anchor_word": anchor_word,
+                    "sentence_type": sentence_type,
+                    "why": why_note,
+                    "alternatives": alts[:2],
                     "person": person_desc,
                     "media": clip_tags,
                     "template": tpl,
                     "template_title": tpl_title,
                     "theme": theme,
-                    "visual_note": _summarize_scene_data(sc),
+                    "visual_note": visual_note,
                     "sfx": sfx_tags,
                 }
             )
     else:
+        no_edit_notes = []
         slots: list[dict[str, Any]] = []
         if match_path.is_file():
             source_mode = "content_match_plan"
@@ -229,7 +257,14 @@ def build_storyboard_plan(
                 media_tags.append(f"网页证据: {Path(str(cands['receipt'])).name}")
 
             person_desc = "真人立卡" if idx in (1, len(slots)) else ("侧边主讲舱" if media_tags else "真人/图文交替")
-            sfx_name = str(sl.get("recommended_sfx") or "")
+            sfx_name = str(sl.get("recommended_sfx") or eff.get("sfx") or "")
+            eff_why = str(eff.get("why") or "").strip()
+            eff_alts = eff.get("alternatives") if isinstance(eff.get("alternatives"), list) else []
+            alt_labels = [
+                str(a.get("title") or a.get("template") or a) if isinstance(a, dict) else str(a)
+                for a in eff_alts[:2]
+            ]
+            note_bits = [x for x in (eff_why, f"备选：{' / '.join(alt_labels)}" if alt_labels else "") if x]
             rows.append(
                 {
                     "shot": idx,
@@ -242,7 +277,8 @@ def build_storyboard_plan(
                     "template": tpl,
                     "template_title": tpl_title,
                     "theme": "dark" if idx % 3 == 0 else "light",
-                    "visual_note": f"语义簇: {sl.get('cluster', 'general')}",
+                    "visual_note": " | ".join(note_bits) if note_bits else f"语义簇: {sl.get('cluster', 'general')}",
+                    "alternatives": eff_alts[:2],
                     "sfx": [sfx_name] if sfx_name else [],
                 }
             )
@@ -250,10 +286,11 @@ def build_storyboard_plan(
     total_dur = round(max((r["end"] for r in rows), default=0.0), 2)
     distinct_tpls = len({r["template"] for r in rows})
 
+    style_tag = f" | **剪辑节奏预设**：`{meta_summary['editing_style']}`" if meta_summary.get("editing_style") else ""
     md_lines = [
         f"# 分镜确认表 · {proj.name}",
         "",
-        f"> **数据来源**：`{source_mode}` | **画幅**：`{meta_summary['aspect']}` | **美学母版**：`{meta_summary['aesthetic']}` | **节奏档位**：`{meta_summary['pacing']}` | **总镜数**：{len(rows)} 镜（使用 {distinct_tpls} 种动效组件，总时长 {total_dur:.1f}s）",
+        f"> **数据来源**：`{source_mode}` | **画幅**：`{meta_summary['aspect']}` | **美学母版**：`{meta_summary['aesthetic']}`{style_tag} | **节奏档位**：`{meta_summary['pacing']}` | **总镜数**：{len(rows)} 镜（使用 {distinct_tpls} 种动效组件，总时长 {total_dur:.1f}s）",
         "",
         "| 镜号 | 时间段 (时长) | 对应口播原话 | 人像 & 实拍素材层 | 动效组件与视觉说明 | 音效点 |",
         "| :---: | :---: | :--- | :--- | :--- | :--- |",
@@ -271,6 +308,14 @@ def build_storyboard_plan(
         md_lines.append(
             f"| #{r['shot']:02d} | {tc_cell} | {_esc_md(r['said']) or '（过渡）'} | {layer_cell} | {fx_cell} | {sfx_cell} |"
         )
+
+    if no_edit_notes:
+        md_lines.extend(["", "### 故意不剪的留白句（`no_edit`）"])
+        for item in no_edit_notes:
+            if isinstance(item, dict):
+                md_lines.append(f"- 「{_esc_md(item.get('at', ''))}」：{_esc_md(item.get('why', '陪衬/呼吸留白'))}")
+            else:
+                md_lines.append(f"- {_esc_md(item)}")
 
     md_lines.extend(
         [

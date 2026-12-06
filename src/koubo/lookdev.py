@@ -43,6 +43,8 @@ from .media import IMAGE_EXTS, VIDEO_EXTS
 from .probe import probe_video
 from .themes import THEMES, get_tokens, list_themes
 
+# 注意：下表 graphic_template 仅作为前置看图定调时的单张配色/字体演示卡，绝不代表主题与动效绑定；
+# 正式分镜中全部 64 套动效按内容句意平等选角，均可套用任意 10 套主题色板。
 _THEME_LOOKDEV_DEFAULTS: dict[str, dict[str, str]] = {
     "saas_violet": {"tag": "AI 工具 / 方法论 / 效率实录", "graphic_template": "saas_hero_metric", "chrome": "default"},
     "editorial_mono": {"tag": "深度评论 / 观点杂志 / 社论朱砂", "graphic_template": "editorial_stat_sheet", "chrome": "default"},

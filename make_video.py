@@ -1,4 +1,4 @@
-"""AI 口播全自动定制剪辑工具命令行入口：prep | tts | brief | roughcut | lookdev | plan | scaffold | match | stock | sfx | capture | catalog | ledger | stills | sheet | verify | preflight | studio | render | draft。"""
+"""AI 口播全自动定制剪辑工具命令行入口：prep | tts | brief | roughcut | lookdev | editplan | plan | scaffold | match | stock | sfx | capture | catalog | ledger | stills | sheet | verify | preflight | studio | render | draft。"""
 
 from __future__ import annotations
 
@@ -17,12 +17,19 @@ if str(SRC_DIR) not in sys.path:
 from koubo.asr import import_srt_subtitles, transcribe_video  # noqa: E402
 from koubo.compose import export_stills, render_final_video  # noqa: E402
 from koubo.config import resolve_ffmpeg_binaries  # noqa: E402
+from koubo.editorial import (  # noqa: E402
+    check_edit_plan,
+    estimate_words_from_script,
+    format_editorial_guide,
+    resolve_edit_plan,
+)
 from koubo.face import detect_video_face  # noqa: E402
 from koubo.jianying import export_jianying_draft  # noqa: E402
 from koubo.ledger import build_footage_ledger  # noqa: E402
 from koubo.lookdev import DEFAULT_LOOKDEV_STYLES, generate_style_previews  # noqa: E402
 from koubo.matcher import get_engine_capabilities, match_project_assets  # noqa: E402
 from koubo.planner import build_storyboard_plan  # noqa: E402
+from koubo.primitives import format_primitive_recommendations  # noqa: E402
 from koubo.probe import probe_video  # noqa: E402
 from koubo.qa import (  # noqa: E402
     generate_assets_sheet,
@@ -408,13 +415,16 @@ def cmd_scaffold(args: argparse.Namespace) -> None:
         aesthetic=args.aesthetic,
         aspect=args.aspect,
         pacing=args.pacing,
+        editing_style=getattr(args, "editing_style", None),
+        single_polarity=bool(getattr(args, "single_polarity", False)),
         brand=args.brand or "",
         no_presenter=args.no_presenter,
         overwrite=args.overwrite,
     )
+    style_tag = f" / 剪辑风格:{res['editing_style']}" if res.get("editing_style") else ""
     print(
         f"[scaffold] 已生成合规三层混合制分镜底稿: {res['storyboard_path']}\n"
-        f"           规格: {res['aspect']} / {res['aesthetic']} / {res['pacing']} | 时长 {res['duration']:.2f}s\n"
+        f"           规格: {res['aspect']} / {res['aesthetic']} / {res['pacing']}{style_tag} | 时长 {res['duration']:.2f}s\n"
         f"           统计: 舞台 {res['scenes_count']} 幕 ({len(res['distinct_templates'])} 种组件) | "
         f"素材轨 {res['media_clips_count']} 段 | 人像关键帧 {res['person_keyframes_count']} 处 | 音效 {res['sfx_cues_count']} 处\n"
         f"           选用组件: {', '.join(res['distinct_templates'])}"
@@ -789,6 +799,15 @@ def cmd_catalog(args: argparse.Namespace) -> None:
         caps = get_engine_capabilities()
         print(int(caps["stage_effects_count"]))
         return
+    if getattr(args, "recommend", None):
+        print(
+            format_primitive_recommendations(
+                str(args.recommend),
+                aspect=getattr(args, "aspect", "16:9") or "16:9",
+                top_k=max(1, int(getattr(args, "top_k", 5) or 5)),
+            )
+        )
+        return
     if getattr(args, "schema", None):
         raw = str(args.schema).strip()
         tpl_ids = None if raw.lower() == "all" else [x.strip() for x in raw.split(",") if x.strip()]
@@ -914,6 +933,70 @@ def cmd_tts(args: argparse.Namespace) -> None:
     raise ValueError(f"未知 tts 子命令: {action}")
 
 
+def cmd_editplan(args: argparse.Namespace) -> None:
+    action = args.editplan_action
+    if action == "estimate":
+        res = estimate_words_from_script(
+            args.script,
+            start_text=args.start_text,
+            stop_text=args.stop_text,
+            cps=args.cps,
+            adlib=args.adlib,
+            out_path=args.out,
+        )
+        if args.out:
+            print(
+                f"[editplan] 录前逐字时间轴估算完成: {res['chunks']} 块，预计时长 {res['duration']:.1f}s "
+                f"(语速 {res['cps']} 字/秒 × adlib {res['adlib']}) -> {res['out_path']}"
+            )
+        else:
+            print(json.dumps(res["words"], ensure_ascii=False, indent=1))
+        return
+
+    if action == "resolve":
+        proj = Path(args.project).resolve()
+        plan_file = Path(args.plan).resolve() if args.plan else (proj / "edit_plan.json")
+        if not plan_file.is_file():
+            raise FileNotFoundError(f"找不到剪辑计划文件: {plan_file}")
+        res = resolve_edit_plan(
+            plan_file,
+            project_dir=proj,
+            words_path=args.words,
+            voice_path=args.voice,
+            script_path=args.script,
+            edl_path=args.edl,
+            start=args.start,
+            end=args.end,
+            out_json=args.out,
+            out_md=args.md,
+            skip_missing=args.skip_missing,
+            estimated=args.estimated,
+        )
+        print(
+            f"[editplan] 词锚点时间解析完成 ({res['style']}): {res['edit_count']} 个剪辑 + {res['sound_count']} 个音效，"
+            f"修正开口 {res['onsets_fixed']} 处，{len(res['warnings'])} 条提示\n"
+            f"           解析 JSON : {res['resolved_json_path']}\n"
+            f"           审片清单  : {res['plan_md_path']}"
+        )
+        for w in res["warnings"][:15]:
+            print(f"  ! {w}")
+        return
+
+    if action == "check":
+        res = check_edit_plan(args.target, style=args.style)
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return
+        print(res["summary_text"])
+        return
+
+    if action == "guide":
+        print(format_editorial_guide(sentence=args.sentence, prim=args.prim, style=args.style))
+        return
+
+    raise ValueError(f"未知 editplan 子命令: {action}")
+
+
 def cmd_draft(args: argparse.Namespace) -> None:
     proj = Path(args.project).resolve()
     print(f"[draft] 开始生成剪映专业版草稿: {proj}")
@@ -984,6 +1067,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_scaf.add_argument("--aesthetic", default="saas_violet", help="美学母版，默认 saas_violet")
     p_scaf.add_argument("--aspect", default="16:9", choices=["16:9", "9:16"], help="画幅比例，默认 16:9")
     p_scaf.add_argument("--pacing", default="curated", choices=["curated", "rich", "ultra"], help="节奏与音效密度，默认 curated")
+    p_scaf.add_argument("--editing-style", default=None, choices=["xiaolin", "hetongxue", "mediastorm", "koubo_pip"], help="可选：剪辑导演风格（hetongxue/mediastorm 高清实拍允许裸全屏不加画框）")
+    p_scaf.add_argument("--single-polarity", action="store_true", help="保持全片统一明暗基调，不自动安排明暗切换")
     p_scaf.add_argument("--brand", default="", help="可选：品牌印记文案")
     p_scaf.add_argument("--no-presenter", action="store_true", help="纯配音混剪模式（不露脸）")
     p_scaf.add_argument("--overwrite", action="store_true", help="允许覆盖已存在的 storyboard.json")
@@ -1005,6 +1090,45 @@ def build_parser() -> argparse.ArgumentParser:
     p_plan.add_argument("--aesthetic", default=None, help="标注推荐美学母版")
     p_plan.add_argument("--aspect", default=None, choices=["16:9", "9:16"], help="标注目标画幅")
     p_plan.set_defaults(func=cmd_plan)
+
+    p_ep = sub.add_parser("editplan", help="口播剪辑决策引擎（融合 kelip-edit）：录前估时、挂词精确帧解析、粗剪接缝核查与头部作者节奏对标")
+    ep_sub = p_ep.add_subparsers(dest="editplan_action", required=True)
+
+    p_ep_est = ep_sub.add_parser("estimate", help="录前按口播稿与语速（默认 5.35 字/秒）估算逐字时间轴，提前规划剪辑密度与素材清单")
+    p_ep_est.add_argument("script", help="口播稿路径（.md / .txt）")
+    p_ep_est.add_argument("--out", default=None, help="输出 JSON 路径（省略则打印到标准输出）")
+    p_ep_est.add_argument("--from", dest="start_text", default=None, help="从稿件中该段文字起算")
+    p_ep_est.add_argument("--to", dest="stop_text", default=None, help="到稿件中该段文字结束")
+    p_ep_est.add_argument("--cps", type=float, default=5.35, help="每秒有效字数（默认 5.35）")
+    p_ep_est.add_argument("--adlib", type=float, default=1.0, help="实录口语扩写拉伸倍率（如 1.18）")
+    p_ep_est.set_defaults(func=cmd_editplan)
+
+    p_ep_res = ep_sub.add_parser("resolve", help="把挂在口播原话上的 edit_plan.json 解析成精确帧号、吸进停顿并核查接缝/停留/why")
+    p_ep_res.add_argument("project", help="项目目录，如 projects/my_video")
+    p_ep_res.add_argument("--plan", default=None, help="剪辑计划路径，默认 <project>/edit_plan.json")
+    p_ep_res.add_argument("--words", default=None, help="逐字时间路径，默认自动读取项目 transcript.json / words_estimated.json / subtitles.json")
+    p_ep_res.add_argument("--voice", default=None, help="人声音频/视频路径（用于能量门限纠偏与停顿检测），默认自动读取项目 cut.mp4")
+    p_ep_res.add_argument("--script", default=None, help="可选：原始口播稿（用于更准确分句）")
+    p_ep_res.add_argument("--edl", default=None, help="可选：外部 edl.json（未指定时自动读取项目 roughcut_plan.json / cut_report.json 接缝）")
+    p_ep_res.add_argument("--start", type=float, default=None, help="仅规划此起始秒数之后")
+    p_ep_res.add_argument("--end", type=float, default=None, help="仅规划此结束秒数之前")
+    p_ep_res.add_argument("--out", default=None, help="输出 resolved JSON 路径")
+    p_ep_res.add_argument("--md", default=None, help="输出可读审片 Markdown 路径")
+    p_ep_res.add_argument("--skip-missing", action="store_true", help="跳过未命中口播的事件而不中断")
+    p_ep_res.add_argument("--estimated", action="store_true", help="标记当前使用录前估算时间轴")
+    p_ep_res.set_defaults(func=cmd_editplan)
+
+    p_ep_chk = ep_sub.add_parser("check", help="对照 xiaolin / hetongxue / mediastorm / koubo_pip 头部基准体检剪辑计划或 storyboard.json")
+    p_ep_chk.add_argument("target", help="项目目录、edit_plan.resolved.json 或 storyboard.json 路径")
+    p_ep_chk.add_argument("--style", default=None, help="覆盖对照风格（xiaolin / hetongxue / mediastorm / koubo_pip / kelip）")
+    p_ep_chk.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    p_ep_chk.set_defaults(func=cmd_editplan)
+
+    p_ep_g = ep_sub.add_parser("guide", help="按句子语义、原语族或节奏预设低耗速查头部数据与 Auto-AiVidio 落地招式")
+    p_ep_g.add_argument("--sentence", default=None, help="逗号分隔的句子语义关键词，如 '数据,转折,对比'")
+    p_ep_g.add_argument("--prim", default=None, help="逗号分隔的原语族或手法词，如 'CUT,CAM,GFX'")
+    p_ep_g.add_argument("--style", default=None, help="节奏预设名称（xiaolin / hetongxue / mediastorm / koubo_pip / all）")
+    p_ep_g.set_defaults(func=cmd_editplan)
 
     p_studio = sub.add_parser("studio", help="启动本地浏览器可视化微调工作台（在线调字幕位置/字号/错字、元素缩放、动效时长并一键导出成片与三路音轨）")
     p_studio.add_argument("project", help="项目目录，如 projects/my_video")
@@ -1153,6 +1277,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_cat = sub.add_parser("catalog", help="查看全量内置舞台特效原语、微音效、多源渠道与共享池库存")
     p_cat.add_argument("--count", action="store_true", help="仅打印当前内置舞台原语实时总数（整数）")
+    p_cat.add_argument("--recommend", default=None, help="按一句口播文案在全部 64 套动效中平等打分推荐首选与备选")
+    p_cat.add_argument("--aspect", default="16:9", choices=["16:9", "9:16"], help="配合 --recommend 指定目标画幅，默认 16:9")
+    p_cat.add_argument("--top-k", type=int, default=5, help="配合 --recommend 返回候选数量，默认 5")
     p_cat.add_argument("--seed", action="store_true", help="顺便将工作区历史项目中的实拍素材沉淀入库至 assets/broll_library")
     p_cat.add_argument("--verbose", action="store_true", help="打印全部特效与音效明细表")
     p_cat.add_argument("--schema", default=None, help="按逗号分隔打印指定内置原语的精确 data 字段与嵌套结构（填 all 打印全部内置原语）")
