@@ -349,6 +349,7 @@ def _choose_template_by_casting(
     high_energy_used: int,
     cross_project_usage: dict[str, float],
     proj_name: str,
+    motion_boost: str = "standard",
 ) -> tuple[str, str, list[dict[str, str]], str]:
     """在全部 64 套舞台组件里平等打分选角，返回 (主选模板, 入选理由, 备选列表, 能量档位)。"""
     said = str(slot.get("text") or "").strip()
@@ -369,6 +370,7 @@ def _choose_template_by_casting(
         cross_project_usage=cross_project_usage,
         seed_key=proj_name,
         top_k=3,
+        motion_boost=motion_boost,
     )
     sel = rank_res.get("selected") or {}
     tpl = str(sel.get("id") or "title_card")
@@ -388,12 +390,15 @@ def _build_framed_callout_data(
     st: float,
     ed: float,
     shot_idx: int,
+    *,
+    motion_boost: str = "standard",
 ) -> dict[str, Any]:
     """为带媒体片段的镜头生成 `framed_media_callout` 舞台数据（契约 C-4 / X2 media_sandwich）。"""
     clean_said = said.strip() or Path(m_item["rel"]).stem
     short_title = clean_said[:16]
     is_own = m_item["source"] == "own"
     dur = max(0.6, ed - st)
+    boost = str(motion_boost or "standard").strip().lower()
 
     # 按来源与画幅决定推荐变体：自有素材(framed_left) -> outer_editorial，其余 -> pills_inside
     if is_own and not (m_item["height"] > m_item["width"] > 0):
@@ -405,7 +410,10 @@ def _build_framed_callout_data(
         {"text": Path(m_item["rel"]).stem[:10], "at": round(st + min(0.35, dur * 0.15), 2)},
         {"text": "实测画面" if is_own else "核心证据", "at": round(st + min(1.0, dur * 0.42), 2)},
     ]
-    return {
+    if boost in ("engaging", "high") and dur >= 2.4:
+        pills.append({"text": short_title[:8] or "重点看这里", "at": round(st + min(1.75, dur * 0.68), 2)})
+
+    data: dict[str, Any] = {
         "clip_id": clip_obj["id"],
         "frame_box": None,
         "variant": variant,
@@ -425,6 +433,17 @@ def _build_framed_callout_data(
         "chapter_tag": f"{shot_idx:02d} 实证",
         "source_note": f"来源：{Path(m_item['rel']).stem}",
     }
+    if boost in ("engaging", "high"):
+        # 在真实素材画框上叠加动态圈选/指向标注，既保三层混合制又明显增强注意力引导
+        data["annotations"] = [
+            {
+                "kind": "circle" if shot_idx % 2 == 1 else "arrow",
+                "target": [0.56, 0.44],
+                "label": "核心焦点",
+                "at": round(st + min(0.85, dur * 0.35), 2),
+            }
+        ]
+    return data
 
 
 def generate_storyboard_scaffold(
@@ -440,14 +459,50 @@ def generate_storyboard_scaffold(
     overwrite: bool = False,
     usage_ledger_path: str | Path | None = None,
     record_usage: bool = True,
+    motion_boost: str = "standard",
+    profile: str | None = None,
 ) -> dict[str, Any]:
-    """一键生成合规三层混合制 `storyboard.json` 底稿（全量 64 套平等选角 + 尊重剪辑风格 + `_needs_polish` 质量门禁）。"""
+    """一键生成合规三层混合制 `storyboard.json` 底稿（全量 64 套平等选角 + 支持个人指纹/自定义风格/注意力动效增强）。"""
     proj = Path(project_dir).resolve()
     sb_path = proj / "storyboard.json"
     if sb_path.is_file() and not overwrite:
         raise FileExistsError(f"{sb_path} 已存在；如需重新生成底稿，请加 --overwrite。")
 
-    norm_edit_style = str(editing_style or "").strip().lower() or None
+    prof_obj: dict[str, Any] | None = None
+    from .visual_library import (
+        load_active_creator_profile,
+        load_creator_profile,
+        select_motion_prompts_for_scene,
+    )
+
+    if isinstance(profile, str):
+        p_str = profile.strip()
+        if p_str.lower() == "auto":
+            prof_obj = load_active_creator_profile()
+        elif p_str and p_str.lower() not in ("none", "off"):
+            prof_obj = load_creator_profile(p_str)
+    elif profile is None:
+        prof_obj = load_active_creator_profile()
+
+    eff_aesthetic = aesthetic
+    if prof_obj and aesthetic == "saas_violet" and prof_obj.get("base_aesthetic"):
+        eff_aesthetic = str(prof_obj["base_aesthetic"])
+    eff_brand = brand or (str(prof_obj.get("brand") or "") if prof_obj else "")
+    norm_edit_style = str(editing_style or (prof_obj.get("editing_style") if prof_obj else "") or "").strip().lower() or None
+    eff_motion_boost = str(
+        motion_boost if motion_boost != "standard" else ((prof_obj or {}).get("motion_boost") or "standard")
+    ).strip().lower()
+    if eff_motion_boost not in ("standard", "engaging", "high"):
+        eff_motion_boost = "standard"
+
+    from .themes import get_theme as _get_resolved_theme, resolve_stage_theme_binding
+
+    resolved_theme_obj = _get_resolved_theme(eff_aesthetic)
+    resolved_base_aes, custom_theme_ov = resolve_stage_theme_binding(eff_aesthetic)
+    aesthetic = resolved_base_aes
+    sig_moves = list((prof_obj or {}).get("signature_moves") or [])
+    used_motion_prompt_ids: list[str] = []
+    valid_transitions = {"radial_wipe", "curtain_up", "shared_morph", "camera_pan", "fade"}
 
     cut_path = proj / "cut.mp4"
     probe_path = proj / "probe.json"
@@ -657,22 +712,48 @@ def generate_storyboard_scaffold(
                 prev_polarity = cur_polarity
                 continue
 
-            # 非裸全屏媒体：生成 media_sandwich 夹心镜头（framed_media_callout）
-            callout_data = _build_framed_callout_data(clip_obj, m_item, said, st, ed, idx + 1)
+            # 非裸全屏媒体：生成 media_sandwich 夹心镜头（framed_media_callout）并接入 264 词典运镜/转场建议
+            mp_media = select_motion_prompts_for_scene(
+                "framed_media_callout",
+                said,
+                polarity_flipped=polarity_flipped,
+                signature_moves=sig_moves,
+                has_media=True,
+                limit=2,
+            )
+            if not is_vid and mp_media.get("recommended_kb_rate"):
+                clip_obj["ken_burns"]["rate_per_sec"] = round(min(0.018, max(0.006, float(mp_media["recommended_kb_rate"]))), 4)
+            for mp_it in mp_media.get("motion_prompts") or []:
+                if mp_it["id"] not in used_motion_prompt_ids:
+                    used_motion_prompt_ids.append(mp_it["id"])
+
+            callout_data = _build_framed_callout_data(
+                clip_obj,
+                m_item,
+                said,
+                st,
+                ed,
+                idx + 1,
+                motion_boost=eff_motion_boost,
+            )
             sc_media: dict[str, Any] = {
                 "start": round(st, 2),
                 "end": round(ed, 2),
                 "theme": cur_polarity,
                 "layer": "media_sandwich",
                 "template": "framed_media_callout",
-                "why": "带真实素材的自适应画框标注，保留画面清晰度与文字层次",
+                "why": "带真实素材的自适应画框标注，保留画面清晰度与动效注意力引导",
+                "motion_prompts": mp_media.get("motion_prompts") or [],
                 "data": callout_data,
             }
-            if polarity_flipped:
+            if polarity_flipped or (eff_motion_boost == "high" and idx > 0 and idx % 2 == 1):
+                tr_kind = mp_media.get("recommended_transition")
+                if tr_kind not in valid_transitions:
+                    tr_kind = recipe["mutated_transition"]
                 sc_media["enter_transition"] = {
-                    "kind": recipe["mutated_transition"],
+                    "kind": tr_kind,
                     "origin": [0.5, 0.5],
-                    "dur_ms": 400,
+                    "dur_ms": 380,
                     "from_scene": "auto",
                 }
             scenes.append(sc_media)
@@ -694,6 +775,7 @@ def generate_storyboard_scaffold(
             high_energy_used=high_energy_used,
             cross_project_usage=cross_usage,
             proj_name=proj.name,
+            motion_boost=eff_motion_boost,
         )
         tpl_counts[tpl] = tpl_counts.get(tpl, 0) + 1
         if sel_energy == "high":
@@ -713,6 +795,20 @@ def generate_storyboard_scaffold(
             image_path=None,
             shot_idx=idx + 1,
         )
+        mp_scene = select_motion_prompts_for_scene(
+            tpl,
+            said,
+            polarity_flipped=polarity_flipped,
+            signature_moves=sig_moves,
+            has_media=False,
+            limit=2,
+        )
+        for mp_it in mp_scene.get("motion_prompts") or []:
+            if mp_it["id"] not in used_motion_prompt_ids:
+                used_motion_prompt_ids.append(mp_it["id"])
+        if tpl == "kinetic_stamp_pop" and mp_scene.get("recommended_variant") in ("stamp", "rise", "blur_focus", "mask_up"):
+            seed_data["variant"] = mp_scene["recommended_variant"]
+
         scene_entry: dict[str, Any] = {
             "start": round(st, 2),
             "end": round(ed, 2),
@@ -720,11 +816,15 @@ def generate_storyboard_scaffold(
             "template": tpl,
             "why": sel_why,
             "alternatives": sel_alts,
+            "motion_prompts": mp_scene.get("motion_prompts") or [],
             "data": seed_data,
         }
         if polarity_flipped:
+            tr_kind = mp_scene.get("recommended_transition")
+            if tr_kind not in valid_transitions:
+                tr_kind = recipe["mutated_transition"]
             scene_entry["enter_transition"] = {
-                "kind": recipe["mutated_transition"],
+                "kind": tr_kind,
                 "origin": [0.82, 0.14],
                 "dur_ms": 400,
                 "from_scene": "auto",
@@ -783,21 +883,26 @@ def generate_storyboard_scaffold(
     except Exception:
         pass
 
+    merged_ov: dict[str, Any] = {
+        "motion_feel": recipe["mutated_motion_feel"],
+        "surface": recipe["mutated_surface"],
+    }
+    if custom_theme_ov:
+        merged_ov.update(custom_theme_ov)
+
     meta_dict: dict[str, Any] = {
         "title": f"{proj.name} · 精剪底稿（待导演精修文案）",
         "aspect": aspect,
-        "brand": brand or proj.name.upper(),
+        "brand": eff_brand or proj.name.upper(),
         "status_pill": "实测 · 精讲",
         "aesthetic": aesthetic,
         "recipe_ref": recipe_id,
-        "theme_overrides": {
-            "motion_feel": recipe["mutated_motion_feel"],
-            "surface": recipe["mutated_surface"],
-        },
+        "theme_overrides": merged_ov,
         "polarity_plan": polarity_plan,
         "subtitle": {"style": sub_default, "accent_words": []},
         "subtitle_style": sub_default,
         "pacing": pacing,
+        "motion_boost": eff_motion_boost,
         "width": cw,
         "height": ch,
         "fps": 30,
@@ -814,10 +919,26 @@ def generate_storyboard_scaffold(
             "3. 核对字幕错别字写入 subtitle_overrides，完成后删除 _needs_polish 与 _polish_checklist",
         ],
     }
+    if eff_aesthetic != aesthetic:
+        meta_dict["style_id"] = eff_aesthetic
+    style_origin = str(resolved_theme_obj.get("origin") or ("builtin" if eff_aesthetic == aesthetic else "custom"))
+    meta_dict["visual_library_used"] = {
+        "style_id": eff_aesthetic,
+        "base_aesthetic": aesthetic,
+        "style_origin": style_origin,
+        "film_history_id": resolved_theme_obj.get("film_history_id") or "",
+        "film_history_prompt_zh": resolved_theme_obj.get("film_history_prompt_zh") or "",
+        "profile_id": prof_obj["id"] if prof_obj else "",
+        "motion_prompt_ids": used_motion_prompt_ids,
+    }
     if norm_edit_style:
         meta_dict["editing_style"] = norm_edit_style
     if single_polarity:
         meta_dict["single_polarity"] = True
+    if prof_obj:
+        from .visual_library import apply_profile_to_meta
+
+        meta_dict = apply_profile_to_meta(meta_dict, prof_obj)
 
     storyboard: dict[str, Any] = {
         "meta": meta_dict,
@@ -871,8 +992,13 @@ def generate_storyboard_scaffold(
         "project": proj.name,
         "duration": round(duration, 2),
         "aspect": aspect,
-        "aesthetic": aesthetic,
+        "aesthetic": eff_aesthetic,
+        "base_aesthetic": aesthetic,
+        "style_origin": style_origin,
         "editing_style": norm_edit_style,
+        "motion_boost": eff_motion_boost,
+        "profile": prof_obj["id"] if prof_obj else None,
+        "motion_prompts_used": used_motion_prompt_ids,
         "recipe_ref": recipe_id,
         "polarity_flips": max(0, len(polarity_plan) - 1),
         "pacing": pacing,

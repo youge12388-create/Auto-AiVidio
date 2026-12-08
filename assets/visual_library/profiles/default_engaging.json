@@ -1,0 +1,22 @@
+{
+  "id": "default_engaging",
+  "name": "高吸睛混合制示例档案",
+  "brand": "AI 视觉实验室",
+  "base_aesthetic": "saas_violet",
+  "accent_light": "",
+  "accent_dark": "",
+  "surface_light": "",
+  "surface_dark": "",
+  "type_display": "",
+  "motion_feel": "snappy",
+  "subtitle_style": "capsule_dark",
+  "editing_style": "xiaolin",
+  "motion_boost": "engaging",
+  "ip_character_path": "",
+  "avatar_path": "",
+  "corner_badge": "",
+  "preferred_bgm": "tech_groove",
+  "outro_cta": "点赞收藏，下期拆解更多实战视觉套路",
+  "signature_moves": ["#001", "#008", "#010", "#030", "#032", "#098"],
+  "notes": "示例创作者指纹：三层混合制基本达标下开启 engaging 注意力动效增强档位，你可随时新建或修改成自己的频道专属指纹。"
+}

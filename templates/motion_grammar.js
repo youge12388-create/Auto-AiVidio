@@ -2251,16 +2251,84 @@
     asymmetric_focus_morph: renderAsymmetricFocusMorph,
   };
 
+  // Physics micro-motion helpers inspired by showheyohtaki/motion-prompt (MIT)
+  // Pure deterministic time functions (0 jitter, frame-locked safe)
+  function anticipation(u, pullback) {
+    const x = clamp(u, 0, 1);
+    const pb = pullback != null ? Number(pullback) : 0.14;
+    if (x < 0.24) {
+      const p = x / 0.24;
+      return -pb * Math.sin(p * Math.PI);
+    }
+    const q = (x - 0.24) / 0.76;
+    return 1 - Math.pow(1 - q, 3);
+  }
+
+  function overshoot(u, amount) {
+    const x = clamp(u, 0, 1);
+    const s = amount != null ? (Number(amount) - 1) * 18 : 1.70158;
+    const t = x - 1;
+    return 1 + (s + 1) * t * t * t + s * t * t;
+  }
+
+  function followThrough(dt, amp, freq, decay) {
+    if (dt <= 0) return 0;
+    const a = amp != null ? Number(amp) : 1.0;
+    const w = freq != null ? Number(freq) : 11.5;
+    const d = decay != null ? Number(decay) : 6.2;
+    return a * Math.exp(-d * dt) * Math.sin(w * dt);
+  }
+
+  function squashStretch(u, strength) {
+    const x = clamp(u, 0, 1);
+    const st = strength != null ? Number(strength) : 0.16;
+    const wave = Math.sin(x * Math.PI * 2) * Math.exp(-3.2 * x);
+    const sx = 1 + st * wave;
+    const sy = 1 / Math.max(0.65, sx);
+    return { sx, sy };
+  }
+
+  function wiggle(t, freq, amp, seed) {
+    const f = freq != null ? Number(freq) : 3.2;
+    const a = amp != null ? Number(amp) : 1.0;
+    const sd = seed != null ? Number(seed) : 1.37;
+    const v =
+      0.55 * Math.sin(t * f * 6.28318 + sd * 1.7) +
+      0.30 * Math.sin(t * f * 10.42 + sd * 3.1) +
+      0.15 * Math.cos(t * f * 17.13 + sd * 5.3);
+    return v * a;
+  }
+
+  function attentionPulse(t, period, amp) {
+    const p = Math.max(0.2, Number(period) || 1.8);
+    const a = amp != null ? Number(amp) : 0.045;
+    return 1 + a * Math.pow(0.5 - 0.5 * Math.cos((t / p) * Math.PI * 2), 2);
+  }
+
+  const KouboMotion = {
+    evalEase,
+    evalSpring,
+    anticipation,
+    overshoot,
+    followThrough,
+    squashStretch,
+    wiggle,
+    attentionPulse,
+  };
+
   function registerAll() {
     if (global.KouboStage && typeof global.KouboStage.registerRenderers === "function") {
       global.KouboStage.registerRenderers(RENDERERS);
+      global.KouboStage.motionPhysics = KouboMotion;
     }
   }
 
+  global.KouboMotion = KouboMotion;
   global.KouboMotionGrammar = {
     renderers: RENDERERS,
     registerAll: registerAll,
     computeTimelineLayout: computeTimelineLayout,
+    physics: KouboMotion,
   };
 
   registerAll();

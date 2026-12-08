@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,8 @@ from PIL import Image
 
 from .config import ASSETS_BROLL_LIBRARY_DIR, ROOT_DIR, resolve_ffmpeg_binaries
 from .probe import probe_video
+
+DEFAULT_BROLL_USAGE_LEDGER_PATH = ROOT_DIR / "cache" / "broll_usage_ledger.json"
 
 _UA = {"User-Agent": "KouboVideoEditor/2.1 (https://github.com/ArtCog/chatmonteur-inspired)"}
 _MIN_WIDTH = 1280
@@ -246,6 +249,139 @@ def has_video_sources_ready() -> dict[str, Any]:
     }
 
 
+def load_broll_usage_history(
+    *,
+    ledger_path: str | Path | None = None,
+    window_projects: int = 6,
+    exclude_project: str | None = None,
+) -> dict[str, float]:
+    """读取最近 N 个项目的跨片 B-roll 素材使用冷却权重（按 SHA-256 追踪，越近权重越高）。"""
+    path = Path(ledger_path) if ledger_path else DEFAULT_BROLL_USAGE_LEDGER_PATH
+    if not path.is_file():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    entries = raw.get("projects") if isinstance(raw, dict) else []
+    if not isinstance(entries, list):
+        return {}
+
+    filtered = [
+        e
+        for e in entries
+        if isinstance(e, dict) and (not exclude_project or str(e.get("project")) != str(exclude_project))
+    ]
+    recent = filtered[-max(1, int(window_projects)) :]
+    weights: dict[str, float] = {}
+    total = len(recent)
+    for rank, item in enumerate(recent):
+        recency = 0.45 + 0.55 * ((rank + 1) / max(1, total))
+        for h in set(str(x).strip().lower() for x in (item.get("hashes") or []) if str(x).strip()):
+            weights[h] = round(weights.get(h, 0.0) + recency, 3)
+    return weights
+
+
+def record_project_broll_usage(
+    project_name: str,
+    media_items: list[str | Path],
+    *,
+    ledger_path: str | Path | None = None,
+    max_entries: int = 30,
+) -> Path:
+    """将项目实际选用的素材 SHA-256 登记到跨片冷却账本（同项目幂等更新）。"""
+    path = Path(ledger_path) if ledger_path else DEFAULT_BROLL_USAGE_LEDGER_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data: dict[str, Any] = {"version": 1, "projects": []}
+    if path.is_file():
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict) and isinstance(loaded.get("projects"), list):
+                data = loaded
+        except Exception:
+            pass
+
+    hashes: set[str] = set()
+    names: set[str] = set()
+    for item in media_items:
+        s = str(item or "").strip()
+        if not s:
+            continue
+        if re.fullmatch(r"[0-9a-fA-F]{64}", s):
+            hashes.add(s.lower())
+        else:
+            p = Path(s)
+            if p.is_file():
+                try:
+                    hashes.add(_sha256_path(p).lower())
+                    names.add(p.name)
+                except Exception:
+                    pass
+
+    entries = [e for e in data["projects"] if isinstance(e, dict) and str(e.get("project")) != str(project_name)]
+    if hashes:
+        entries.append(
+            {
+                "project": str(project_name),
+                "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "hashes": sorted(hashes),
+                "files": sorted(names)[:30],
+            }
+        )
+    data["projects"] = entries[-max(1, int(max_entries)) :]
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    return path
+
+
+def backfill_broll_usage_ledger(
+    projects_dir: str | Path | None = None,
+    *,
+    ledger_path: str | Path | None = None,
+    max_entries: int = 30,
+) -> dict[str, Any]:
+    """扫描历史项目 storyboard.json 实际用到的 media_clips，回填跨片素材冷却账本。"""
+    proj_root = Path(projects_dir) if projects_dir is not None else (ROOT_DIR / "projects")
+    path = Path(ledger_path) if ledger_path else DEFAULT_BROLL_USAGE_LEDGER_PATH
+    if not proj_root.is_dir():
+        return {"ledger_path": str(path), "scanned": 0, "recorded": 0, "projects": []}
+
+    sb_files: list[tuple[float, Path]] = []
+    for sb_fp in proj_root.glob("*/storyboard.json"):
+        try:
+            sb_files.append((sb_fp.stat().st_mtime, sb_fp))
+        except Exception:
+            continue
+    sb_files.sort(key=lambda x: (x[0], x[1].parent.name))
+
+    recorded: list[str] = []
+    for _, sb_fp in sb_files:
+        try:
+            sb = json.loads(sb_fp.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        proj = sb_fp.parent
+        paths: list[Path] = []
+        for clip in sb.get("media_clips") or []:
+            if not isinstance(clip, dict):
+                continue
+            src = str(clip.get("src") or "").strip()
+            if not src:
+                continue
+            cand = Path(src) if Path(src).is_absolute() else (proj / src)
+            if cand.is_file():
+                paths.append(cand)
+        if paths:
+            record_project_broll_usage(proj.name, paths, ledger_path=path, max_entries=max_entries)
+            recorded.append(proj.name)
+
+    return {
+        "ledger_path": str(path),
+        "scanned": len(sb_files),
+        "recorded": len(recorded),
+        "projects": recorded,
+    }
+
+
 def _fetch_local_library(
     query: str,
     kind: str,
@@ -254,13 +390,19 @@ def _fetch_local_library(
     key: str = "",
     min_width: int = _MIN_WIDTH,
     raw_dir: Path | None = None,
+    *,
+    exclude_project: str | None = None,
+    ledger_path: str | Path | None = None,
+    cooldown_penalty: float = 2.5,
+    fresh_only: bool = False,
 ) -> list[dict[str, Any]]:
     candidates = list_local_library_assets(kind=kind)
     if not candidates:
         return []
 
+    usage_hist = load_broll_usage_history(ledger_path=ledger_path, exclude_project=exclude_project)
     q_tokens = _tokenize(query)
-    scored: list[tuple[int, dict[str, Any]]] = []
+    scored: list[tuple[float, int, float, dict[str, Any]]] = []
     for item in candidates:
         item_tokens = _tokenize(item["searchable"])
         overlap = len(q_tokens & item_tokens)
@@ -268,14 +410,23 @@ def _fetch_local_library(
         if query.strip().lower() in item["searchable"].lower():
             overlap += 3
         if overlap > 0:
-            scored.append((overlap, item))
+            try:
+                digest = _sha256_path(item["path"]).lower()
+            except Exception:
+                digest = ""
+            recent_w = float(usage_hist.get(digest, 0.0)) if digest else 0.0
+            if fresh_only and recent_w > 0.0:
+                continue
+            # 未近期用过的素材享新鲜优先，最近刚用过的显著降权（避免每次直接抓同一批老文件，但不彻底封杀兜底）
+            eff_score = float(overlap) - recent_w * cooldown_penalty + (0.6 if recent_w == 0.0 else 0.0)
+            scored.append((eff_score, overlap, recent_w, item))
 
     if not scored:
         return []
-    scored.sort(key=lambda x: (-x[0], x[1]["rel"]))
+    scored.sort(key=lambda x: (-x[0], -x[1], x[2], x[3]["rel"]))
 
     entries: list[dict[str, Any]] = []
-    for idx, (score, item) in enumerate(scored[:count], start=1):
+    for idx, (eff_score, overlap, recent_w, item) in enumerate(scored[:count], start=1):
         src: Path = item["path"]
         dst = out_dir / f"local_{idx}_{src.name}"
         if not dst.is_file():
@@ -286,7 +437,9 @@ def _fetch_local_library(
             "license": item["license"],
             "creator": item["creator"],
             "source": str(src),
-            "match_score": score,
+            "match_score": overlap,
+            "freshness_score": round(eff_score, 2),
+            "recent_usage_weight": round(recent_w, 3),
             "attribution_required": False,
         }
         if kind == "video":
@@ -1099,22 +1252,39 @@ _FETCHERS = {
 }
 
 
-def available_providers(kind: str = "image", forced: str | None = None, include_local: bool = True) -> list[str]:
+def available_providers(
+    kind: str = "image",
+    forced: str | None = None,
+    include_local: bool = True,
+    prefer_fresh: bool = True,
+) -> list[str]:
     from .sfx import resolve_source_priority
 
     sfx_priority = [p for p in resolve_source_priority() if p in ("kenney", "freesound", "mixkit")]
-    order = {
-        "image": (["local"] if include_local else []) + ["pexels", "pixabay", "openverse", "wikimedia", "nasa"],
-        "video": (["local"] if include_local else []) + ["pexels", "pixabay", "wikimedia", "nasa", "archive"],
-        "sfx": (["local"] if include_local else []) + (sfx_priority or ["kenney", "freesound", "mixkit"]),
-    }.get(kind, [])
+    if prefer_fresh and kind in ("image", "video"):
+        # 主力高速外网源(pexels/pixabay)最优先 -> 其次本地未冷却新鲜素材(local_fresh) -> 慢速免Key外网 -> 本地冷却兜底(local)
+        local_fresh = ["local_fresh"] if include_local else []
+        local_fallback = ["local"] if include_local else []
+        order = {
+            "image": ["pexels", "pixabay"] + local_fresh + ["openverse", "wikimedia", "nasa"] + local_fallback,
+            "video": ["pexels", "pixabay"] + local_fresh + ["wikimedia", "nasa", "archive"] + local_fallback,
+        }.get(kind, [])
+    else:
+        order = {
+            "image": (["local"] if include_local else []) + ["pexels", "pixabay", "openverse", "wikimedia", "nasa"],
+            "video": (["local"] if include_local else []) + ["pexels", "pixabay", "wikimedia", "nasa", "archive"],
+            "sfx": (["local"] if include_local else []) + (sfx_priority or ["kenney", "freesound", "mixkit"]),
+        }.get(kind, [])
     if forced:
-        order = [forced] if forced in order else []
+        forced_low = forced.lower()
+        all_valid = set(order) | {"local"}
+        order = [forced_low] if forced_low in all_valid else []
     free_providers = {"openverse", "wikimedia", "nasa", "archive", "kenney", "freesound", "mixkit"}
     result: list[str] = []
+    has_local = bool(list_local_library_assets(kind=kind)) if include_local or (forced and forced.lower() == "local") else False
     for p in order:
-        if p == "local":
-            if list_local_library_assets(kind=kind):
+        if p in ("local", "local_fresh"):
+            if has_local:
                 result.append(p)
         elif p in free_providers or bool(get_secret(f"{p.upper()}_API_KEY")):
             result.append(p)
@@ -1133,11 +1303,13 @@ def fetch_stock_assets(
     extra_queries: list[str] | None = None,
     auto_promote: bool = False,
     tags: list[str] | None = None,
+    prefer_fresh: bool = True,
+    broll_ledger_path: str | Path | None = None,
 ) -> dict[str, Any]:
-    """拉取指定主题的 B-roll 候选素材并写入 manifest.json（支持跨源聚合扩召回与自动入库共享池）。"""
+    """拉取指定主题的 B-roll 候选素材并写入 manifest.json（默认外部拉新优先，本地池跨片冷却兜底）。"""
     if kind not in ("image", "video", "sfx"):
         raise ValueError(f"不支持的素材类型 {kind!r}，可选: image / video / sfx")
-    providers = available_providers(kind=kind, forced=provider)
+    providers = available_providers(kind=kind, forced=provider, prefer_fresh=prefer_fresh)
     if not providers:
         raise RuntimeError(
             f"当前无可用 {kind} 素材源；可配置 .env 中的 PEXELS_API_KEY / PIXABAY_API_KEY，"
@@ -1169,29 +1341,46 @@ def fetch_stock_assets(
             need = target_total - len(entries)
             if need <= 0:
                 break
+            is_local_stage = name in ("local", "local_fresh")
+            pub_name = "local" if is_local_stage else name
+            # 外部熔断：外网连续失败达到上限后跳过其余外网源，但不跳过排在后面的 local 冷却兜底
+            if (not is_local_stage) and ext_failures >= max_external_failures and not entries:
+                continue
             # 本地库仅支持中英标签匹配，外部英文免 Key 源优先用英文变体词提高命中率
             if name in ("openverse", "wikimedia", "nasa", "archive") and re.search(r"[\u4e00-\u9fff]", q_str) and len(query_variants) > 1:
                 english_alts = [v for v in query_variants if not re.search(r"[\u4e00-\u9fff]", v)]
                 if english_alts and q_str not in english_alts:
                     continue
-            prov_dir = q_sub_dir if not aggregate else (q_sub_dir / name)
+            prov_dir = q_sub_dir if not aggregate else (q_sub_dir / pub_name)
             prov_dir.mkdir(parents=True, exist_ok=True)
             try:
-                batch = _FETCHERS[name](
-                    q_str,
-                    kind,
-                    max(1, min(need, 12)),
-                    prov_dir,
-                    get_secret(f"{name.upper()}_API_KEY") if name not in ("local", "openverse", "wikimedia", "nasa", "archive") else "",
-                    min_width,
-                    raw_dir,
-                )
+                if is_local_stage:
+                    batch = _fetch_local_library(
+                        q_str,
+                        kind,
+                        max(1, min(need, 12)),
+                        prov_dir,
+                        "",
+                        min_width,
+                        raw_dir,
+                        exclude_project=proj.name,
+                        ledger_path=broll_ledger_path,
+                        fresh_only=(name == "local_fresh"),
+                    )
+                else:
+                    batch = _FETCHERS[name](
+                        q_str,
+                        kind,
+                        max(1, min(need, 12)),
+                        prov_dir,
+                        get_secret(f"{name.upper()}_API_KEY") if name not in ("local", "openverse", "wikimedia", "nasa", "archive") else "",
+                        min_width,
+                        raw_dir,
+                    )
             except Exception as exc:
-                errors.append(f"{name}({q_str}): {exc}")
-                if name != "local":
+                errors.append(f"{pub_name}({q_str}): {exc}")
+                if not is_local_stage:
                     ext_failures += 1
-                    if ext_failures >= max_external_failures and not entries:
-                        break
                 continue
 
             if batch:
@@ -1208,7 +1397,7 @@ def fetch_stock_assets(
                     item["matched_query"] = q_str
                     entries.append(item)
                     added_here += 1
-                    if auto_promote and name != "local" and kind in ("image", "video"):
+                    if auto_promote and (not is_local_stage) and kind in ("image", "video"):
                         promote_to_local_library(
                             fp,
                             tags=list(dict.fromkeys([query, q_str, *(tags or [])])),
@@ -1219,15 +1408,13 @@ def fetch_stock_assets(
                         )
                     if len(entries) >= target_total:
                         break
-                if added_here > 0 and name not in used_providers:
-                    used_providers.append(name)
+                if added_here > 0 and pub_name not in used_providers:
+                    used_providers.append(pub_name)
                 if not aggregate and entries:
                     break
             else:
-                if name != "local":
+                if not is_local_stage:
                     ext_failures += 1
-                    if ext_failures >= max_external_failures and not entries:
-                        break
         if not aggregate and entries:
             break
 

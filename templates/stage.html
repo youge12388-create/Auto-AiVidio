@@ -10386,6 +10386,13 @@
     }
 
     // 1. Apply meta.theme_overrides (lower priority than legacy meta.palette)
+    const _FONT_MAP = {
+      sans_cn: '"KouboSans", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif',
+      serif_cn: '"Songti SC", "STSong", "Noto Serif CJK SC", "SimSun", Georgia, serif',
+      condensed: '"Bahnschrift", "DIN Condensed", "Arial Narrow", "KouboSans", sans-serif',
+      mono: '"JetBrains Mono", "Cascadia Code", "Consolas", "SFMono-Regular", monospace',
+      rounded_cn: '"PingFang SC", "Hiragino Maru Gothic ProN", "Microsoft YaHei UI", "KouboSans", sans-serif',
+    };
     const ov = sb && sb.meta && sb.meta.theme_overrides;
     if (ov && typeof ov === "object") {
       ["light", "dark"].forEach((pol) => {
@@ -10403,6 +10410,15 @@
           }
         });
       });
+      if (ov.type && typeof ov.type === "object") {
+        if (ov.type.display && _FONT_MAP[ov.type.display]) _setTrackedRootVar(rootStyle, "--t-font-display", _FONT_MAP[ov.type.display]);
+        if (ov.type.body && _FONT_MAP[ov.type.body]) _setTrackedRootVar(rootStyle, "--t-font-body", _FONT_MAP[ov.type.body]);
+        if (ov.type.numeric && _FONT_MAP[ov.type.numeric]) {
+          _setTrackedRootVar(rootStyle, "--t-font-numeric", _FONT_MAP[ov.type.numeric]);
+          _setTrackedRootVar(rootStyle, "--font-display", _FONT_MAP[ov.type.numeric]);
+        }
+        if (ov.type.mono && _FONT_MAP[ov.type.mono]) _setTrackedRootVar(rootStyle, "--t-font-mono", _FONT_MAP[ov.type.mono]);
+      }
       if (typeof ov.motion_feel === "string" && _MOTION_FEEL_PRESETS[ov.motion_feel]) {
         const mf = _MOTION_FEEL_PRESETS[ov.motion_feel];
         _setTrackedRootVar(rootStyle, "--m-dur-scale", mf.dur_scale.toFixed(2));
@@ -10414,6 +10430,36 @@
         if (ov.radius.frame != null) _setTrackedRootVar(rootStyle, "--t-radius-frame", `${Number(ov.radius.frame)}px`);
         if (ov.radius.pill != null) _setTrackedRootVar(rootStyle, "--t-radius-pill", `${Number(ov.radius.pill)}px`);
       }
+    }
+
+    // 1.5 Optional White-Model / Clay Skeleton Mode (meta.clay_mode: true | "light" | "dark")
+    const clayMode = sb && sb.meta && sb.meta.clay_mode;
+    if (clayMode) {
+      document.documentElement.classList.add("koubo-clay-mode");
+      const clayDark = String(clayMode).toLowerCase() === "dark";
+      const clayLightPal = {
+        bg: "#F3F4F6", bg_2: "#E5E7EB", ink: "#1F2937", muted: "#6B7280",
+        card: "#FFFFFF", rim: "rgba(31, 41, 55, 0.16)", accent: "#374151",
+        accent_2: "#111827", accent_tint: "#E5E7EB", neg: "#4B5563",
+        shadow: "0 18px 44px rgba(17, 24, 39, 0.08)", scrim_rgb: "243, 244, 246",
+      };
+      const clayDarkPal = {
+        bg: "#1D1F24", bg_2: "#14161A", ink: "#F3F4F6", muted: "#9CA3AF",
+        card: "rgba(38, 41, 49, 0.92)", rim: "rgba(243, 244, 246, 0.18)", accent: "#D1D5DB",
+        accent_2: "#9CA3AF", accent_tint: "rgba(209, 213, 219, 0.16)", neg: "#9CA3AF",
+        shadow: "0 24px 60px rgba(0, 0, 0, 0.48)", scrim_rgb: "29, 31, 36",
+      };
+      const targetPols = clayDark ? { light: clayDarkPal, dark: clayDarkPal } : { light: clayLightPal, dark: clayDarkPal };
+      ["light", "dark"].forEach((pol) => {
+        const block = targetPols[pol];
+        Object.keys(block).forEach((k) => {
+          _setTrackedRootVar(rootStyle, `--th-${pol}-${k.replace(/_/g, "-")}`, block[k]);
+        });
+        const rgb = _hexToRgbCsv(block.accent);
+        if (rgb) _setTrackedRootVar(rootStyle, `--th-${pol}-accent-rgb`, rgb);
+      });
+    } else {
+      document.documentElement.classList.remove("koubo-clay-mode");
     }
 
     // 2. Apply legacy meta.palette (highest priority — sets both --aes-* and --th-*)

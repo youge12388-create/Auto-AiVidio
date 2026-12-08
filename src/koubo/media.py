@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import hashlib
 import json
 import math
@@ -1239,6 +1240,10 @@ def _resize_crisp_bgr(img_bgr: np.ndarray, target_w: int, target_h: int) -> np.n
     return up
 
 
+_PHOTO_CONTAIN_CACHE: dict[tuple[Any, ...], tuple[Image.Image, np.ndarray]] = {}
+_PHOTO_COVER_CACHE: dict[tuple[Any, ...], tuple[Image.Image, np.ndarray]] = {}
+
+
 def render_photo_subpixel(
     pil_img: Image.Image,
     target_w: int,
@@ -1250,7 +1255,7 @@ def render_photo_subpixel(
     bg_rgb: tuple[int, int, int] = (18, 20, 26),
     pan_vec: tuple[float, float] = (0.0, 0.0),
 ) -> np.ndarray:
-    """使用 PIL 浮点 box 进行亚像素缓慢推镜渲染（零整数像素抖动），返回 BGR 数组。"""
+    """使用浮点亚像素缓慢推镜渲染（零整数像素抖动，带单次预缩放与 OpenCV LANCZOS4 加速），返回 BGR 数组。"""
     src_w, src_h = pil_img.size
     tw = max(2, int(target_w))
     th = max(2, int(target_h))
@@ -1260,16 +1265,23 @@ def render_photo_subpixel(
 
     if fit == "contain":
         scale = min(tw / max(1, src_w), th / max(1, src_h))
-        nw = max(2, int(round(src_w * scale)))
-        nh = max(2, int(round(src_h * scale)))
-        if scale < 0.999:
-            fitted = pil_img.resize((nw, nh), Image.Resampling.LANCZOS)
+        ckey = (id(pil_img), src_w, src_h, tw, th, tuple(bg_rgb))
+        cached = _PHOTO_CONTAIN_CACHE.get(ckey)
+        if cached is not None and cached[0] is pil_img:
+            base_bgr = cached[1]
         else:
+            nw = max(2, int(round(src_w * scale)))
+            nh = max(2, int(round(src_h * scale)))
             fitted = pil_img.resize((nw, nh), Image.Resampling.LANCZOS)
-        bg = Image.new("RGB", (tw, th), bg_rgb)
-        bg.paste(fitted, ((tw - nw) // 2, (th - nh) // 2))
+            bg = Image.new("RGB", (tw, th), bg_rgb)
+            bg.paste(fitted, ((tw - nw) // 2, (th - nh) // 2))
+            base_bgr = np.array(bg, dtype=np.uint8)[:, :, ::-1].copy()
+            if len(_PHOTO_CONTAIN_CACHE) >= 16:
+                _PHOTO_CONTAIN_CACHE.clear()
+            _PHOTO_CONTAIN_CACHE[ckey] = (pil_img, base_bgr)
+
         if zoom <= 1.0001 and abs(pvx) < 1e-4 and abs(pvy) < 1e-4:
-            bgr = np.array(bg, dtype=np.uint8)[:, :, ::-1].copy()
+            bgr = base_bgr.copy()
             if 1.001 < scale <= MAX_UPSCALE_CRISP + 0.02:
                 bgr = _apply_mild_usm(bgr, amount=0.3)
             return bgr
@@ -1278,8 +1290,22 @@ def render_photo_subpixel(
         fx, fy = focus
         x0 = _clamp(fx * tw - cw * 0.5 + pvx * elapsed_sec, 0.0, max(0.0, tw - cw))
         y0 = _clamp(fy * th - ch * 0.5 + pvy * elapsed_sec, 0.0, max(0.0, th - ch))
-        zoomed = bg.resize((tw, th), Image.Resampling.LANCZOS, box=(x0, y0, x0 + cw, y0 + ch))
-        bgr = np.array(zoomed, dtype=np.uint8)[:, :, ::-1].copy()
+        sx_step = cw / tw
+        sy_step = ch / th
+        M_inv = np.array(
+            [
+                [sx_step, 0.0, x0 + 0.5 * sx_step - 0.5],
+                [0.0, sy_step, y0 + 0.5 * sy_step - 0.5],
+            ],
+            dtype=np.float32,
+        )
+        bgr = cv2.warpAffine(
+            base_bgr,
+            M_inv,
+            (tw, th),
+            flags=cv2.INTER_LANCZOS4 | cv2.WARP_INVERSE_MAP,
+            borderMode=cv2.BORDER_REPLICATE,
+        )
         eff_scale = scale * zoom
         if 1.001 < eff_scale <= MAX_UPSCALE_CRISP + 0.02:
             bgr = _apply_mild_usm(bgr, amount=0.3)
@@ -1300,9 +1326,36 @@ def render_photo_subpixel(
     x1 = min(float(src_w), x0 + cw)
     y1 = min(float(src_h), y0 + ch)
 
-    out_im = pil_img.resize((tw, th), Image.Resampling.LANCZOS, box=(x0, y0, x1, y1))
-    bgr = np.array(out_im, dtype=np.uint8)[:, :, ::-1].copy()
-    eff_scale = max(tw / max(1.0, x1 - x0), th / max(1.0, y1 - y0))
+    ckey_cov = (id(pil_img), src_w, src_h)
+    cached_cov = _PHOTO_COVER_CACHE.get(ckey_cov)
+    if cached_cov is not None and cached_cov[0] is pil_img:
+        src_bgr = cached_cov[1]
+    else:
+        rgb_im = pil_img if pil_img.mode == "RGB" else pil_img.convert("RGB")
+        src_bgr = np.array(rgb_im, dtype=np.uint8)[:, :, ::-1].copy()
+        if len(_PHOTO_COVER_CACHE) >= 16:
+            _PHOTO_COVER_CACHE.clear()
+        _PHOTO_COVER_CACHE[ckey_cov] = (pil_img, src_bgr)
+
+    cw_eff = max(1.0, x1 - x0)
+    ch_eff = max(1.0, y1 - y0)
+    sx_step = cw_eff / tw
+    sy_step = ch_eff / th
+    M_inv = np.array(
+        [
+            [sx_step, 0.0, x0 + 0.5 * sx_step - 0.5],
+            [0.0, sy_step, y0 + 0.5 * sy_step - 0.5],
+        ],
+        dtype=np.float32,
+    )
+    bgr = cv2.warpAffine(
+        src_bgr,
+        M_inv,
+        (tw, th),
+        flags=cv2.INTER_LANCZOS4 | cv2.WARP_INVERSE_MAP,
+        borderMode=cv2.BORDER_REPLICATE,
+    )
+    eff_scale = max(tw / cw_eff, th / ch_eff)
     if 1.001 < eff_scale <= MAX_UPSCALE_CRISP + 0.02:
         bgr = _apply_mild_usm(bgr, amount=0.3)
     return bgr
@@ -1650,6 +1703,29 @@ def prepare_broll_video_clip(
     return out_mp4
 
 
+_VIGNETTE_U8_CACHE: dict[tuple[int, int, bool], np.ndarray] = {}
+_CAPTION_BADGE_CACHE: dict[tuple[str, int, str], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+
+
+def _get_vignette_u8(h: int, w: int, is_frost: bool) -> np.ndarray:
+    key = (h, w, is_frost)
+    cached = _VIGNETTE_U8_CACHE.get(key)
+    if cached is not None:
+        return cached
+    yy = np.linspace(-1.0, 1.0, h, dtype=np.float32)[:, None]
+    xx = np.linspace(-1.0, 1.0, w, dtype=np.float32)[None, :]
+    dist2 = xx * xx + yy * yy
+    if is_frost:
+        vig = np.clip(1.0 - 0.10 * dist2, 0.86, 1.0)
+    else:
+        vig = np.clip(1.0 - 0.36 * dist2, 0.44, 1.0)
+    vig_u8 = cv2.cvtColor(np.clip(np.round(vig * 255.0), 0, 255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
+    if len(_VIGNETTE_U8_CACHE) >= 16:
+        _VIGNETTE_U8_CACHE.clear()
+    _VIGNETTE_U8_CACHE[key] = vig_u8
+    return vig_u8
+
+
 def _apply_dim_and_vignette(
     frame_bgr: np.ndarray,
     dim: float,
@@ -1668,39 +1744,54 @@ def _apply_dim_and_vignette(
         and tint_mode != "light_frost"
     ):
         return frame_bgr
-    work = frame_bgr
-    h, w = work.shape[:2]
+    h, w = frame_bgr.shape[:2]
+    is_frost = tint_mode == "light_frost"
+
+    # 降采样模糊时直接在 1/6 小图上完成去饱和与压暗/霜白遮罩，再线性放大 + 查表暗角
     if blur_sigma > 0.25 and w >= 32 and h >= 32:
         down = 6
         sw, sh = max(8, w // down), max(8, h // down)
-        small = cv2.resize(work, (sw, sh), interpolation=cv2.INTER_AREA)
+        small = cv2.resize(frame_bgr, (sw, sh), interpolation=cv2.INTER_AREA)
         sig_s = max(0.6, blur_sigma / down)
         small = cv2.GaussianBlur(small, (0, 0), sig_s)
-        work = cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR)
+        out_s = small.astype(np.float32)
+        if desaturate > 0.01:
+            luma = (0.114 * out_s[:, :, 0] + 0.587 * out_s[:, :, 1] + 0.299 * out_s[:, :, 2])[:, :, None]
+            ds = _clamp(desaturate, 0.0, 0.85)
+            out_s = out_s * (1.0 - ds) + luma * ds
+        if is_frost:
+            fo = _clamp(frost_opacity, 0.45, 0.92)
+            veil = np.array(frost_bgr, dtype=np.float32)[None, None, :]
+            out_s = out_s * (1.0 - fo) + veil * fo
+        elif dim > 0.005:
+            out_s *= 1.0 - _clamp(dim, 0.0, 0.92)
+        work_u8 = np.clip(out_s, 0, 255).astype(np.uint8)
+        work = cv2.resize(work_u8, (w, h), interpolation=cv2.INTER_LINEAR)
+        if vignette:
+            vig_u8 = _get_vignette_u8(h, w, is_frost)
+            return cv2.multiply(work, vig_u8, scale=1.0 / 255.0, dtype=cv2.CV_8U)
+        return work
 
-    out = work.astype(np.float32)
+    work = frame_bgr
     if desaturate > 0.01:
-        luma = (0.114 * out[:, :, 0] + 0.587 * out[:, :, 1] + 0.299 * out[:, :, 2])[:, :, None]
         ds = _clamp(desaturate, 0.0, 0.85)
-        out = out * (1.0 - ds) + luma * ds
+        gray3 = cv2.cvtColor(cv2.cvtColor(work, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
+        work = cv2.addWeighted(work, 1.0 - ds, gray3, ds, 0.0)
 
-    if tint_mode == "light_frost":
+    if is_frost:
         fo = _clamp(frost_opacity, 0.45, 0.92)
-        veil = np.array(frost_bgr, dtype=np.float32)[None, None, :]
-        out = out * (1.0 - fo) + veil * fo
+        veil = np.full_like(work, frost_bgr, dtype=np.uint8)
+        work = cv2.addWeighted(work, 1.0 - fo, veil, fo, 0.0)
     elif dim > 0.005:
-        out *= 1.0 - _clamp(dim, 0.0, 0.92)
+        keep = 1.0 - _clamp(dim, 0.0, 0.92)
+        work = cv2.convertScaleAbs(work, alpha=keep, beta=0.0)
 
     if vignette:
-        yy = np.linspace(-1.0, 1.0, h, dtype=np.float32)[:, None]
-        xx = np.linspace(-1.0, 1.0, w, dtype=np.float32)[None, :]
-        dist2 = xx * xx + yy * yy
-        if tint_mode == "light_frost":
-            vig = np.clip(1.0 - 0.10 * dist2, 0.86, 1.0)[:, :, None]
-        else:
-            vig = np.clip(1.0 - 0.36 * dist2, 0.44, 1.0)[:, :, None]
-        out *= vig
-    return np.clip(out, 0, 255).astype(np.uint8)
+        vig_u8 = _get_vignette_u8(h, w, is_frost)
+        work = cv2.multiply(work, vig_u8, scale=1.0 / 255.0, dtype=cv2.CV_8U)
+    elif work is frame_bgr:
+        return frame_bgr.copy()
+    return work
 
 
 def _draw_caption_badge(frame_bgr: np.ndarray, caption: str, font_path: str = DEFAULT_FONT_PATH) -> np.ndarray:
@@ -1708,21 +1799,31 @@ def _draw_caption_badge(frame_bgr: np.ndarray, caption: str, font_path: str = DE
         return frame_bgr
     h, w = frame_bgr.shape[:2]
     font_size = 20 if w >= 900 else 17
-    font = ImageFont.truetype(font_path, font_size) if Path(font_path).is_file() else ImageFont.load_default()
-    dummy = Image.new("RGBA", (10, 10))
-    bbox = ImageDraw.Draw(dummy).textbbox((0, 0), caption, font=font)
-    tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-    pad_x, pad_y = 14, 7
-    bw, bh = tw + pad_x * 2, th + pad_y * 2
-    badge = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
-    d = ImageDraw.Draw(badge)
-    d.rounded_rectangle([0, 0, bw - 1, bh - 1], radius=8, fill=(14, 16, 22, 200), outline=(255, 255, 255, 50), width=1)
-    d.text((pad_x - bbox[0], pad_y - bbox[1]), caption, font=font, fill=(242, 244, 248, 255))
+    ckey = (caption, font_size, str(font_path))
+    cached = _CAPTION_BADGE_CACHE.get(ckey)
+    if cached is None:
+        font = ImageFont.truetype(font_path, font_size) if Path(font_path).is_file() else ImageFont.load_default()
+        dummy = Image.new("RGBA", (10, 10))
+        bbox = ImageDraw.Draw(dummy).textbbox((0, 0), caption, font=font)
+        tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+        pad_x, pad_y = 14, 7
+        bw, bh = tw + pad_x * 2, th + pad_y * 2
+        badge = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
+        d = ImageDraw.Draw(badge)
+        d.rounded_rectangle([0, 0, bw - 1, bh - 1], radius=8, fill=(14, 16, 22, 200), outline=(255, 255, 255, 50), width=1)
+        d.text((pad_x - bbox[0], pad_y - bbox[1]), caption, font=font, fill=(242, 244, 248, 255))
 
-    rgba = np.array(badge, dtype=np.uint8)
-    bgr = rgba[:, :, [2, 1, 0]].astype(np.float32)
-    alpha = rgba[:, :, 3:4].astype(np.float32) / 255.0
+        rgba = np.array(badge, dtype=np.uint8)
+        bgr_u8 = np.ascontiguousarray(rgba[:, :, [2, 1, 0]])
+        w1 = rgba[:, :, 3].astype(np.float32) / 255.0
+        w2 = 1.0 - w1
+        if len(_CAPTION_BADGE_CACHE) >= 64:
+            _CAPTION_BADGE_CACHE.clear()
+        _CAPTION_BADGE_CACHE[ckey] = (bgr_u8, w1, w2)
+    else:
+        bgr_u8, w1, w2 = cached
 
+    bh, bw = bgr_u8.shape[:2]
     x0 = max(12, w - bw - 18)
     y0 = max(12, h - bh - 16)
     x1 = min(w, x0 + bw)
@@ -1730,8 +1831,12 @@ def _draw_caption_badge(frame_bgr: np.ndarray, caption: str, font_path: str = DE
     pw, ph = x1 - x0, y1 - y0
     if pw > 0 and ph > 0:
         out = frame_bgr.copy()
-        roi = out[y0:y1, x0:x1].astype(np.float32)
-        out[y0:y1, x0:x1] = np.clip(roi * (1.0 - alpha[:ph, :pw]) + bgr[:ph, :pw] * alpha[:ph, :pw], 0, 255).astype(np.uint8)
+        out[y0:y1, x0:x1] = cv2.blendLinear(
+            np.ascontiguousarray(bgr_u8[:ph, :pw]),
+            np.ascontiguousarray(out[y0:y1, x0:x1]),
+            np.ascontiguousarray(w1[:ph, :pw]),
+            np.ascontiguousarray(w2[:ph, :pw]),
+        )
         return out
     return frame_bgr
 
@@ -1809,11 +1914,15 @@ def _clip_envelope_alpha(clip: dict[str, Any], t: float) -> float:
     return a
 
 
+_MASK_F32_LUT = np.arange(256, dtype=np.float32) / 255.0
+
+
 class _RoundedMaskCache:
     """2x 超采样圆角与描边遮罩缓存。"""
 
     def __init__(self) -> None:
         self._cache: dict[tuple[int, int, int, int], tuple[np.ndarray, np.ndarray]] = {}
+        self._u8_cache: dict[tuple[int, int, int, int], np.ndarray] = {}
 
     def get(self, w: int, h: int, r: int, border_px: int = 2) -> tuple[np.ndarray, np.ndarray]:
         key = (w, h, min(r, w // 2, h // 2), border_px)
@@ -1844,8 +1953,18 @@ class _RoundedMaskCache:
 
         if len(self._cache) > 64:
             self._cache.clear()
+            self._u8_cache.clear()
         self._cache[key] = (fill_mask, stroke_mask)
+        self._u8_cache[key] = np.clip(np.round(fill_mask * 255.0), 0, 255).astype(np.uint8)
         return fill_mask, stroke_mask
+
+    def get_fill_u8(self, w: int, h: int, r: int, border_px: int = 2) -> np.ndarray:
+        key = (w, h, min(r, w // 2, h // 2), border_px)
+        u8 = self._u8_cache.get(key)
+        if u8 is None:
+            self.get(w, h, r, border_px=border_px)
+            u8 = self._u8_cache[key]
+        return u8
 
 
 def composite_media_clip(
@@ -1932,29 +2051,60 @@ def composite_media_clip(
     px0 = x - pad
     py0 = y - pad
 
-    # 规则 9：双层柔和弥散阴影（任何画框布局不再跳过）
+    # 规则 9：双层柔和弥散阴影（任何画框布局不再跳过；不透明快路径跳过被内部画面遮盖的像素）
     is_dark_pol = str(clip.get("polarity", "dark")).lower() == "dark"
+    is_fast_opaque = (
+        alpha_w >= 0.995
+        and clip_reveal >= 0.999
+        and x >= 0
+        and y >= 0
+        and x + tw <= cw
+        and y + th <= ch
+        and tw > radius * 2 + 12
+        and th > radius * 2 + 12
+    )
+    band = radius + pad + 4
+    fast_ix0, fast_iy0 = x + band - pad, y + band - pad
+    fast_ix1, fast_iy1 = x + tw - (band - pad), y + th - (band - pad)
+
+    fill_u8 = mask_cache.get_fill_u8(tw, th, radius, border_px=max(1, border_px))
+    if clip_reveal < 0.999:
+        vis_h_s = max(2, int(round(th * _clamp(clip_reveal, 0.02, 1.0))))
+        fill_u8 = fill_u8.copy()
+        fill_u8[pad + vis_h_s :, :] = 0
+
+    def _darken_shadow_rect(sy0_: int, sy1_: int, sx0_: int, sx1_: int, off_x_: int, off_y_: int, sh_lut_: np.ndarray) -> None:
+        if sy1_ <= sy0_ or sx1_ <= sx0_:
+            return
+        lmx0, lmy0 = sx0_ - (px0 + off_x_), sy0_ - (py0 + off_y_)
+        lmx1, lmy1 = sx1_ - (px0 + off_x_), sy1_ - (py0 + off_y_)
+        sc_1c = cv2.LUT(fill_u8[lmy0:lmy1, lmx0:lmx1], sh_lut_)
+        sc_3c = cv2.cvtColor(sc_1c, cv2.COLOR_GRAY2BGR)
+        canvas[sy0_:sy1_, sx0_:sx1_] = cv2.multiply(canvas[sy0_:sy1_, sx0_:sx1_], sc_3c, scale=1.0 / 255.0, dtype=cv2.CV_8U)
+
     shadow_layers = ((0, 22, 0.24 if is_dark_pol else 0.14), (0, 8, 0.22 if is_dark_pol else 0.15))
     for off_x, off_y, strength in shadow_layers:
         sx0 = px0 + off_x
         sy0 = py0 + off_y
-        dx0, dy0 = max(0, sx0), max(0, sy0)
-        dx1, dy1 = min(cw, sx0 + mw), min(ch, sy0 + mh)
-        if dx1 > dx0 and dy1 > dy0:
-            if alpha_w >= 0.995 and clip_reveal >= 0.999 and off_x == 0 and off_y > 0:
-                strip_y0 = max(dy0, y + th - radius - 4)
-                if dy1 > strip_y0:
-                    mx0, my0 = dx0 - sx0, strip_y0 - sy0
-                    mx1, my1 = mx0 + (dx1 - dx0), my0 + (dy1 - strip_y0)
-                    sh_a = fill_mask[my0:my1, mx0:mx1, None] * strength
-                    roi_s = canvas[strip_y0:dy1, dx0:dx1].astype(np.float32)
-                    canvas[strip_y0:dy1, dx0:dx1] = (roi_s * (1.0 - sh_a)).astype(np.uint8)
-            else:
-                mx0, my0 = dx0 - sx0, dy0 - sy0
-                mx1, my1 = mx0 + (dx1 - dx0), my0 + (dy1 - dy0)
-                sh_a = fill_mask[my0:my1, mx0:mx1, None] * (strength * alpha_w)
-                roi_s = canvas[dy0:dy1, dx0:dx1].astype(np.float32)
-                canvas[dy0:dy1, dx0:dx1] = (roi_s * (1.0 - sh_a)).astype(np.uint8)
+        dx0_s, dy0_s = max(0, sx0), max(0, sy0)
+        dx1_s, dy1_s = min(cw, sx0 + mw), min(ch, sy0 + mh)
+        if dx1_s <= dx0_s or dy1_s <= dy0_s:
+            continue
+        if alpha_w >= 0.995 and clip_reveal >= 0.999 and off_x == 0 and off_y > 0:
+            dy0_s = max(dy0_s, y + th - radius - 4)
+            if dy1_s <= dy0_s:
+                continue
+        eff_strength = strength * (1.0 if alpha_w >= 0.995 else alpha_w)
+        sh_lut = np.clip(np.round((1.0 - _MASK_F32_LUT * eff_strength) * 255.0), 0, 255).astype(np.uint8)
+        if is_fast_opaque and dy0_s < fast_iy1 and dy1_s > fast_iy0 and dx0_s < fast_ix1 and dx1_s > fast_ix0:
+            ox0, oy0 = max(dx0_s, fast_ix0), max(dy0_s, fast_iy0)
+            ox1, oy1 = min(dx1_s, fast_ix1), min(dy1_s, fast_iy1)
+            _darken_shadow_rect(dy0_s, oy0, dx0_s, dx1_s, off_x, off_y, sh_lut)
+            _darken_shadow_rect(oy1, dy1_s, dx0_s, dx1_s, off_x, off_y, sh_lut)
+            _darken_shadow_rect(oy0, oy1, dx0_s, ox0, off_x, off_y, sh_lut)
+            _darken_shadow_rect(oy0, oy1, ox1, dx1_s, off_x, off_y, sh_lut)
+        else:
+            _darken_shadow_rect(dy0_s, dy1_s, dx0_s, dx1_s, off_x, off_y, sh_lut)
 
     dx0, dy0 = max(0, px0), max(0, py0)
     dx1, dy1 = min(cw, px0 + mw), min(ch, py0 + mh)
@@ -1967,19 +2117,9 @@ def composite_media_clip(
     rim_alpha = 0.34 if is_dark_pol else 0.24
 
     # 极速不透明路径（内部零浮点拷贝，仅四边抗锯齿混合）
-    if (
-        alpha_w >= 0.995
-        and clip_reveal >= 0.999
-        and x >= 0
-        and y >= 0
-        and x + tw <= cw
-        and y + th <= ch
-        and tw > radius * 2 + 12
-        and th > radius * 2 + 12
-    ):
-        band = radius + pad + 4
-        ix0, iy0 = x + band - pad, y + band - pad
-        ix1, iy1 = x + tw - (band - pad), y + th - (band - pad)
+    if is_fast_opaque:
+        ix0, iy0 = fast_ix0, fast_iy0
+        ix1, iy1 = fast_ix1, fast_iy1
         canvas[iy0:iy1, ix0:ix1] = img[iy0 - y : iy1 - y, ix0 - x : ix1 - x]
 
         def _blend_strip(sy0_: int, sy1_: int, sx0_: int, sx1_: int) -> None:
@@ -2052,14 +2192,23 @@ class MediaClipTrack:
         )
         self.broll_cache_dir = proj / "output" / "assets" / "broll_clips"
         self._mask_cache = _RoundedMaskCache()
-        self._pil_cache: dict[str, Image.Image] = {}
+        self._pil_cache: dict[tuple[str, tuple[float, float, float, float]], Image.Image] = {}
         self._caps: dict[str, cv2.VideoCapture] = {}
         self._cap_next_idx: dict[str, int] = {}
         self._last_frames: dict[str, np.ndarray] = {}
 
         if prepare_videos:
-            for c in self.clips:
-                if c["actual_kind"] == "video":
+            video_clips = [c for c in self.clips if c["actual_kind"] == "video"]
+            if len(video_clips) >= 2:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(video_clips))) as pool:
+                    futs = [
+                        (c, pool.submit(prepare_broll_video_clip, c, self.broll_cache_dir, fps=fps))
+                        for c in video_clips
+                    ]
+                    for c, fut in futs:
+                        c["prepared_path"] = fut.result()
+            else:
+                for c in video_clips:
                     c["prepared_path"] = prepare_broll_video_clip(c, self.broll_cache_dir, fps=fps)
 
     def has_clips(self) -> bool:
@@ -2078,11 +2227,29 @@ class MediaClipTrack:
         )
 
     def _get_pil(self, clip: dict[str, Any]) -> Image.Image:
-        key = str(clip["src_path"])
-        if key not in self._pil_cache:
+        cp = tuple(clip.get("crop_pct", (0.0, 0.0, 0.0, 0.0)))
+        key = (str(clip["src_path"]), (float(cp[0]), float(cp[1]), float(cp[2]), float(cp[3])))
+        cached = self._pil_cache.get(key)
+        if cached is not None:
+            return cached
+        raw_key = (str(clip["src_path"]), (0.0, 0.0, 0.0, 0.0))
+        base_im = self._pil_cache.get(raw_key)
+        if base_im is None:
             with Image.open(clip["src_path"]) as im:
-                self._pil_cache[key] = im.convert("RGB")
-        return self._pil_cache[key]
+                base_im = im.convert("RGB")
+            self._pil_cache[raw_key] = base_im
+        ct, cb, cl, cr = key[1]
+        if ct > 0.001 or cb > 0.001 or cl > 0.001 or cr > 0.001:
+            iw, ih = base_im.size
+            cropped = base_im.crop((
+                int(round(iw * cl)),
+                int(round(ih * ct)),
+                int(round(iw * (1.0 - cr))),
+                int(round(ih * (1.0 - cb))),
+            ))
+            self._pil_cache[key] = cropped
+            return cropped
+        return base_im
 
     def _read_video_frame(self, clip: dict[str, Any], elapsed_sec: float, sequential: bool) -> np.ndarray:
         cid = clip["id"]
@@ -2161,15 +2328,6 @@ class MediaClipTrack:
                 frame_bgr = self._read_video_frame(clip, elapsed, sequential=sequential)
             else:
                 pil_im = self._get_pil(clip)
-                ct, cb, cl, cr = clip.get("crop_pct", (0.0, 0.0, 0.0, 0.0))
-                if ct > 0.001 or cb > 0.001 or cl > 0.001 or cr > 0.001:
-                    iw, ih = pil_im.size
-                    pil_im = pil_im.crop((
-                        int(round(iw * cl)),
-                        int(round(ih * ct)),
-                        int(round(iw * (1.0 - cr))),
-                        int(round(ih * (1.0 - cb))),
-                    ))
                 tok = clip.get("theme_tokens") or _FALLBACK_TOKENS["dark"]
                 bg_rgb = _parse_rgb_color(tok.get("bg_2"), (18, 20, 26))
                 frame_bgr = render_photo_subpixel(

@@ -6,9 +6,10 @@
 
 ## 1. 不可妥协的质量红线
 
-1. **三层混合制配比（无 60 秒豁免）**：
+1. **三层混合制配比与注意力动效配合（无 60 秒豁免）**：
    - 推荐构成：真人出镜 20%–30% + 实拍/摄影/网页证据 40%–50% + 动态信息图 20%–30%；
    - 纯代码硬上限：长片（≥ 60s）**≤ 55%**、真视频 B-roll 目标 **≥ 15%**；短片（20–59s）**≤ 60%**（建议 ≤ 55%）、真视频 B-roll 建议 **≥ 12%**；非纯配音片严防 0% 真人露脸；
+   - **三层混合制基本达标下鼓励“多加动效配合吸睛”**：在真实影像/真人出镜占比基本达标后，可启用 `meta.motion_boost: "engaging"`（或 `"high"`），在画框媒体上叠加挂词胶囊、圈选/箭头标注与克制转场，并在开场钩子、中段转折与核心金句适度提高中/高动感原语配比，增强视觉抓人度与完播留存；
    - **自有素材优先**：用户提供实拍/录屏时优先导入 `assets/own/` 并用 `frame: "saas_window"` + `crop_pct` 封装；`match` 默认不乱拉无关外网空镜与百科截图；网页证据建议 **≤ 22%**（硬上限 **35%**）。
 2. **默认 16:9 横屏、三层零冲突分工与平等选角反锁死**：
    - 默认 `1920×1080` 横屏（仅用户明确要求竖屏时设 `meta.aspect: "9:16"`）；
@@ -45,9 +46,9 @@
 ## 3. 核心模块速查
 
 - **预处理与粗剪**：`src/koubo/{probe,silence,asr,face,roughcut}.py`（支持 `--srt` 剪映快车道、`--hotwords` 热词、YuNet 自动人脸定位）
-- **策划、剪辑决策与低耗骨架**：`src/koubo/{themes,lookdev,editorial,primitives,matcher,planner,schema,scaffold}.py`（10 套双极性主题令牌、风格预演、词锚点剪辑解析/接缝核查/头部节奏对标 `make_video.py editplan`、64 套平等选角能力卡与跨片防撞脸账本、自有优先匹配、分镜表、全量原语精确 Schema、合规底稿生成）
+- **策划、视觉资产库、剪辑决策与低耗骨架**：`src/koubo/{themes,visual_library,atlas,lookdev,editorial,primitives,matcher,planner,schema,scaffold}.py`（10 套双极性主题 + 私人收藏/5 轴基因混搭扩展库、创作者个人指纹档案、MIT `motion-prompt` 264 项运镜/光影/物理词典、200 年影像艺术史 48 套风格库、离线交互图鉴 `output/visual_atlas.html` 含 64 套白模实时换肤剧场、风格预演、`motion_boost` 注意力动效配合与合规底稿）
 - **视觉与剪映合成**：`src/koubo/{media,framecache,stock,receipts,graphics,compose,jianying,studio}.py`、`templates/{stage.html,koubo_3d.js,motion_grammar.js}`（分辨率感知自适应画框、舞台视频抽帧缓存、2× DPI 网页取证、`stage_fg` 前景排版与共享舞台插件渲染、多轨草稿、本地工作台）
 - **音频与配音音效**：`src/koubo/{tts,audio,sfx,audio_qa}.py`（豆包 Seed Audio 1.5 纯人声配音与全锚点时间轴同步、自适应降噪/EBU R128 分级母带、前瞻闪避、峰值对齐微音效配方、Sound Skill 多源检索质检、三路独立音轨 `stems/`）
 - **台账与全维 QA**：`src/koubo/{ledger,qa,audio_qa}.py`（SHA-256 防复用、精修门禁、分辨率放大/画框/多样性/音频多维 QA、`assets_sheet.jpg` 与 `contact_sheet.jpg/html`）
-- **Vibe Motion 3D / 卡点引擎**：`vibe.py`、`vibe/{stage.html,vibe_kit.js,README.md}`（Three.js 60fps 锁帧 3D 画面、多幅面视口与主题令牌、纯 BGM 直通与节拍网格、AR 人物夹心、前置预览硬门禁）
+- **Vibe Motion 3D / 卡点引擎**：`vibe.py`、`vibe/{stage.html,vibe_kit.js,README.md}`（Three.js 60fps 锁帧 3D 画面、14 种电影运镜积木 `applyCameraMove` + 9 套电影打光配方 `applyLightingPreset`、多幅面视口与自定义/双极性主题令牌、纯 BGM 直通与节拍网格、AR 人物夹心、前置预览硬门禁）
 - **参考库（按需检索，禁止整库读入）**：`skills/editing-craft/{SKILL.md,references/}`、`docs/{motion-grammar,aesthetic-bible,director-playbook}.md`、`skills/sound/SKILL.md`、`vendor/`（已 `.gitignore`）

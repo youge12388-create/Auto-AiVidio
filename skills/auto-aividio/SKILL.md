@@ -54,7 +54,7 @@ description: >-
 ## 2. 路线 A：口播三层混合制端到端 SOP（`make_video.py`）
 
 ### 质量红线与低耗铁律
-1. **三层混合制配比与平等选角（无 60 秒豁免）**：真人出镜 20%–30%（纯配音设 `meta.no_presenter: true`）+ 自有实录/真视频/高清摄影/少量网页证据 40%–50% + 动态信息图 20%–30%；纯代码硬上限：长片 ≥ 60s ≤ 55%（真视频 ≥ 15%），短片 20–59s ≤ 60%（建议 ≤ 55%，真视频 ≥ 12%）；网页证据建议 ≤ 22%（硬上限 35%）；全量 **64 套**舞台原语经 `src/koubo/primitives.py` 平等竞选（7 套新原语零特权，默认附跨片防撞脸账本与 Top-2 备选），不相邻复用且单一原语占比 ≤ 30%（短片保持视觉统一，必要时可设 `meta.visual_restraint: "free"` 放开）。
+1. **三层混合制配比、注意力动效配合与平等选角（无 60 秒豁免）**：真人出镜 20%–30%（纯配音设 `meta.no_presenter: true`）+ 自有实录/真视频/高清摄影/少量网页证据 40%–50% + 动态信息图 20%–30%；纯代码硬上限：长片 ≥ 60s ≤ 55%（真视频 ≥ 15%），短片 20–59s ≤ 60%（建议 ≤ 55%，真视频 ≥ 12%）；网页证据建议 ≤ 22%（硬上限 35%）；**三层混合制做到基本达标的前提下，优先推荐 `meta.motion_boost: "engaging"` 在实拍画框和关键语义节点多加精致动效配合吸睛**；全量 **64 套**舞台原语经 `src/koubo/primitives.py` 平等竞选（7 套新原语零特权，默认附跨片防撞脸账本与 Top-2 备选），不相邻复用且单一原语占比 ≤ 30%（短片保持视觉统一，必要时可设 `meta.visual_restraint: "free"` 放开）。
 2. **分辨率感知自适应画框 × 导演风格全屏许可（护清晰、不强套框）**：
    - 低清素材、截图、跨幅面图片与需要外侧图文标注的镜头默认设 `layout: "auto"`、`frame: "auto"`（自动落在 `24%–46%` 面积带，放大硬上限 **`≤ 1.25×`**，竖图进横屏自动路由 `device_phone`）；
    - 需要“框内流动视频/实拍 + 框内胶囊或框外精细排版”时，使用 `scene.layer: "media_sandwich"` + `framed_media_callout`（通过 `stage_fg` 通道将文字清晰叠于前景）；
@@ -79,9 +79,11 @@ description: >-
    # <PY> make_video.py editplan estimate projects/<name>/script.md --out projects/<name>/words_estimated.json --adlib 1.18
    <PY> make_video.py brief projects/<name>
    ```
-2. **Step 2 · 【硬停闸口 1A】真实内容风格预演图 + 五轴与剪辑节奏拍板**
+2. **Step 2 · 【硬停闸口 1A】真实内容风格预演图 + 私人风格混搭/个人指纹与五轴拍板**
    ```bash
-   <PY> make_video.py lookdev projects/<name> [--aspect 16:9|9:16] [--themes <t1,t2,t3>] [--ref "<对标视频或截图>"]
+   <PY> make_video.py lookdev projects/<name> [--aspect 16:9|9:16] [--styles <t1,t2,t3>] [--remix-from <s1,s2,s3>] [--profile <个人指纹id>] [--ref "<对标视频或截图>" --save-style "<新风格id>"]
+   # 需要可视化挑皮肤、试穿 64 套白模动效、或查 264 项运镜/光影/物理词典时，可生成离线交互图鉴：
+   # <PY> make_video.py atlas --open
    ```
    展示 `output/style_preview.jpg`，呈报五轴总控（推荐主题、明暗翻转规划、参考配方及 ≥2 轴偏离方案、画幅、响度档位）与**剪辑节奏预设**（`xiaolin` / `hetongxue` / `mediastorm` / `koubo_pip` + 露脸策略），用 `ask_question` 确认。**STOP 并等待用户回复后再进下一步。**
 3. **Step 3 · 【硬停闸口 1B】词锚点剪辑决策 + 素材匹配 + 分镜方案确认**
@@ -97,7 +99,7 @@ description: >-
    先目视检查 `output/assets_sheet.jpg` 剔除劣质/低清素材（核对截图数字一致性与隐私打码），再用通俗易懂的中文大白话向用户呈现核心分镜方案与 `assets_sheet.jpg`（不要在回复里堆砌内部 JSON 文件名、英文代号或过程文件路径），等待用户确认或按镜号增删改。**STOP 并等待用户拍板。**
 4. **Step 4 · 一键合规底稿 + 导演级精修**
    ```bash
-   <PY> make_video.py scaffold projects/<name> --aesthetic <已选主题> --aspect <16:9|9:16> --pacing <档位> --editing-style <节奏预设> [--single-polarity] --brand "<品牌>"
+   <PY> make_video.py scaffold projects/<name> --aesthetic <已选主题或私人风格> --aspect <16:9|9:16> --pacing <档位> --editing-style <节奏预设> --motion-boost engaging [--profile <个人指纹id>] [--single-polarity] --brand "<品牌>"
    ```
    用 `catalog --schema <id1,id2>` 核对所选原语精确字段；依据确认后的 `edit_plan.resolved.json` 帧号/秒数在 `projects/<name>/storyboard.json` 写入 `meta.editing_style`、`meta.no_edit`、镜头 `anchor_word`/`sentence_type`/`why`、`meta.visual_reviews` 真实打分、精炼 `scenes[].data`、克制转场与 `sfx_cues`，并删除 `meta._needs_polish` / `meta._polish_checklist`。
 5. **Step 5 · 【硬停闸口 2】一键预审 + 头部节奏体检 + 预览接触表交用户验收**

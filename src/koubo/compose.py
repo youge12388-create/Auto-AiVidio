@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
+import os
+import queue
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -457,11 +461,17 @@ def _eval_person_state(timeline: list[dict[str, Any]], t: float) -> dict[str, An
     }
 
 
+_ALPHA_F32_LUT = np.arange(256, dtype=np.float32) / 255.0
+_INV_ALPHA_F32_LUT = 1.0 - _ALPHA_F32_LUT
+_LAST_BGRA_CACHE: dict[str, Any] = {}
+
+
 class _MaskCache:
     """缓存 2x 超采样抗锯齿圆角遮罩、玻璃高光细边与高斯弥散投影图，避免每帧重绘。"""
 
     def __init__(self) -> None:
         self._cache: dict[tuple[int, int, int, int], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+        self._shadow_u8_cache: dict[tuple[int, int, int, int], np.ndarray] = {}
 
     def get(self, w: int, h: int, r: int, border_px: int = 2) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         key = (w, h, min(r, w // 2, h // 2), border_px)
@@ -504,8 +514,18 @@ class _MaskCache:
 
         if len(self._cache) > 256:
             self._cache.clear()
+            self._shadow_u8_cache.clear()
         self._cache[key] = (fill_mask, stroke_mask, shadow_mask)
+        self._shadow_u8_cache[key] = np.clip(np.round(shadow_mask * 255.0), 0, 255).astype(np.uint8)
         return fill_mask, stroke_mask, shadow_mask
+
+    def get_u8_shadow(self, w: int, h: int, r: int, border_px: int = 2) -> np.ndarray:
+        key = (w, h, min(r, w // 2, h // 2), border_px)
+        sh = self._shadow_u8_cache.get(key)
+        if sh is None:
+            self.get(w, h, r, border_px=border_px)
+            sh = self._shadow_u8_cache[key]
+        return sh
 
 
 class _SubtitleRenderer:
@@ -911,22 +931,51 @@ def _composite_person(
     px0 = xi - pad
     py0 = yi - pad
 
-    # 先铺高斯柔和弥散环境阴影，告别生硬偏移方影
+    is_fast_opaque = (
+        alpha_w >= 0.995
+        and xi >= 0
+        and yi >= 0
+        and xi + rw <= cw
+        and yi + rh <= ch
+        and rw > ri * 2 + 12
+        and rh > ri * 2 + 12
+    )
+    band = ri + 6
+    in_x0, in_y0 = xi + band, yi + band
+    in_x1, in_y1 = xi + rw - band, yi + rh - band
+
+    # 先铺高斯柔和弥散环境阴影（稳定不透明快路径跳过被内部画面覆盖的中心百万像素）
     if pip_w > 0.05:
         sx0 = px0
         sy0 = py0 + 14
-        dx0 = max(0, sx0)
-        dy0 = max(0, sy0)
-        dx1 = min(cw, sx0 + mw)
-        dy1 = min(ch, sy0 + mh)
-        if dx1 > dx0 and dy1 > dy0:
-            mx0 = dx0 - sx0
-            my0 = dy0 - sy0
-            mx1 = mx0 + (dx1 - dx0)
-            my1 = my0 + (dy1 - dy0)
-            sh_alpha = shadow_mask[my0:my1, mx0:mx1, None] * (0.34 * pip_w * alpha_w)
-            roi_s = canvas[dy0:dy1, dx0:dx1].astype(np.float32)
-            canvas[dy0:dy1, dx0:dx1] = (roi_s * (1.0 - sh_alpha)).astype(np.uint8)
+        dx0_s = max(0, sx0)
+        dy0_s = max(0, sy0)
+        dx1_s = min(cw, sx0 + mw)
+        dy1_s = min(ch, sy0 + mh)
+        if dx1_s > dx0_s and dy1_s > dy0_s:
+            shadow_u8 = mask_cache.get_u8_shadow(rw, rh, ri, border_px=border_px)
+            sh_lut = np.clip(np.round((1.0 - _ALPHA_F32_LUT * (0.34 * pip_w * alpha_w)) * 255.0), 0, 255).astype(np.uint8)
+
+            def _darken_p_shadow(ry0_: int, ry1_: int, rx0_: int, rx1_: int) -> None:
+                if ry1_ <= ry0_ or rx1_ <= rx0_:
+                    return
+                mx0_, my0_ = rx0_ - sx0, ry0_ - sy0
+                mx1_, my1_ = rx1_ - sx0, ry1_ - sy0
+                sc_1c = cv2.LUT(shadow_u8[my0_:my1_, mx0_:mx1_], sh_lut)
+                sc_3c = cv2.cvtColor(sc_1c, cv2.COLOR_GRAY2BGR)
+                canvas[ry0_:ry1_, rx0_:rx1_] = cv2.multiply(
+                    canvas[ry0_:ry1_, rx0_:rx1_], sc_3c, scale=1.0 / 255.0, dtype=cv2.CV_8U
+                )
+
+            if is_fast_opaque and dy0_s < in_y1 and dy1_s > in_y0 and dx0_s < in_x1 and dx1_s > in_x0:
+                oy0, oy1 = max(dy0_s, in_y0), min(dy1_s, in_y1)
+                ox0, ox1 = max(dx0_s, in_x0), min(dx1_s, in_x1)
+                _darken_p_shadow(dy0_s, oy0, dx0_s, dx1_s)
+                _darken_p_shadow(oy1, dy1_s, dx0_s, dx1_s)
+                _darken_p_shadow(oy0, oy1, dx0_s, ox0)
+                _darken_p_shadow(oy0, oy1, ox1, dx1_s)
+            else:
+                _darken_p_shadow(dy0_s, dy1_s, dx0_s, dx1_s)
 
     dx0 = max(0, px0)
     dy0 = max(0, py0)
@@ -936,8 +985,7 @@ def _composite_person(
         return
 
     # 极速不透明路径（95%+ 的稳定主讲帧）：内部人像区域零浮点直贴，仅对四边薄带做圆角与玻璃高光边抗锯齿混合
-    if alpha_w >= 0.995 and xi >= 0 and yi >= 0 and xi + rw <= cw and yi + rh <= ch and rw > ri * 2 + 12 and rh > ri * 2 + 12:
-        band = ri + 6
+    if is_fast_opaque:
         tone = state.get("border_tone", "auto")
         if tone == "gold":
             border_col = np.array([105.0, 195.0, 238.0], dtype=np.float32)
@@ -948,8 +996,6 @@ def _composite_person(
                 is_dark_bg = (tone == "light")
             border_col = np.array([248.0, 248.0, 252.0] if is_dark_bg else [28.0, 30.0, 36.0], dtype=np.float32)
 
-        in_x0, in_y0 = xi + band, yi + band
-        in_x1, in_y1 = xi + rw - band, yi + rh - band
         canvas[in_y0:in_y1, in_x0:in_x1] = person_resized[in_y0 - yi : in_y1 - yi, in_x0 - xi : in_x1 - xi]
 
         s_weight = 0.32 * pip_w
@@ -1028,12 +1074,29 @@ def _blur_background(
 
 
 def _blend_stage_over_bg(bg_bgr: np.ndarray, gfx_frame: np.ndarray) -> np.ndarray:
-    """将透明 BGRA 图形舞台叠在底层实拍/视频画布之上；普通 BGR 帧直接返回副本。"""
+    """将透明 BGRA 图形舞台叠在底层实拍/视频画布之上；普通 BGR 帧直接返回副本（ROI + blendLinear + 静态缓存）。"""
     if gfx_frame.ndim == 3 and gfx_frame.shape[2] == 4:
-        fg = gfx_frame[:, :, :3].astype(np.float32)
-        alpha = gfx_frame[:, :, 3:4].astype(np.float32) / 255.0
-        out = bg_bgr.astype(np.float32) * (1.0 - alpha) + fg * alpha
-        return np.clip(out, 0, 255).astype(np.uint8)
+        cached = _LAST_BGRA_CACHE.get("entry")
+        if cached is not None and cached[0] is gfx_frame:
+            _, rx, ry, rw, rh, fg_roi, w1, w2 = cached
+        else:
+            a_ch = gfx_frame[:, :, 3]
+            nz = cv2.findNonZero(a_ch)
+            if nz is None:
+                rx = ry = rw = rh = 0
+                fg_roi = w1 = w2 = None
+            else:
+                rx, ry, rw, rh = cv2.boundingRect(nz)
+                a_roi = np.ascontiguousarray(a_ch[ry : ry + rh, rx : rx + rw])
+                fg_roi = np.ascontiguousarray(gfx_frame[ry : ry + rh, rx : rx + rw, :3])
+                w1 = cv2.LUT(a_roi, _ALPHA_F32_LUT)
+                w2 = cv2.LUT(a_roi, _INV_ALPHA_F32_LUT)
+            _LAST_BGRA_CACHE["entry"] = (gfx_frame, rx, ry, rw, rh, fg_roi, w1, w2)
+        out = bg_bgr.copy()
+        if rw > 0 and rh > 0 and fg_roi is not None:
+            bg_roi = np.ascontiguousarray(out[ry : ry + rh, rx : rx + rw])
+            out[ry : ry + rh, rx : rx + rw] = cv2.blendLinear(fg_roi, bg_roi, w1, w2)
+        return out
     return gfx_frame.copy()
 
 
@@ -1125,11 +1188,13 @@ def _compose_frame(
         stage_frame = _blend_stage_over_bg(person_bg, ar_back_frame) if ar_back_frame is not None else person_bg.copy()
         seg = segmenter or PersonSegmenter()
         alpha = seg.segment_person_alpha(person_bg, face=face)
-        stage_frame = np.clip(
-            stage_frame.astype(np.float32) * (1.0 - alpha) + person_bg.astype(np.float32) * alpha,
-            0,
-            255,
-        ).astype(np.uint8)
+        a_2d = np.ascontiguousarray(alpha[:, :, 0], dtype=np.float32)
+        stage_frame = cv2.blendLinear(
+            np.ascontiguousarray(person_bg),
+            np.ascontiguousarray(stage_frame),
+            a_2d,
+            1.0 - a_2d,
+        )
         stage_frame = _blend_stage_over_bg(stage_frame, gfx_frame)
         canvas = stage_frame.copy()
         if media_track is not None and media_track.has_clips():
@@ -1303,6 +1368,37 @@ def export_stills(
     )
     segmenter = PersonSegmenter() if ar_sandwich_iv else None
 
+    def _extract_src_frame(t_val: float) -> np.ndarray:
+        if cut_path is not None and cut_path.is_file():
+            cmd = [
+                ffmpeg_bin,
+                "-v",
+                "error",
+                "-ss",
+                f"{t_val:.3f}",
+                "-i",
+                str(cut_path),
+                "-frames:v",
+                "1",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "bgr24",
+                "-",
+            ]
+            res = subprocess.run(cmd, capture_output=True, check=True)
+            expected = src_w * src_h * 3
+            if len(res.stdout) < expected:
+                raise RuntimeError(f"解码 t={t_val:.3f}s 源帧失败，字节数不足。")
+            return np.frombuffer(res.stdout[:expected], dtype=np.uint8).reshape((src_h, src_w, 3))
+        return np.zeros((src_h, src_w, 3), dtype=np.uint8)
+
+    src_pool: concurrent.futures.ThreadPoolExecutor | None = None
+    src_futs: list[concurrent.futures.Future[np.ndarray]] | None = None
+    if cut_path is not None and cut_path.is_file() and valid_times:
+        src_pool = concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(valid_times)))
+        src_futs = [src_pool.submit(_extract_src_frame, tv) for tv in valid_times]
+
     gfx_iter = render_graphics_frames(
         storyboard,
         valid_times,
@@ -1314,33 +1410,11 @@ def export_stills(
         stage_bg_intervals=media_sandwich_iv,
     )
     saved: list[Path] = []
+    png_params = [int(cv2.IMWRITE_PNG_COMPRESSION), 1]
 
     try:
         for idx, (t, gfx_frame) in enumerate(zip(valid_times, gfx_iter)):
-            if cut_path is not None and cut_path.is_file():
-                cmd = [
-                    ffmpeg_bin,
-                    "-v",
-                    "error",
-                    "-ss",
-                    f"{t:.3f}",
-                    "-i",
-                    str(cut_path),
-                    "-frames:v",
-                    "1",
-                    "-f",
-                    "rawvideo",
-                    "-pix_fmt",
-                    "bgr24",
-                    "-",
-                ]
-                res = subprocess.run(cmd, capture_output=True, check=True)
-                expected = src_w * src_h * 3
-                if len(res.stdout) < expected:
-                    raise RuntimeError(f"解码 t={t:.3f}s 源帧失败，字节数不足。")
-                src_frame = np.frombuffer(res.stdout[:expected], dtype=np.uint8).reshape((src_h, src_w, 3))
-            else:
-                src_frame = np.zeros((src_h, src_w, 3), dtype=np.uint8)
+            src_frame = src_futs[idx].result() if src_futs is not None else _extract_src_frame(t)
 
             p_state = _eval_person_state(timeline, t)
             sub_text = _find_subtitle(subtitles, t)
@@ -1364,11 +1438,13 @@ def export_stills(
             )
 
             out_file = stills_dir / f"still_{idx:02d}_{t:.2f}s.png"
-            cv2.imwrite(str(out_file), canvas)
+            cv2.imwrite(str(out_file), canvas, png_params)
             saved.append(out_file)
     finally:
         gfx_iter.close()
         media_track.close()
+        if src_pool is not None:
+            src_pool.shutdown(wait=True)
 
     return saved
 
@@ -1439,8 +1515,19 @@ def _resolve_h264_encoder(ffmpeg_bin: str, fast: bool = False) -> tuple[str, lis
     return fallback
 
 
-def _stage_encode_cmd(ffmpeg_bin: str, cw: int, ch: int, fps: int, out_path: Path) -> list[str]:
-    _, enc_args = _resolve_h264_encoder(ffmpeg_bin, fast=True)
+def _stage_encode_cmd(
+    ffmpeg_bin: str,
+    cw: int,
+    ch: int,
+    fps: int,
+    out_path: Path,
+    *,
+    primary_encoder: str | None = None,
+) -> list[str]:
+    if primary_encoder in ("h264_qsv", "h264_amf") and (os.cpu_count() or 2) >= 8:
+        enc_args = ["-c:v", "libx264", "-preset", "superfast", "-crf", "21"]
+    else:
+        _, enc_args = _resolve_h264_encoder(ffmpeg_bin, fast=True)
     return [
         ffmpeg_bin,
         "-y",
@@ -1588,25 +1675,6 @@ def render_final_video(
     total_frames = max(1, int(round(duration * fps)))
     times = [i / fps for i in range(total_frames)]
 
-    timeline = _build_person_timeline(storyboard, src_w, src_h, cw, ch, topbar_h=topbar_h, face_override=face)
-    mask_cache = _MaskCache()
-    sub_renderer = _build_subtitle_renderer(cw, ch, meta, aesthetic)
-    media_track = MediaClipTrack(
-        proj,
-        storyboard,
-        duration=duration,
-        canvas_w=cw,
-        canvas_h=ch,
-        fps=fps,
-        topbar_h=topbar_h,
-        face=face,
-        prepare_videos=True,
-    )
-    if media_track.has_clips():
-        v_cnt = sum(1 for c in media_track.clips if c["actual_kind"] == "video")
-        p_cnt = len(media_track.clips) - v_cnt
-        print(f"[media] 已加载 {len(media_track.clips)} 段原生 B-roll 媒体轨（真视频 {v_cnt} 段，摄影/截图 {p_cnt} 段）")
-
     out_dir = proj / "output"
     assets_dir = out_dir / "assets"
     assets_dir.mkdir(parents=True, exist_ok=True)
@@ -1617,155 +1685,233 @@ def render_final_video(
     enc_log = out_dir / "encode.ffmpeg.log"
     stage_log = assets_dir / "stage_encode.ffmpeg.log"
 
-    # 1. 先混音生成：自适应降噪人声 + 挖槽闪避多情绪 BGM + 内容驱动克制微音效（支持项目 assets/sfx/）
-    audio_report = render_mixed_audio(cut_path, storyboard, mixed_wav, duration=duration, project_dir=proj)
-    vm = audio_report.get("voice_metrics") or {}
-    v_mast = vm.get("mastered") or {}
-    print(
-        f"[audio] 混音完成: 降噪={vm.get('denoise_mode', 'auto')} "
-        f"(底噪p05={v_mast.get('noise_p05_db', '-')}dB, SNR={v_mast.get('snr_db', '-')}dB, ΔSNR={vm.get('snr_gain_db', 0):+.1f}dB)，"
-        f"BGM={'开启' if audio_report['bgm_enabled'] else '关闭'}，"
-        f"动效 {audio_report['sfx_count']} 处/{audio_report.get('sfx_types_used', 0)} 类 (SFX峰值 {audio_report.get('sfx_peak_level', 0):.3f})，"
-        f"总峰值 {audio_report['peak_level']}"
-    )
+    # 1. 后台立即异步启动混音，与媒体轨准备、Chrome 启动及首块舞台渲染重叠执行
+    audio_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    audio_fut = audio_pool.submit(render_mixed_audio, cut_path, storyboard, mixed_wav, duration=duration, project_dir=proj)
+    gfx_iter: Any = None
+    try:
+        timeline = _build_person_timeline(storyboard, src_w, src_h, cw, ch, topbar_h=topbar_h, face_override=face)
+        mask_cache = _MaskCache()
+        sub_renderer = _build_subtitle_renderer(cw, ch, meta, aesthetic)
+        media_track = MediaClipTrack(
+            proj,
+            storyboard,
+            duration=duration,
+            canvas_w=cw,
+            canvas_h=ch,
+            fps=fps,
+            topbar_h=topbar_h,
+            face=face,
+            prepare_videos=True,
+        )
+        if media_track.has_clips():
+            v_cnt = sum(1 for c in media_track.clips if c["actual_kind"] == "video")
+            p_cnt = len(media_track.clips) - v_cnt
+            print(f"[media] 已加载 {len(media_track.clips)} 段原生 B-roll 媒体轨（真视频 {v_cnt} 段，摄影/截图 {p_cnt} 段）")
 
-    # 2. 启动解码管道与双路编码管道（成品 final.mp4 + 纯净舞台底轨 stage_clean.mp4，自动硬件加速编码）
-    enc_name, enc_args = _resolve_h264_encoder(ffmpeg_bin, fast=False)
-    print(f"[compose] 视频编码器已就绪: {enc_name}")
-    dec_cmd = _rawvideo_decode_cmd(ffmpeg_bin, cut_path, fps)
-    enc_cmd = [
-        ffmpeg_bin,
-        "-y",
-        "-hide_banner",
-        "-v",
-        "warning",
-        "-f",
-        "rawvideo",
-        "-pix_fmt",
-        "bgr24",
-        "-s",
-        f"{cw}x{ch}",
-        "-r",
-        str(fps),
-        "-i",
-        "-",
-        "-i",
-        str(mixed_wav),
-        "-map",
-        "0:v",
-        "-map",
-        "1:a:0",
-        *enc_args,
-        "-pix_fmt",
-        "yuv420p",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "192k",
-        "-shortest",
-        str(out_mp4),
-    ]
-    stage_cmd = _stage_encode_cmd(ffmpeg_bin, cw, ch, fps, stage_mp4)
+        over_person_iv, ar_sandwich_iv, media_sandwich_iv = collect_overlay_scene_intervals(
+            storyboard, include_media_sandwich=True
+        )
+        ar_back_map = render_ar_depth_pass_frames(
+            storyboard,
+            times,
+            ar_sandwich_iv,
+            depth_pass="back",
+            stage_html_path=stage_html_path,
+            base_dir=proj,
+        )
+        stage_fg_map = render_stage_fg_frames(
+            storyboard,
+            times,
+            media_sandwich_iv,
+            stage_html_path=stage_html_path,
+            base_dir=proj,
+        )
+        segmenter = PersonSegmenter() if ar_sandwich_iv else None
 
-    t0 = time.perf_counter()
-    frame_bytes = src_w * src_h * 3
-    written_frames = 0
+        enc_name, enc_args = _resolve_h264_encoder(ffmpeg_bin, fast=False)
+        print(f"[compose] 视频编码器已就绪: {enc_name}")
 
-    over_person_iv, ar_sandwich_iv, media_sandwich_iv = collect_overlay_scene_intervals(
-        storyboard, include_media_sandwich=True
-    )
-    ar_back_map = render_ar_depth_pass_frames(
-        storyboard,
-        times,
-        ar_sandwich_iv,
-        depth_pass="back",
-        stage_html_path=stage_html_path,
-        base_dir=proj,
-    )
-    stage_fg_map = render_stage_fg_frames(
-        storyboard,
-        times,
-        media_sandwich_iv,
-        stage_html_path=stage_html_path,
-        base_dir=proj,
-    )
-    segmenter = PersonSegmenter() if ar_sandwich_iv else None
+        # 创建舞台生成器并预拉取第 1 帧（驱动多进程 Chrome 启动与首批渲染与后台混音并行）
+        gfx_iter = render_graphics_frames(
+            storyboard,
+            times,
+            use_cache=use_cache,
+            stage_html_path=stage_html_path,
+            transparent_intervals=media_track.bg_dim_intervals() + over_person_iv,
+            base_dir=proj,
+            ar_front_intervals=ar_sandwich_iv,
+            stage_bg_intervals=media_sandwich_iv,
+        )
+        first_gfx = next(gfx_iter, None)
 
-    with (
-        open(dec_log, "w", encoding="utf-8") as dec_f,
-        open(enc_log, "w", encoding="utf-8") as enc_f,
-        open(stage_log, "w", encoding="utf-8") as stg_f,
-    ):
-        dec_proc = subprocess.Popen(dec_cmd, stdout=subprocess.PIPE, stderr=dec_f)
-        enc_proc = subprocess.Popen(enc_cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=enc_f)
-        stage_proc = subprocess.Popen(stage_cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=stg_f)
+        audio_report = audio_fut.result()
+        vm = audio_report.get("voice_metrics") or {}
+        v_mast = vm.get("mastered") or {}
+        print(
+            f"[audio] 混音完成: 降噪={vm.get('denoise_mode', 'auto')} "
+            f"(底噪p05={v_mast.get('noise_p05_db', '-')}dB, SNR={v_mast.get('snr_db', '-')}dB, ΔSNR={vm.get('snr_gain_db', 0):+.1f}dB)，"
+            f"BGM={'开启' if audio_report['bgm_enabled'] else '关闭'}，"
+            f"动效 {audio_report['sfx_count']} 处/{audio_report.get('sfx_types_used', 0)} 类 (SFX峰值 {audio_report.get('sfx_peak_level', 0):.3f})，"
+            f"总峰值 {audio_report['peak_level']}"
+        )
 
-        gfx_iter = None
-        try:
-            assert dec_proc.stdout is not None
-            assert enc_proc.stdin is not None
-            assert stage_proc.stdin is not None
-            gfx_iter = render_graphics_frames(
-                storyboard,
-                times,
-                use_cache=use_cache,
-                stage_html_path=stage_html_path,
-                transparent_intervals=media_track.bg_dim_intervals() + over_person_iv,
-                base_dir=proj,
-                ar_front_intervals=ar_sandwich_iv,
-                stage_bg_intervals=media_sandwich_iv,
-            )
+        # 2. 启动解码管道与错峰双路编码管道（成品 final.mp4 + 纯净舞台底轨 stage_clean.mp4）
+        dec_cmd = _rawvideo_decode_cmd(ffmpeg_bin, cut_path, fps)
+        enc_cmd = [
+            ffmpeg_bin,
+            "-y",
+            "-hide_banner",
+            "-v",
+            "warning",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "bgr24",
+            "-s",
+            f"{cw}x{ch}",
+            "-r",
+            str(fps),
+            "-i",
+            "-",
+            "-i",
+            str(mixed_wav),
+            "-map",
+            "0:v",
+            "-map",
+            "1:a:0",
+            *enc_args,
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-shortest",
+            str(out_mp4),
+        ]
+        stage_cmd = _stage_encode_cmd(ffmpeg_bin, cw, ch, fps, stage_mp4, primary_encoder=enc_name)
 
-            last_src_frame: np.ndarray | None = None
-            for idx, (t, gfx_frame) in enumerate(zip(times, gfx_iter)):
-                raw = dec_proc.stdout.read(frame_bytes)
-                if len(raw) == frame_bytes:
-                    src_frame = np.frombuffer(raw, dtype=np.uint8).reshape((src_h, src_w, 3))
-                    last_src_frame = src_frame
-                elif last_src_frame is not None:
-                    src_frame = last_src_frame
-                else:
-                    raise RuntimeError("解码管道未输出任何源视频帧。")
+        t0 = time.perf_counter()
+        frame_bytes = src_w * src_h * 3
+        written_frames = 0
+        pipe_buf = 1024 * 1024 * 8
 
-                p_state = _eval_person_state(timeline, t)
-                sub_text = _find_subtitle(subtitles, t)
-                canvas, stage_frame = _compose_frame(
-                    gfx_frame,
-                    src_frame,
-                    p_state,
-                    mask_cache,
-                    sub_renderer,
-                    sub_text,
-                    face,
-                    topbar_h=topbar_h,
-                    media_track=media_track,
-                    t=t,
-                    sequential=True,
-                    ar_back_frame=ar_back_map.get(round(float(t), 4)),
-                    segmenter=segmenter,
-                    is_over_person=_in_intervals(float(t), over_person_iv),
-                    is_ar_sandwich=_in_intervals(float(t), ar_sandwich_iv),
-                    fg_frame=stage_fg_map.get(round(float(t), 4)),
-                )
+        with (
+            open(dec_log, "w", encoding="utf-8") as dec_f,
+            open(enc_log, "w", encoding="utf-8") as enc_f,
+            open(stage_log, "w", encoding="utf-8") as stg_f,
+        ):
+            dec_proc = subprocess.Popen(dec_cmd, stdout=subprocess.PIPE, stderr=dec_f, bufsize=pipe_buf)
+            enc_proc = subprocess.Popen(enc_cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=enc_f, bufsize=pipe_buf)
+            stage_proc = subprocess.Popen(stage_cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=stg_f, bufsize=pipe_buf)
 
+            write_q: queue.Queue[tuple[np.ndarray, np.ndarray] | None] = queue.Queue(maxsize=12)
+            write_err: list[BaseException] = []
+
+            def _pipe_writer() -> None:
                 try:
-                    stage_proc.stdin.write(stage_frame.tobytes())
-                    enc_proc.stdin.write(canvas.tobytes())
-                    written_frames += 1
-                except BrokenPipeError as exc:
-                    raise RuntimeError(f"编码管道提前关闭，请查看日志: {enc_log}") from exc
+                    assert stage_proc.stdin is not None
+                    assert enc_proc.stdin is not None
+                    while True:
+                        item = write_q.get()
+                        if item is None:
+                            break
+                        stg_arr, can_arr = item
+                        stage_proc.stdin.write(memoryview(np.ascontiguousarray(stg_arr)))
+                        enc_proc.stdin.write(memoryview(np.ascontiguousarray(can_arr)))
+                except BaseException as exc:
+                    write_err.append(exc)
+                    # 清空队列防止主线程阻塞在 put()
+                    while True:
+                        try:
+                            if write_q.get_nowait() is None:
+                                break
+                        except queue.Empty:
+                            break
 
-            stage_proc.stdin.close()
-            enc_proc.stdin.close()
-        finally:
-            if gfx_iter is not None:
-                gfx_iter.close()
+            writer_thread = threading.Thread(target=_pipe_writer, daemon=True)
+            writer_thread.start()
+
+            try:
+                assert dec_proc.stdout is not None
+                assert enc_proc.stdin is not None
+                assert stage_proc.stdin is not None
+
+                def _all_gfx():
+                    if first_gfx is not None:
+                        yield first_gfx
+                    for g in gfx_iter:
+                        yield g
+
+                last_src_frame: np.ndarray | None = None
+                for t, gfx_frame in zip(times, _all_gfx()):
+                    if write_err:
+                        raise RuntimeError(f"编码管道提前关闭，请查看日志: {enc_log}") from write_err[0]
+                    raw = dec_proc.stdout.read(frame_bytes)
+                    if len(raw) == frame_bytes:
+                        src_frame = np.frombuffer(raw, dtype=np.uint8).reshape((src_h, src_w, 3))
+                        last_src_frame = src_frame
+                    elif last_src_frame is not None:
+                        src_frame = last_src_frame
+                    else:
+                        raise RuntimeError("解码管道未输出任何源视频帧。")
+
+                    p_state = _eval_person_state(timeline, t)
+                    sub_text = _find_subtitle(subtitles, t)
+                    canvas, stage_frame = _compose_frame(
+                        gfx_frame,
+                        src_frame,
+                        p_state,
+                        mask_cache,
+                        sub_renderer,
+                        sub_text,
+                        face,
+                        topbar_h=topbar_h,
+                        media_track=media_track,
+                        t=t,
+                        sequential=True,
+                        ar_back_frame=ar_back_map.get(round(float(t), 4)),
+                        segmenter=segmenter,
+                        is_over_person=_in_intervals(float(t), over_person_iv),
+                        is_ar_sandwich=_in_intervals(float(t), ar_sandwich_iv),
+                        fg_frame=stage_fg_map.get(round(float(t), 4)),
+                    )
+
+                    while True:
+                        if write_err:
+                            raise RuntimeError(f"编码管道提前关闭，请查看日志: {enc_log}") from write_err[0]
+                        try:
+                            write_q.put((stage_frame, canvas), timeout=0.5)
+                            written_frames += 1
+                            break
+                        except queue.Full:
+                            continue
+
+                write_q.put(None)
+                writer_thread.join()
+                if write_err:
+                    raise RuntimeError(f"编码管道提前关闭，请查看日志: {enc_log}") from write_err[0]
+                stage_proc.stdin.close()
+                enc_proc.stdin.close()
+            finally:
+                if writer_thread.is_alive():
+                    try:
+                        write_q.put_nowait(None)
+                    except Exception:
+                        pass
+                    writer_thread.join(timeout=5.0)
+                if dec_proc.stdout:
+                    dec_proc.stdout.close()
+                dec_rc = dec_proc.wait()
+                stage_rc = stage_proc.wait()
+                enc_rc = enc_proc.wait()
+    finally:
+        if gfx_iter is not None:
+            gfx_iter.close()
+        if "media_track" in locals():
             media_track.close()
-            if dec_proc.stdout:
-                dec_proc.stdout.close()
-            dec_rc = dec_proc.wait()
-            stage_rc = stage_proc.wait()
-            enc_rc = enc_proc.wait()
+        audio_pool.shutdown(wait=True)
 
     if dec_rc != 0:
         raise RuntimeError(f"视频解码进程异常退出 ({dec_rc})，日志: {dec_log}")

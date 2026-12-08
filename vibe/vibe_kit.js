@@ -1493,6 +1493,7 @@
       renderer,
       scene,
       camera,
+      lights: { hemi, key, rim },
       renderPass,
       screenToWorld,
     };
@@ -1503,21 +1504,24 @@
   // ---------------------------------------------------------------------------
   let _activeTheme = { id: "saas_violet", polarity: "dark" };
 
-  function applyTheme(themeId, polarity) {
-    const tid = (themeId && TOKENS[themeId]) ? themeId : "saas_violet";
+  function applyTheme(themeId, polarity, overrides) {
+    const isCustomObj = themeId && typeof themeId === "object";
+    const tid = isCustomObj ? String(themeId.id || "custom") : ((themeId && TOKENS[themeId]) ? themeId : "saas_violet");
     const pol = String(polarity || "dark").toLowerCase() === "light" ? "light" : "dark";
-    const th = TOKENS[tid] || TOKENS.saas_violet;
-    const pal = th[pol] || th.dark;
+    const th = isCustomObj ? themeId : (TOKENS[tid] || TOKENS.saas_violet);
+    const basePal = (th[pol] || th.dark || TOKENS.saas_violet[pol]);
+    const ov = overrides && typeof overrides === "object" ? overrides : {};
+    const pal = Object.assign({}, basePal, (ov[pol] && typeof ov[pol] === "object") ? ov[pol] : {});
     _activeTheme = {
       id: tid,
       polarity: pol,
-      label: th.label,
-      surface: (th.surface && th.surface[pol]) || "clean",
-      type: Object.assign({}, th.type || {}),
-      motion_feel: th.motion_feel || "snappy",
+      label: th.label || tid,
+      surface: (ov.surface && ov.surface[pol]) || (th.surface && th.surface[pol]) || "clean",
+      type: Object.assign({}, th.type || {}, ov.type || {}),
+      motion_feel: ov.motion_feel || th.motion_feel || "snappy",
       motion: Object.assign({ dur_scale: 1.0, overshoot: 1.06, stagger_ms: 70 }, th.motion || {}),
-      radius: Object.assign({ card: 16, frame: 14, pill: 999 }, th.radius || {}),
-      subtitle: th.subtitle || "capsule_dark",
+      radius: Object.assign({ card: 16, frame: 14, pill: 999 }, th.radius || {}, ov.radius || {}),
+      subtitle: ov.subtitle || th.subtitle || "capsule_dark",
       ...pal,
     };
     if (typeof document !== "undefined" && document.documentElement) {
@@ -1529,6 +1533,173 @@
       });
     }
     return Object.assign({}, _activeTheme);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 4.6 Cinematic Camera Moves & Studio Lighting Presets (Motion Prompt Bridge)
+  // ---------------------------------------------------------------------------
+  const CAMERA_MOVES = [
+    "pan",
+    "tilt",
+    "dolly_in",
+    "dolly_out",
+    "zoom_in",
+    "tracking",
+    "orbit",
+    "crane_up",
+    "dolly_zoom",
+    "rack_focus",
+    "handheld",
+    "dutch_angle",
+    "whip_pan",
+    "arc_push",
+  ];
+
+  const LIGHTING_PRESETS = {
+    studio_three_point: { hemi: [0xf1f5ff, 0x1e293b, 0.90], key: [0xffffff, 1.35, [5, 8, 10]], rim: [0x60a5fa, 0.85, [-7, 4, -5]], exposure: 1.08 },
+    rembrandt: { hemi: [0x3b2f2a, 0x0b0908, 0.32], key: [0xffe4c4, 2.05, [6.5, 6.0, 5.5]], rim: [0x93c5fd, 0.45, [-6, 2.5, -6]], exposure: 1.02 },
+    rim_neon: { hemi: [0x1b2238, 0x090b14, 0.45], key: [0xe2e8f0, 0.95, [3, 5, 9]], rim: ["accent", 2.15, [-6.5, 3.5, -5.5]], exposure: 1.12 },
+    chiaroscuro: { hemi: [0x1e2028, 0x050507, 0.16], key: [0xfff8eb, 2.50, [8, 7, 3.5]], rim: [0x475569, 0.25, [-8, -2, -6]], exposure: 0.96 },
+    golden_hour: { hemi: [0xffedd5, 0x2d1e15, 0.65], key: [0xffb454, 1.85, [9, 3.2, 6]], rim: [0xfde68a, 1.10, [-7, 2.2, -5]], exposure: 1.10 },
+    blue_hour: { hemi: [0x93c5fd, 0x0f172a, 0.72], key: [0x60a5fa, 1.20, [4, 7, 8]], rim: [0xf97316, 0.95, [-7, 3, -5]], exposure: 1.06 },
+    split_dramatic: { hemi: [0x1f2937, 0x090b10, 0.22], key: [0xffffff, 2.20, [10, 1.5, 2.5]], rim: ["accent", 1.35, [-9, 1.5, -2.5]], exposure: 1.00 },
+    soft_editorial: { hemi: [0xffffff, 0xe2e8f0, 1.18], key: [0xffffff, 1.05, [2.5, 8.5, 11]], rim: [0xcbd5e1, 0.55, [-5, 5, -4]], exposure: 1.12 },
+    backlight: { hemi: [0x334155, 0x090d16, 0.35], key: [0xcbd5e1, 0.55, [1.5, 3, 9]], rim: [0xffffff, 2.60, [0, 4.5, -9]], exposure: 1.08 },
+  };
+
+  /**
+   * Apply a deterministic, frame-locked cinematic camera movement to a Three.js PerspectiveCamera.
+   * @param {THREE.PerspectiveCamera} camera
+   * @param {string} kind - one of CAMERA_MOVES (e.g. "dolly_zoom", "orbit", "dutch_angle", "handheld")
+   * @param {number} u - normalized progress [0..1] (or continuous time seconds for "handheld")
+   * @param {object} [opts] - { basePos:[x,y,z], target:[x,y,z], baseFov, amp, angleDeg, radius, t }
+   */
+  function applyCameraMove(camera, kind, u, opts) {
+    if (!camera) return { kind: String(kind || ""), applied: false };
+    const o = opts || {};
+    const k = String(kind || "dolly_in").toLowerCase();
+    const bp = o.basePos || [0, 0, 11.5];
+    const tg = o.target || [0, 0, 0];
+    const baseFov = Number(o.baseFov || 38);
+    const amp = o.amp != null ? Number(o.amp) : 1.0;
+    const p = clamp01(u);
+    const e = easeInOutCubic(p);
+
+    let cx = bp[0], cy = bp[1], cz = bp[2];
+    let lx = tg[0], ly = tg[1], lz = tg[2];
+    let fov = baseFov;
+    let rollRad = 0;
+
+    if (k === "pan") {
+      lx = tg[0] + lerp(-2.4, 2.4, e) * amp;
+    } else if (k === "tilt") {
+      ly = tg[1] + lerp(-1.8, 1.8, e) * amp;
+    } else if (k === "dolly_in") {
+      cz = lerp(bp[2], Math.max(2.5, bp[2] - 3.6 * amp), easeOutCubic(p));
+    } else if (k === "dolly_out") {
+      cz = lerp(Math.max(2.5, bp[2] - 3.2 * amp), bp[2] + 1.2 * amp, easeOutCubic(p));
+    } else if (k === "zoom_in") {
+      fov = lerp(baseFov, Math.max(16, baseFov - 12 * amp), easeOutCubic(p));
+    } else if (k === "tracking") {
+      const dx = lerp(-2.2, 2.2, e) * amp;
+      cx = bp[0] + dx;
+      lx = tg[0] + dx;
+    } else if (k === "orbit") {
+      const r = o.radius != null ? Number(o.radius) : Math.hypot(bp[0] - tg[0], bp[2] - tg[2]);
+      const sweep = (o.angleDeg != null ? Number(o.angleDeg) : 48) * (Math.PI / 180) * amp;
+      const theta = lerp(-sweep * 0.5, sweep * 0.5, e);
+      cx = tg[0] + Math.sin(theta) * r;
+      cz = tg[2] + Math.cos(theta) * r;
+    } else if (k === "arc_push") {
+      const r0 = o.radius != null ? Number(o.radius) : Math.hypot(bp[0] - tg[0], bp[2] - tg[2]);
+      const r = lerp(r0, Math.max(3.2, r0 - 2.8 * amp), e);
+      const theta = lerp(-0.32, 0.28, e) * amp;
+      cx = tg[0] + Math.sin(theta) * r;
+      cz = tg[2] + Math.cos(theta) * r;
+      cy = bp[1] + lerp(0.8, -0.2, e) * amp;
+    } else if (k === "crane_up") {
+      cy = bp[1] + lerp(-0.9, 2.8, e) * amp;
+      cz = bp[2] + lerp(0, 1.4, e) * amp;
+    } else if (k === "dolly_zoom") {
+      // Classic Vertigo / Hitchcock: keep subject height constant while shifting FOV & distance
+      const fovStart = baseFov;
+      const fovEnd = clamp(baseFov + 18 * amp, 18, 72);
+      fov = lerp(fovStart, fovEnd, e);
+      const baseDist = Math.max(1.5, bp[2] - tg[2]);
+      const halfH = Math.tan(THREE.MathUtils.degToRad(fovStart * 0.5)) * baseDist;
+      const newDist = halfH / Math.tan(THREE.MathUtils.degToRad(fov * 0.5));
+      cz = tg[2] + newDist;
+    } else if (k === "dutch_angle") {
+      const deg = o.angleDeg != null ? Number(o.angleDeg) : 13;
+      rollRad = THREE.MathUtils.degToRad(deg * easeOutCubic(p) * amp);
+    } else if (k === "handheld") {
+      const tt = o.t != null ? Number(o.t) : u;
+      cx = bp[0] + (Math.sin(tt * 2.1) * 0.085 + Math.sin(tt * 5.3) * 0.032) * amp;
+      cy = bp[1] + (Math.cos(tt * 1.7) * 0.065 + Math.sin(tt * 4.1) * 0.025) * amp;
+      rollRad = (Math.sin(tt * 1.9) * 0.012 + Math.cos(tt * 3.7) * 0.005) * amp;
+    } else if (k === "whip_pan") {
+      const fast = p < 0.5 ? 8 * Math.pow(p, 4) : 1 - 8 * Math.pow(1 - p, 4);
+      lx = tg[0] + lerp(-7.5, 7.5, fast) * amp;
+    } else if (k === "rack_focus") {
+      // Subtle micro push paired with caller-readable focusPlane metadata
+      cz = lerp(bp[2], bp[2] - 0.65 * amp, e);
+    }
+
+    camera.position.set(cx, cy, cz);
+    camera.fov = fov;
+    camera.lookAt(lx, ly, lz);
+    if (Math.abs(rollRad) > 1e-5) {
+      camera.rotation.z += rollRad;
+    }
+    camera.updateProjectionMatrix();
+    return {
+      kind: k,
+      applied: true,
+      fov,
+      position: [cx, cy, cz],
+      target: [lx, ly, lz],
+      rollDeg: THREE.MathUtils.radToDeg(rollRad),
+      focusDistance: lerp(4.0, 12.0, e),
+    };
+  }
+
+  /**
+   * Apply one of 9 studio/cinematic lighting presets to a VibeKit studio instance.
+   */
+  function applyLightingPreset(studio, presetName, opts) {
+    const keyName = String(presetName || "studio_three_point").toLowerCase();
+    const spec = LIGHTING_PRESETS[keyName] || LIGHTING_PRESETS.studio_three_point;
+    const o = opts || {};
+    const intensityScale = o.intensity != null ? Number(o.intensity) : 1.0;
+    const th = getActiveTheme();
+
+    function _resolveColor(c) {
+      if (c === "accent") return new THREE.Color(o.accentColor || th.accent || "#8554E8");
+      return new THREE.Color(c);
+    }
+
+    if (studio && studio.lights) {
+      const { hemi, key, rim } = studio.lights;
+      if (hemi) {
+        hemi.color.copy(_resolveColor(spec.hemi[0]));
+        hemi.groundColor.copy(_resolveColor(spec.hemi[1]));
+        hemi.intensity = spec.hemi[2] * intensityScale;
+      }
+      if (key) {
+        key.color.copy(_resolveColor(spec.key[0]));
+        key.intensity = spec.key[1] * intensityScale;
+        key.position.set(spec.key[2][0], spec.key[2][1], spec.key[2][2]);
+      }
+      if (rim) {
+        rim.color.copy(_resolveColor(spec.rim[0]));
+        rim.intensity = spec.rim[1] * intensityScale;
+        rim.position.set(spec.rim[2][0], spec.rim[2][1], spec.rim[2][2]);
+      }
+    }
+    if (studio && studio.renderer && spec.exposure) {
+      studio.renderer.toneMappingExposure = spec.exposure;
+    }
+    return { preset: keyName, exposure: spec.exposure, applied: Boolean(studio && studio.lights) };
   }
 
   function getActiveTheme() {
@@ -1984,6 +2155,10 @@
     createAnimePuppet,
     createPrismBarMesh,
     createStudio3D,
+    CAMERA_MOVES,
+    LIGHTING_PRESETS,
+    applyCameraMove,
+    applyLightingPreset,
     defineFilm,
     getFilm: () => _activeFilm,
   };

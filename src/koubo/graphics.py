@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import atexit
+import base64
 import concurrent.futures
 import os
+import queue
 import sys
+import threading
 import time
 from collections.abc import Iterator, Sequence
 from pathlib import Path
@@ -114,6 +117,104 @@ _WAIT_IMAGES_JS = """() => Promise.all(Array.from(document.images).map(img =>
         ? (img.decode ? img.decode().catch(() => {}) : Promise.resolve())
         : new Promise(r => { img.onload = img.onerror = r; })
 ))"""
+
+_STEP_AND_CHECK_INIT_JS = r"""
+(() => {
+  if (window.__kouboStepAndCheck) return;
+  window.__kouboLastDomSig = null;
+  window.__kouboDecodedSrcs = new Set();
+  window.__kouboStepAndCheck = async function (t, wantAlpha, wantDepth, allowDomCache) {
+    const docEl = document.documentElement;
+    if (docEl.classList.contains("koubo-bg-transparent") !== Boolean(wantAlpha)) {
+      docEl.classList.toggle("koubo-bg-transparent", Boolean(wantAlpha));
+    }
+    const curDepth = docEl.dataset.kouboDepthPass || "all";
+    if (curDepth !== wantDepth && window.KouboStage && typeof window.KouboStage.setDepthPass === "function") {
+      window.KouboStage.setDepthPass(wantDepth);
+    }
+    window.renderAt(t);
+
+    const imgs = document.images;
+    if (imgs && imgs.length) {
+      const pending = [];
+      for (let i = 0; i < imgs.length; i++) {
+        const im = imgs[i];
+        const src = im.currentSrc || im.src || "";
+        if (!im.complete) {
+          pending.push(new Promise((r) => { im.onload = im.onerror = r; }));
+        } else if (src && !window.__kouboDecodedSrcs.has(src)) {
+          window.__kouboDecodedSrcs.add(src);
+          if (im.decode) pending.push(im.decode().catch(() => {}));
+        }
+      }
+      if (pending.length) {
+        await Promise.all(pending);
+      }
+    }
+
+    if (!allowDomCache) {
+      window.__kouboLastDomSig = null;
+      return false;
+    }
+
+    const layer = document.getElementById("scenes-layer");
+    if (!layer) {
+      window.__kouboLastDomSig = null;
+      return false;
+    }
+    if (layer.querySelector("canvas, video") !== null) {
+      window.__kouboLastDomSig = null;
+      return false;
+    }
+    if (typeof layer.getAnimations === "function") {
+      const anims = layer.getAnimations({ subtree: true });
+      for (let i = 0; i < anims.length; i++) {
+        if (anims[i].playState === "running") {
+          window.__kouboLastDomSig = null;
+          return false;
+        }
+      }
+    }
+
+    const stage = document.getElementById("stage");
+    const bgDark = document.getElementById("bg-dark");
+    const wall = document.getElementById("bg-dark-wall");
+    const topbar = document.getElementById("topbar");
+    const tbHidden = topbar ? topbar.classList.contains("is-hidden") : true;
+    const tbSig = tbHidden ? "H" : (
+      topbar.className + "|" +
+      (document.getElementById("rec-text")?.textContent || "") + "|" +
+      (document.getElementById("rec-dot")?.style.opacity || "") + "|" +
+      (document.getElementById("chapter-pill")?.style.left || "") + "|" +
+      (document.getElementById("chapter-pill")?.style.width || "") + "|" +
+      (document.getElementById("flip-d1")?.textContent || "") +
+      (document.getElementById("flip-d2")?.textContent || "") + "|" +
+      (document.getElementById("flip-chap-title")?.textContent || "")
+    );
+    const sig =
+      (wantAlpha ? "1" : "0") + "|" + wantDepth + "|" +
+      (docEl.getAttribute("data-aesthetic") || "") + "|" +
+      (stage ? stage.className : "") + "|" +
+      (bgDark ? (bgDark.className + ":" + bgDark.style.opacity) : "") + "|" +
+      (wall ? wall.style.transform : "") + "|" +
+      tbSig + "||" + layer.innerHTML;
+
+    if (sig === window.__kouboLastDomSig) {
+      return true;
+    }
+    window.__kouboLastDomSig = sig;
+    return false;
+  };
+})();
+"""
+
+
+def _capture_cdp_frame(cdp: Any, want_alpha: bool) -> bytes:
+    if want_alpha:
+        res = cdp.send("Page.captureScreenshot", {"format": "png", "optimizeForSpeed": True})
+    else:
+        res = cdp.send("Page.captureScreenshot", {"format": "jpeg", "quality": 91, "optimizeForSpeed": True})
+    return base64.b64decode(res["data"])
 
 
 def _estimate_storyboard_duration(storyboard: dict[str, Any]) -> float:
@@ -254,21 +355,21 @@ def _init_worker_browser(
         viewport={"width": width, "height": height},
         device_scale_factor=1,
     )
+    cdp = page.context.new_cdp_session(page)
     page.goto(html_uri, wait_until="load")
     page.evaluate("() => document.fonts.ready")
     if has_transparent:
         page.add_style_tag(content=_TRANSPARENT_CSS)
     _inject_stage_plugins(page, plugin_css or [], plugin_js or [])
     page.evaluate("sb => window.loadStoryboard(sb)", sb_payload)
-    page.evaluate(
-        """() => Promise.all(Array.from(document.images).map(img =>
-            img.complete ? Promise.resolve() : new Promise(r => { img.onload = img.onerror = r; })
-        ))"""
-    )
+    page.evaluate(_WAIT_IMAGES_JS)
+    page.add_script_tag(content=_STEP_AND_CHECK_INIT_JS)
     _WORKER_STATE["pw"] = pw
     _WORKER_STATE["browser"] = browser
     _WORKER_STATE["page"] = page
+    _WORKER_STATE["cdp"] = cdp
     _WORKER_STATE["alpha_mode"] = False
+    _WORKER_STATE["cdp_alpha"] = None
     _WORKER_STATE["depth_pass"] = "all"
 
 
@@ -559,8 +660,8 @@ def _render_chunk_worker(
         stage_video_iv,
     ) = payload
     page = _WORKER_STATE["page"]
-    cur_alpha = bool(_WORKER_STATE.get("alpha_mode", False))
-    cur_depth = str(_WORKER_STATE.get("depth_pass", "all"))
+    cdp = _WORKER_STATE["cdp"]
+    cur_cdp_alpha = _WORKER_STATE.get("cdp_alpha")
 
     results: list[tuple[bool, bytes | None]] = []
     cached_sig: tuple[Any, ...] | None = None
@@ -599,28 +700,32 @@ def _render_chunk_worker(
             results.append((want_alpha, None))
             continue
 
-        if want_alpha != cur_alpha:
+        # 浏览器端精确 DOM 状态等价检查：即使落在连续动画模板的停顿/落定段，只要 DOM 与样式完全相同且无 canvas/video/CSS 动画，即 0ms 复用上帧
+        allow_dom_cache = bool(use_cache and has_prev and (not has_sv))
+        dom_same = bool(
             page.evaluate(
-                "v => document.documentElement.classList.toggle('koubo-bg-transparent', v)",
-                want_alpha,
+                "args => window.__kouboStepAndCheck(args[0], args[1], args[2], args[3])",
+                [float(t), want_alpha, want_depth, allow_dom_cache],
             )
-            cur_alpha = want_alpha
+        )
+        if dom_same and want_alpha == cached_alpha and want_depth == cached_depth:
+            cache_hits += 1
+            cached_sig = sig
+            cached_sec = sec
+            cached_was_static = is_static
+            results.append((want_alpha, None))
+            continue
 
-        if want_depth != cur_depth:
-            page.evaluate(
-                "m => { if (window.KouboStage && window.KouboStage.setDepthPass) window.KouboStage.setDepthPass(m); }",
-                want_depth,
-            )
-            cur_depth = want_depth
+        if want_alpha != cur_cdp_alpha:
+            if want_alpha:
+                cdp.send("Emulation.setDefaultBackgroundColorOverride", {"color": {"r": 0, "g": 0, "b": 0, "a": 0}})
+            else:
+                cdp.send("Emulation.setDefaultBackgroundColorOverride", {})
+            cur_cdp_alpha = want_alpha
 
-        page.evaluate("t => window.renderAt(t)", float(t))
-        if has_sv:
-            page.evaluate(_WAIT_IMAGES_JS)
+        raw_bytes = _capture_cdp_frame(cdp, want_alpha)
         if want_alpha:
-            raw_bytes = page.screenshot(type="png", omit_background=True)
             alpha_renders += 1
-        else:
-            raw_bytes = page.screenshot(type="jpeg", quality=91)
 
         render_count += 1
         has_prev = True
@@ -631,8 +736,9 @@ def _render_chunk_worker(
         cached_depth = want_depth
         results.append((want_alpha, raw_bytes))
 
-    _WORKER_STATE["alpha_mode"] = cur_alpha
-    _WORKER_STATE["depth_pass"] = cur_depth
+    _WORKER_STATE["alpha_mode"] = want_alpha if chunk_times else bool(_WORKER_STATE.get("alpha_mode", False))
+    _WORKER_STATE["cdp_alpha"] = cur_cdp_alpha
+    _WORKER_STATE["depth_pass"] = want_depth if chunk_times else str(_WORKER_STATE.get("depth_pass", "all"))
     return results, render_count, cache_hits, alpha_renders
 
 
@@ -661,7 +767,26 @@ def _resolve_worker_count(total_frames: int, workers: int | None) -> int:
     if env_val.isdigit():
         return max(1, min(8, int(env_val)))
     cpu = os.cpu_count() or 2
+    if total_frames >= 360:
+        return max(1, min(6, cpu // 2))
     return max(1, min(4, cpu // 3))
+
+
+def _decode_chunk_frames(
+    ch_times: list[float],
+    encoded_list: list[tuple[bool, bytes | None]],
+) -> list[np.ndarray]:
+    decoded: list[np.ndarray] = []
+    last_decoded: np.ndarray | None = None
+    for t_val, (want_alpha, raw_bytes) in zip(ch_times, encoded_list):
+        if raw_bytes is None and last_decoded is not None:
+            decoded.append(last_decoded)
+        else:
+            assert raw_bytes is not None
+            frame = _decode_encoded_frame(raw_bytes, want_alpha, t_val)
+            last_decoded = frame
+            decoded.append(frame)
+    return decoded
 
 
 def render_graphics_frames(
@@ -718,8 +843,8 @@ def render_graphics_frames(
     t_start = time.perf_counter()
 
     if n_workers > 1:
-        # 切分为适中连续分片，兼顾并行负载均衡与块内静态缓存命中率
-        chunk_size = max(45, min(90, (total_req + n_workers * 3 - 1) // (n_workers * 3)))
+        # 细粒度连续分片（24-45 帧），均衡动静块负载并结合后台解码预取
+        chunk_size = max(24, min(45, (total_req + n_workers * 4 - 1) // (n_workers * 4)))
         chunks = [times_list[i : i + chunk_size] for i in range(0, total_req, chunk_size)]
         html_uri = html_path.as_uri()
         with concurrent.futures.ProcessPoolExecutor(
@@ -745,20 +870,65 @@ def render_graphics_frames(
                 )
                 for ch in chunks
             ]
-            for ch_times, fut in zip(chunks, futs):
-                encoded_list, rc, chits, arend = fut.result()
-                render_count += rc
-                cache_hits += chits
-                alpha_renders += arend
-                last_decoded: np.ndarray | None = None
-                for t_val, (want_alpha, raw_bytes) in zip(ch_times, encoded_list):
-                    if raw_bytes is None and last_decoded is not None:
-                        yield last_decoded
-                    else:
-                        assert raw_bytes is not None
-                        frame = _decode_encoded_frame(raw_bytes, want_alpha, t_val)
-                        last_decoded = frame
+            decoded_q: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=3)
+            stop_ev = threading.Event()
+
+            def _prefetch_decoder() -> None:
+                try:
+                    nonlocal render_count, cache_hits, alpha_renders
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as dec_pool:
+                        pending_dec: list[concurrent.futures.Future[list[np.ndarray]]] = []
+                        for ch_times, fut in zip(chunks, futs):
+                            if stop_ev.is_set():
+                                break
+                            encoded_list, rc, chits, arend = fut.result()
+                            render_count += rc
+                            cache_hits += chits
+                            alpha_renders += arend
+                            pending_dec.append(dec_pool.submit(_decode_chunk_frames, ch_times, encoded_list))
+                            if len(pending_dec) >= 2:
+                                frames_blk = pending_dec.pop(0).result()
+                                while not stop_ev.is_set():
+                                    try:
+                                        decoded_q.put(("ok", frames_blk), timeout=0.25)
+                                        break
+                                    except queue.Full:
+                                        continue
+                        for d_fut in pending_dec:
+                            if stop_ev.is_set():
+                                break
+                            frames_blk = d_fut.result()
+                            while not stop_ev.is_set():
+                                try:
+                                    decoded_q.put(("ok", frames_blk), timeout=0.25)
+                                    break
+                                except queue.Full:
+                                    continue
+                    if not stop_ev.is_set():
+                        decoded_q.put(("done", None))
+                except BaseException as exc:
+                    if not stop_ev.is_set():
+                        decoded_q.put(("err", exc))
+
+            pref_thread = threading.Thread(target=_prefetch_decoder, daemon=True)
+            pref_thread.start()
+            try:
+                while True:
+                    kind, payload_blk = decoded_q.get()
+                    if kind == "done":
+                        break
+                    if kind == "err":
+                        raise payload_blk
+                    for frame in payload_blk:
                         yield frame
+            finally:
+                stop_ev.set()
+                while True:
+                    try:
+                        decoded_q.get_nowait()
+                    except queue.Empty:
+                        break
+                pref_thread.join(timeout=5.0)
     else:
         cached_frame: np.ndarray | None = None
         cached_sig: tuple[Any, ...] | None = None
@@ -766,8 +936,7 @@ def render_graphics_frames(
         cached_was_static = False
         cached_alpha = False
         cached_depth = "all"
-        cur_alpha_mode = False
-        cur_depth_pass = "all"
+        cur_cdp_alpha: bool | None = None
 
         with sync_playwright() as pw:
             browser = pw.chromium.launch(
@@ -780,6 +949,7 @@ def render_graphics_frames(
                     viewport={"width": width, "height": height},
                     device_scale_factor=1,
                 )
+                cdp = page.context.new_cdp_session(page)
                 page.goto(html_path.as_uri(), wait_until="load")
                 page.evaluate("() => document.fonts.ready")
                 if need_transparent_css:
@@ -787,6 +957,7 @@ def render_graphics_frames(
                 _inject_stage_plugins(page, plugin_css_texts, plugin_js_texts)
                 page.evaluate("sb => window.loadStoryboard(sb)", sb_payload)
                 page.evaluate(_WAIT_IMAGES_JS)
+                page.add_script_tag(content=_STEP_AND_CHECK_INIT_JS)
 
                 for t in times_list:
                     sec = int(t)
@@ -815,28 +986,31 @@ def render_graphics_frames(
                         yield cached_frame
                         continue
 
-                    if want_alpha != cur_alpha_mode:
+                    allow_dom_cache = bool(use_cache and cached_frame is not None and (not has_sv))
+                    dom_same = bool(
                         page.evaluate(
-                            "v => document.documentElement.classList.toggle('koubo-bg-transparent', v)",
-                            want_alpha,
+                            "args => window.__kouboStepAndCheck(args[0], args[1], args[2], args[3])",
+                            [float(t), want_alpha, want_depth, allow_dom_cache],
                         )
-                        cur_alpha_mode = want_alpha
+                    )
+                    if dom_same and cached_frame is not None and want_alpha == cached_alpha and want_depth == cached_depth:
+                        cache_hits += 1
+                        cached_sig = sig
+                        cached_sec = sec
+                        cached_was_static = is_static
+                        yield cached_frame
+                        continue
 
-                    if want_depth != cur_depth_pass:
-                        page.evaluate(
-                            "m => { if (window.KouboStage && window.KouboStage.setDepthPass) window.KouboStage.setDepthPass(m); }",
-                            want_depth,
-                        )
-                        cur_depth_pass = want_depth
+                    if want_alpha != cur_cdp_alpha:
+                        if want_alpha:
+                            cdp.send("Emulation.setDefaultBackgroundColorOverride", {"color": {"r": 0, "g": 0, "b": 0, "a": 0}})
+                        else:
+                            cdp.send("Emulation.setDefaultBackgroundColorOverride", {})
+                        cur_cdp_alpha = want_alpha
 
-                    page.evaluate("t => window.renderAt(t)", float(t))
-                    if has_sv:
-                        page.evaluate(_WAIT_IMAGES_JS)
+                    raw_bytes = _capture_cdp_frame(cdp, want_alpha)
                     if want_alpha:
-                        raw_bytes = page.screenshot(type="png", omit_background=True)
                         alpha_renders += 1
-                    else:
-                        raw_bytes = page.screenshot(type="jpeg", quality=91)
                     frame = _decode_encoded_frame(raw_bytes, want_alpha, t)
 
                     render_count += 1
@@ -909,7 +1083,7 @@ def render_stage_fg_frames(
     frames = render_graphics_frames(
         storyboard,
         sub_times,
-        use_cache=False,
+        use_cache=True,
         stage_html_path=stage_html_path,
         transparent_intervals=intervals,
         base_dir=base_dir,

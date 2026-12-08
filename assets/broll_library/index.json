@@ -436,6 +436,270 @@
       "license": "Internet Archive Public/CC",
       "creator": "Internet Archive",
       "source": "https://archive.org/details/CPTweets"
+    },
+    {
+      "file": "images/openverse-1_83677e77.jpg",
+      "sha256": "83677e7779241564fba2b0d80bbb4040fccef72f7a99e4bc2fd7c96ad7c6d45b",
+      "kind": "image",
+      "tags": [
+        "audio mixer studio headphones"
+      ],
+      "description": "audio mixer studio headphones",
+      "license": "cc0",
+      "creator": "Vilmos Vagyoczki",
+      "source": "https://stocksnap.io/photo/office-work-A4XAPP3ZTK"
+    },
+    {
+      "file": "images/openverse-2_b50fb9a3.jpg",
+      "sha256": "b50fb9a3746c034f99c366febc63327b14f886ec549a59b03f237e4406f43cf8",
+      "kind": "image",
+      "tags": [
+        "audio mixer studio headphones"
+      ],
+      "description": "audio mixer studio headphones",
+      "license": "by",
+      "creator": "chocolatedazzles",
+      "source": "https://www.flickr.com/photos/186095195@N02/49431143291"
+    },
+    {
+      "file": "images/openverse-3_eaa819d1.jpg",
+      "sha256": "eaa819d13130c8aeaf32a7d36cfb3696c04f58fd6198b242360306832f6b193e",
+      "kind": "image",
+      "tags": [
+        "audio mixer studio headphones"
+      ],
+      "description": "audio mixer studio headphones",
+      "license": "by-sa",
+      "creator": "Dai Stanton",
+      "source": "https://commons.wikimedia.org/w/index.php?curid=16878862"
+    },
+    {
+      "file": "images/openverse-1_02cc187f.jpg",
+      "sha256": "02cc187fa48f54fa084f8d169686a82fe5c0ad68bd0a7a1cffb00a22d5b578a5",
+      "kind": "image",
+      "tags": [
+        "person holding smartphone screen"
+      ],
+      "description": "person holding smartphone screen",
+      "license": "cc0",
+      "creator": "Artem Beliaikin",
+      "source": "https://www.flickr.com/photos/157635012@N07/40851099253"
+    },
+    {
+      "file": "images/openverse-2_443f82e7.jpg",
+      "sha256": "443f82e7d1621ceef5aae362bf70ecab21828c705a31d4fce58dc7fe516f106c",
+      "kind": "image",
+      "tags": [
+        "person holding smartphone screen"
+      ],
+      "description": "person holding smartphone screen",
+      "license": "cc0",
+      "creator": "Artem Beliaikin",
+      "source": "https://www.flickr.com/photos/157635012@N07/33940339288"
+    },
+    {
+      "file": "images/openverse-3_8dd2db5c.jpg",
+      "sha256": "8dd2db5c01fa807035a010169d5f978332a04992d0c483f03de783926471dbaa",
+      "kind": "image",
+      "tags": [
+        "person holding smartphone screen"
+      ],
+      "description": "person holding smartphone screen",
+      "license": "cc0",
+      "creator": "Artem Beliaikin",
+      "source": "https://www.flickr.com/photos/157635012@N07/48124824108"
+    },
+    {
+      "file": "images/openverse-1_622eff92.jpg",
+      "sha256": "622eff925ee6f736dbc17a695073b8c0bf10696ab1a358fcc0dde84843d175df",
+      "kind": "image",
+      "tags": [
+        "video editing studio monitor"
+      ],
+      "description": "video editing studio monitor",
+      "license": "by-nd",
+      "creator": "Steven Wilke",
+      "source": "https://www.flickr.com/photos/75885890@N00/25552358593"
+    },
+    {
+      "file": "images/openverse-2_a90cb020.jpg",
+      "sha256": "a90cb020552e018533630dfcbea8cd12324f1a876d00c2c1a2546bc52d8b8b82",
+      "kind": "image",
+      "tags": [
+        "video editing studio monitor"
+      ],
+      "description": "video editing studio monitor",
+      "license": "by-nd",
+      "creator": "Steven Wilke",
+      "source": "https://www.flickr.com/photos/75885890@N00/26155003555"
+    },
+    {
+      "file": "videos/wikimedia-vid-1_f38cb71a.mp4",
+      "sha256": "f38cb71a9b49ab866b675e68a306dfee22220a3a818ec7e0953c2ba15fa704dc",
+      "kind": "video",
+      "tags": [
+        "smartphone"
+      ],
+      "description": "smartphone",
+      "license": "CC BY 3.0",
+      "creator": "<p><a href=\"//commons.wikimedia.org/w/index.php?title=User:Miguel.Angel.HMA&amp;",
+      "source": "https://commons.wikimedia.org/wiki/File:ANIMACI%C3%93N_3D_DE_LAS_LENTES_DE_UN_TEL%C3%89FONO_MARCA_APPLE.webm"
+    },
+    {
+      "file": "videos/wikimedia-vid-2_50c26f97.mp4",
+      "sha256": "50c26f971c17d03d3f73cf98be41c8b6740f2614f423d0238ddc7f3be2202cd2",
+      "kind": "video",
+      "tags": [
+        "smartphone"
+      ],
+      "description": "smartphone",
+      "license": "CC BY 3.0",
+      "creator": "<a rel=\"nofollow\" class=\"external text\" href=\"http://asap.plos.org/\">Acceleratin",
+      "source": "https://commons.wikimedia.org/wiki/File:Accelerating_Science_Award_Program_finalist_interviews_-_A_smartphone_becomes_a_microscope.ogv"
+    },
+    {
+      "file": "videos/wikimedia-vid-1_23ec3743.mp4",
+      "sha256": "23ec3743c3f1a96336e7f40cacf7f451e51469204d7c6f2db228af243f798364",
+      "kind": "video",
+      "tags": [
+        "sound wave audio"
+      ],
+      "description": "sound wave audio",
+      "license": "CC BY-SA 4.0",
+      "creator": "<a href=\"//commons.wikimedia.org/wiki/User:Ad%C3%A9la%C3%AFde_Calais_WMFr\" title",
+      "source": "https://commons.wikimedia.org/wiki/File:Audio_wikifranca_meeting_2020.07.15.webm"
+    },
+    {
+      "file": "videos/wikimedia-vid-2_76fdfa3d.mp4",
+      "sha256": "76fdfa3d7e8d6868dc48cecaf41ece69fdf126a2618f51ce94d584549952a3ba",
+      "kind": "video",
+      "tags": [
+        "sound wave audio"
+      ],
+      "description": "sound wave audio",
+      "license": "CC BY-SA 4.0",
+      "creator": "DrTrumpet",
+      "source": "https://commons.wikimedia.org/wiki/File:Demonstration_of_26_Guitar_Picks.webm"
+    },
+    {
+      "file": "videos/wikimedia-vid-1_da304b69.mp4",
+      "sha256": "da304b69deaf382a65ee4d6046ac74196551dd42ae8f80f524a6a026bce289cb",
+      "kind": "video",
+      "tags": [
+        "video editing camera studio"
+      ],
+      "description": "video editing camera studio",
+      "license": "CC BY-SA 4.0",
+      "creator": "CareerOneStop",
+      "source": "https://commons.wikimedia.org/wiki/File:Camera_Operators,_Television,_Video,_%26_Film_at_My_Next_Move.webm"
+    },
+    {
+      "file": "videos/wikimedia-vid-2_92fabe24.mp4",
+      "sha256": "92fabe2414b05b50d815bce56a589467bd8cb6f3247e6207abecfed3e6d63a95",
+      "kind": "video",
+      "tags": [
+        "video editing camera studio"
+      ],
+      "description": "video editing camera studio",
+      "license": "Public domain",
+      "creator": "NASA's Scientific Visualization Studio - KBR Wyle Services, LLC/Scott Wiessinger",
+      "source": "https://commons.wikimedia.org/wiki/File:Roman_Quarterly_Hardware_Highlights_(SVS14491_-_Roman_HardwareHighlights_Fall2023_better).webm"
+    },
+    {
+      "file": "images/openverse-1_ee62ea78.jpg",
+      "sha256": "ee62ea78327905fc59008c4dcc8cfc205bf1d3d28fae0302aebf506d15d8d5db",
+      "kind": "image",
+      "tags": [
+        "office interview discussion"
+      ],
+      "description": "office interview discussion",
+      "license": "by",
+      "creator": "Alan Cleaver",
+      "source": "https://www.flickr.com/photos/11121568@N06/4320245924"
+    },
+    {
+      "file": "images/openverse-2_7c57ea31.jpg",
+      "sha256": "7c57ea31c42fc173943a53d51d891f257654e71ad44e8be025a5a67d8f6630db",
+      "kind": "image",
+      "tags": [
+        "office interview discussion"
+      ],
+      "description": "office interview discussion",
+      "license": "by",
+      "creator": "mrbill78636",
+      "source": "https://www.flickr.com/photos/88611824@N00/4153725828"
+    },
+    {
+      "file": "images/openverse-3_c8ae3e65.jpg",
+      "sha256": "c8ae3e65e528be8ed81c1b3449e1be8f9f4bcfc990006f4fb221b3664f91a780",
+      "kind": "image",
+      "tags": [
+        "office interview discussion"
+      ],
+      "description": "office interview discussion",
+      "license": "by",
+      "creator": "USAG-Humphreys",
+      "source": "https://www.flickr.com/photos/31687107@N07/5621460300"
+    },
+    {
+      "file": "images/wikimedia-1_b8411ed8.jpg",
+      "sha256": "b8411ed851bcf6998e876a4a7b48f6e62312c4afef329f22ba7f5d3be073f82c",
+      "kind": "image",
+      "tags": [
+        "laptop desk"
+      ],
+      "description": "laptop desk",
+      "license": "CC BY 2.0",
+      "creator": "<a rel=\"nofollow\" class=\"external text\" href=\"https://www.flickr.com/people/8675",
+      "source": "https://commons.wikimedia.org/wiki/File:Anchorage_laptop_and_cola_on_desk_(41893905942).jpg"
+    },
+    {
+      "file": "images/openverse-1_13e2289e.jpg",
+      "sha256": "13e2289efeaf3625ddb6b471e066336e06ecf4152b45bf05038d368301e73412",
+      "kind": "image",
+      "tags": [
+        "notebook pen writing"
+      ],
+      "description": "notebook pen writing",
+      "license": "by",
+      "creator": "peteoshea",
+      "source": "https://www.flickr.com/photos/59668110@N04/5600161625"
+    },
+    {
+      "file": "images/openverse-2_2625761f.jpg",
+      "sha256": "2625761f83482c752c02c1ed5ac46ac3e67feacd5cad610dbfafdf8c6b914ef7",
+      "kind": "image",
+      "tags": [
+        "notebook pen writing"
+      ],
+      "description": "notebook pen writing",
+      "license": "by-sa",
+      "creator": "♥ jules",
+      "source": "https://www.flickr.com/photos/73175123@N02/6854811539"
+    },
+    {
+      "file": "images/openverse-3_e584f327.jpg",
+      "sha256": "e584f327409d563aad41c02299060844733dfa99520dca8d1eaa1b1fdd74c521",
+      "kind": "image",
+      "tags": [
+        "notebook pen writing"
+      ],
+      "description": "notebook pen writing",
+      "license": "by-sa",
+      "creator": "this lyre lark",
+      "source": "https://www.flickr.com/photos/49115177@N00/2926876465"
+    },
+    {
+      "file": "images/openverse-4_ee9121d5.jpg",
+      "sha256": "ee9121d573279e9f04bea8ce0dea6da158cda306c2848c4514c132bff240107b",
+      "kind": "image",
+      "tags": [
+        "notebook pen writing"
+      ],
+      "description": "notebook pen writing",
+      "license": "by",
+      "creator": "English106",
+      "source": "https://www.flickr.com/photos/47381479@N04/4357529719"
     }
   ]
 }

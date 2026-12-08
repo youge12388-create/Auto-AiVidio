@@ -41,7 +41,17 @@ from .face import detect_video_face, load_project_face
 from .graphics import _inject_stage_plugins, resolve_stage_plugins
 from .media import IMAGE_EXTS, VIDEO_EXTS
 from .probe import probe_video
-from .themes import THEMES, get_tokens, list_themes
+from .themes import THEMES, get_theme, get_tokens, list_all_themes, list_themes, resolve_stage_theme_binding
+from .visual_library import (
+    apply_profile_to_meta,
+    load_active_creator_profile,
+    load_creator_profile,
+    load_custom_style,
+    load_film_history_theme,
+    recommend_film_history_styles,
+    remix_themes,
+    save_style_from_reference,
+)
 
 # 注意：下表 graphic_template 仅作为前置看图定调时的单张配色/字体演示卡，绝不代表主题与动效绑定；
 # 正式分镜中全部 64 套动效按内容句意平等选角，均可套用任意 10 套主题色板。
@@ -538,6 +548,8 @@ def _build_option_storyboard(
         "subtitle_style": option.get("subtitle_style", "pill"),
         "face": face,
     }
+    if option.get("theme_overrides"):
+        meta["theme_overrides"] = option["theme_overrides"]
     if option.get("palette"):
         meta["palette"] = option["palette"]
 
@@ -756,6 +768,130 @@ figcaption{{font-size:12px;color:#94A3B8;margin-top:6px;text-align:center}}
     out_html.write_text(page, encoding="utf-8")
 
 
+def _option_from_style_def(
+    key: str,
+    style_def: dict[str, Any],
+    code: str,
+    *,
+    profile: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """将自定义/混搭风格定义转换为 lookdev 渲染选项，自动绑定 base_aesthetic + theme_overrides。"""
+    base_aes = str(style_def.get("base_aesthetic") or key).strip().lower()
+    if base_aes not in THEMES:
+        base_aes = "saas_violet"
+    meta_cfg = _THEME_LOOKDEV_DEFAULTS.get(base_aes, {})
+    lt = style_def.get("light") or get_tokens(base_aes, "light")
+    dk = style_def.get("dark") or get_tokens(base_aes, "dark")
+    ov: dict[str, Any] = {
+        "light": dict(lt),
+        "dark": dict(dk),
+        "surface": dict(style_def.get("surface") or {}),
+        "type": dict(style_def.get("type") or {}),
+        "motion_feel": style_def.get("motion_feel", "snappy"),
+        "radius": dict(style_def.get("radius") or {"card": 16, "frame": 14, "pill": 999}),
+    }
+    sub_style = str(style_def.get("subtitle") or "capsule_dark")
+    if isinstance(profile, dict):
+        pm = apply_profile_to_meta({"aesthetic": base_aes, "theme_overrides": ov}, profile)
+        ov = pm.get("theme_overrides") or ov
+        if (pm.get("subtitle") or {}).get("style"):
+            sub_style = str(pm["subtitle"]["style"])
+    return {
+        "key": key,
+        "code": code,
+        "name": str(style_def.get("label") or key),
+        "tag": str(style_def.get("notes") or meta_cfg.get("tag") or "自定义/混搭双极性风格"),
+        "aesthetic": base_aes,
+        "presenter_theme": "light",
+        "graphic_theme": "dark",
+        "graphic_template": meta_cfg.get("graphic_template", "kinetic_stamp_pop"),
+        "subtitle_style": sub_style,
+        "chrome": meta_cfg.get("chrome", "default"),
+        "swatches": [lt["bg"], dk["bg"], lt["accent"], dk["accent"]],
+        "theme_overrides": ov,
+        "style_id": key,
+        "lineage": style_def.get("lineage"),
+    }
+
+
+def build_smart_lookdev_options(
+    text: str,
+    project_name: str,
+    *,
+    profile: dict[str, Any] | None = None,
+    count: int = 4,
+) -> list[dict[str, Any]]:
+    """智能多元风格预演池：组合「主号/白紫底风 + 48 套影像史匹配皮肤 + 5 轴基因混搭 + 反差流派」，告别万年不变的固定 4 套。"""
+    codes = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    options: list[dict[str, Any]] = []
+    used_keys: set[str] = set()
+
+    def _add_preset(key: str, *, apply_prof: bool = True) -> None:
+        if key in used_keys or len(options) >= count:
+            return
+        if key in STYLE_PRESETS:
+            preset = dict(STYLE_PRESETS[key])
+            preset["key"] = key
+            preset["code"] = codes[len(options)]
+            if apply_prof and profile:
+                pm = apply_profile_to_meta({"aesthetic": key}, profile)
+                if pm.get("theme_overrides"):
+                    preset["theme_overrides"] = pm["theme_overrides"]
+                if (pm.get("subtitle") or {}).get("style"):
+                    preset["subtitle_style"] = str(pm["subtitle"]["style"])
+            options.append(preset)
+            used_keys.add(key)
+        else:
+            st_def = load_custom_style(key) or load_film_history_theme(key)
+            if st_def is not None:
+                options.append(_option_from_style_def(st_def["id"], st_def, codes[len(options)], profile=profile if apply_prof else None))
+                used_keys.add(st_def["id"])
+
+    # 1. 保留创作者主号底风（默认白紫高定风 saas_violet，确保常用招牌风不丢）
+    anchor_key = str((profile or {}).get("base_aesthetic") or "saas_violet").strip().lower()
+    _add_preset(anchor_key, apply_prof=True)
+
+    # 2. 从 48 套影像艺术史中按口播文案挑出最契合的 2 套可编译皮肤
+    fh_recs = recommend_film_history_styles(text, limit=3, seed=project_name)
+    primary_fh_id: str | None = None
+    for fh in fh_recs:
+        fid = str(fh.get("id") or "")
+        if not fid or fid in used_keys:
+            continue
+        if primary_fh_id is None:
+            primary_fh_id = fid
+            _add_preset(fid, apply_prof=False)
+            break
+
+    # 3. 现场用「主号底风 × 影像史风格 × 反差基础风」进行 5 轴基因混搭裂变出 1 套专属皮肤
+    if len(options) < count:
+        contrast_base = "editorial_mono" if anchor_key != "editorial_mono" else "midnight_blueprint"
+        remix_sources = [anchor_key]
+        if primary_fh_id:
+            remix_sources.append(primary_fh_id)
+        remix_sources.append(contrast_base)
+        remixed = remix_themes(remix_sources, count=2, seed=f"{project_name}_smart", profile=None)
+        for rm in remixed:
+            if rm["id"] not in used_keys and len(options) < count:
+                options.append(_option_from_style_def(rm["id"], rm, codes[len(options)], profile=None))
+                used_keys.add(rm["id"])
+                break
+
+    # 4. 第 4 套放第二流派影像史皮肤或高反差内置主题，拉开明暗/冷暖跨度
+    for fh in fh_recs:
+        fid = str(fh.get("id") or "")
+        if fid and fid != primary_fh_id and fid not in used_keys and len(options) < count:
+            _add_preset(fid, apply_prof=False)
+            break
+
+    for fallback in DEFAULT_LOOKDEV_STYLES:
+        if len(options) >= count:
+            break
+        _add_preset(fallback, apply_prof=False)
+
+    return options[:count]
+
+
 def generate_style_previews(
     project_dir: str | Path,
     *,
@@ -765,8 +901,14 @@ def generate_style_previews(
     ref_path: str | Path | None = None,
     brand: str | None = None,
     text_override: str | None = None,
+    remix_from: list[str] | None = None,
+    remix_count: int = 4,
+    profile: str | dict[str, Any] | None = None,
+    save_ref_style: str | None = None,
+    save_ref_label: str | None = None,
+    smart_mix: bool = False,
 ) -> dict[str, Any]:
-    """用当前项目的真实画面与真实文案生成多套风格预演图，支持拖入对标视频/图片复刻配色。"""
+    """用当前项目的真实画面与真实文案生成多套风格预演图，支持内置/私人/48套影像史编译风、基因混搭、个人指纹与对标入库。"""
     proj = Path(project_dir).resolve()
     proj.mkdir(parents=True, exist_ok=True)
     out_dir = proj / "output"
@@ -782,6 +924,18 @@ def generate_style_previews(
         except Exception:
             existing_meta = {}
 
+    prof_obj: dict[str, Any] | None = None
+    if isinstance(profile, str):
+        p_str = profile.strip()
+        if p_str.lower() == "auto":
+            prof_obj = load_active_creator_profile()
+        elif p_str and p_str.lower() not in ("none", "off"):
+            prof_obj = load_creator_profile(p_str)
+    elif isinstance(profile, dict):
+        prof_obj = dict(profile)
+    elif profile is None:
+        prof_obj = load_active_creator_profile()
+
     meta_for_size = dict(existing_meta)
     if aspect:
         meta_for_size["aspect"] = aspect
@@ -789,7 +943,11 @@ def generate_style_previews(
         meta_for_size.pop("height", None)
     cw, ch, is_portrait = resolve_canvas_size(meta_for_size)
     aspect_label = "9:16 竖屏" if is_portrait else "16:9 横屏"
-    brand_str = brand if brand is not None else str(existing_meta.get("brand") or proj.name.upper())
+    brand_str = (
+        brand
+        if brand is not None
+        else str((prof_obj or {}).get("brand") or existing_meta.get("brand") or proj.name.upper())
+    )
 
     # 加载真实出镜帧与人脸构图
     src_frame, src_w, src_h = _load_presenter_frame(proj)
@@ -806,48 +964,83 @@ def generate_style_previews(
 
     snippets = extract_script_snippets(proj, text_override=text_override)
 
-    # 组装候选风格列表（支持 --themes 与 --styles 两种入口，每个主题同时输出亮/暗双极性）
-    chosen = themes if themes is not None else styles
-    req_styles = list(chosen) if chosen else list(DEFAULT_LOOKDEV_STYLES)
-    if "all" in req_styles:
-        req_styles = list(STYLE_PRESETS.keys())
-
+    # 组装候选风格列表（支持内置 10 套、自定义收藏库、48 套影像艺术史编译风、基因混搭裂变与个人指纹压印）
     options: list[dict[str, Any]] = []
     codes = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-    for key in req_styles:
-        if key not in STYLE_PRESETS:
-            continue
-        preset = dict(STYLE_PRESETS[key])
-        preset["key"] = key
-        preset["code"] = codes[len(options)]
-        options.append(preset)
+    if remix_from:
+        remixed = remix_themes(remix_from, count=max(2, min(8, int(remix_count))), seed=proj.name, profile=prof_obj)
+        for rm in remixed:
+            options.append(_option_from_style_def(rm["id"], rm, codes[len(options)], profile=None))
+    elif smart_mix and themes is None and not styles:
+        sample_txt = text_override or " ".join(
+            [snippets.get("hook_title", ""), snippets.get("sample_subtitle", ""), *(snippets.get("bullets") or [])]
+        )
+        options = build_smart_lookdev_options(sample_txt, proj.name, profile=prof_obj, count=4)
+    else:
+        chosen = themes if themes is not None else styles
+        req_styles = list(chosen) if chosen else list(DEFAULT_LOOKDEV_STYLES)
+        if "all" in req_styles:
+            req_styles = list_all_themes(include_custom=True)
+        for key in req_styles:
+            if key in STYLE_PRESETS:
+                preset = dict(STYLE_PRESETS[key])
+                preset["key"] = key
+                preset["code"] = codes[len(options)]
+                if prof_obj:
+                    pm = apply_profile_to_meta({"aesthetic": key}, prof_obj)
+                    if pm.get("theme_overrides"):
+                        preset["theme_overrides"] = pm["theme_overrides"]
+                    if (pm.get("subtitle") or {}).get("style"):
+                        preset["subtitle_style"] = str(pm["subtitle"]["style"])
+                options.append(preset)
+            else:
+                custom_def = load_custom_style(key) or load_film_history_theme(key)
+                if custom_def is not None:
+                    options.append(_option_from_style_def(custom_def["id"], custom_def, codes[len(options)], profile=prof_obj))
 
     ref_analysis: dict[str, Any] | None = None
+    saved_ref_style: dict[str, Any] | None = None
     if ref_path:
-        ref_analysis = analyze_reference_style(ref_path, lookdev_dir)
-        base_key = ref_analysis["recommended_base_aesthetic"]
-        base_preset = dict(STYLE_PRESETS.get(base_key, STYLE_PRESETS["saas_violet"]))
-        pal = ref_analysis["palette"]
-        dom_theme = ref_analysis["dominant_theme"]
-        options.append(
-            {
-                "key": "ref_matched",
-                "code": codes[len(options)],
-                "name": "对标参考复刻风",
-                "tag": f"自动提取对标色 {pal['accent']} · 匹配 {base_key} ({dom_theme})",
-                "aesthetic": base_key,
-                "presenter_theme": dom_theme,
-                "graphic_theme": dom_theme,
-                "graphic_template": base_preset["graphic_template"],
-                "subtitle_style": ref_analysis["recommended_subtitle_style"],
-                "chrome": base_preset["chrome"],
-                "swatches": [pal["bg_dark"] if dom_theme == "dark" else pal["bg_light"], pal["accent_text"], pal["accent"]],
-                "palette": pal,
-            }
-        )
+        if save_ref_style:
+            saved_ref_style = save_style_from_reference(
+                ref_path,
+                style_id=save_ref_style,
+                label=save_ref_label or None,
+            )
+            ref_analysis = saved_ref_style.get("ref_analysis")
+            options.append(
+                _option_from_style_def(
+                    saved_ref_style["id"],
+                    saved_ref_style,
+                    codes[len(options)],
+                    profile=prof_obj,
+                )
+            )
+        else:
+            ref_analysis = analyze_reference_style(ref_path, lookdev_dir)
+            base_key = ref_analysis["recommended_base_aesthetic"]
+            base_preset = dict(STYLE_PRESETS.get(base_key, STYLE_PRESETS["saas_violet"]))
+            pal = ref_analysis["palette"]
+            dom_theme = ref_analysis["dominant_theme"]
+            options.append(
+                {
+                    "key": "ref_matched",
+                    "code": codes[len(options)],
+                    "name": "对标参考复刻风",
+                    "tag": f"自动提取对标色 {pal['accent']} · 匹配 {base_key} ({dom_theme})",
+                    "aesthetic": base_key,
+                    "presenter_theme": dom_theme,
+                    "graphic_theme": dom_theme,
+                    "graphic_template": base_preset["graphic_template"],
+                    "subtitle_style": ref_analysis["recommended_subtitle_style"],
+                    "chrome": base_preset["chrome"],
+                    "swatches": [pal["bg_dark"] if dom_theme == "dark" else pal["bg_light"], pal["accent_text"], pal["accent"]],
+                    "palette": pal,
+                }
+            )
 
     if not options:
-        raise ValueError(f"未匹配到有效风格预设，可选值: {', '.join(STYLE_PRESETS.keys())}")
+        raise ValueError(f"未匹配到有效风格预设，可选值: {', '.join(list_all_themes(include_custom=True))}")
 
     # 单浏览器实例高速渲染全部候选方案（每个方案 2 帧）
     css_paths, js_paths = resolve_stage_plugins(proj, {"meta": existing_meta})
@@ -942,6 +1135,8 @@ def generate_style_previews(
         "canvas": {"width": cw, "height": ch},
         "snippets": snippets,
         "ref_analysis": ref_analysis,
+        "saved_ref_style": saved_ref_style["id"] if saved_ref_style else None,
+        "profile": prof_obj.get("id") if prof_obj else None,
         "style_preview_jpg": str(grid_jpg),
         "style_preview_html": str(preview_html),
         "options": rendered_options,

@@ -471,24 +471,96 @@ def _deep_merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
 
 
 def list_themes() -> list[str]:
-    """Return all registered theme IDs in canonical order."""
+    """Return all 10 built-in theme IDs in canonical order."""
     return list(THEMES.keys())
+
+
+def list_all_themes(include_custom: bool = True, include_film_history: bool = False) -> list[str]:
+    """Return built-in theme IDs plus optional persisted custom/remixed and film-history styles."""
+    ids = list(THEMES.keys())
+    if include_custom:
+        try:
+            from .visual_library import list_custom_styles
+
+            for cid in list_custom_styles().keys():
+                if cid not in ids:
+                    ids.append(cid)
+        except Exception:
+            pass
+    if include_film_history:
+        try:
+            from .visual_library import list_film_history_style_ids
+
+            for fid in list_film_history_style_ids():
+                if fid not in ids:
+                    ids.append(fid)
+        except Exception:
+            pass
+    return ids
 
 
 def get_theme(theme_id: str, overrides: dict[str, Any] | None = None) -> dict[str, Any]:
     """Return a deep-copied theme definition, merging optional ``meta.theme_overrides``.
 
+    Supports built-in 10 themes, custom/remixed styles in ``assets/visual_library/custom_styles/``,
+    and all 48+ film-history styles compiled on-the-fly with WCAG contrast guard.
     Unknown or empty ``theme_id`` safely falls back to ``saas_violet``.
     """
     tid = str(theme_id or "").strip().lower()
-    if tid not in THEMES:
-        tid = DEFAULT_THEME_ID
-    base = copy.deepcopy(THEMES[tid])
-    base["id"] = tid
+    if tid in THEMES:
+        base = copy.deepcopy(THEMES[tid])
+        base["id"] = tid
+    else:
+        custom_def: dict[str, Any] | None = None
+        if tid:
+            try:
+                from .visual_library import load_custom_style, load_film_history_theme
+
+                custom_def = load_custom_style(tid)
+                if custom_def is None:
+                    custom_def = load_film_history_theme(tid)
+            except Exception:
+                custom_def = None
+        if custom_def is not None:
+            base = copy.deepcopy(custom_def)
+            base["id"] = str(custom_def.get("id") or tid)
+        else:
+            tid = DEFAULT_THEME_ID
+            base = copy.deepcopy(THEMES[tid])
+            base["id"] = tid
     if isinstance(overrides, dict) and overrides:
         base = _deep_merge(base, overrides)
-        base["id"] = tid
+        base["id"] = base.get("id") or tid
     return base
+
+
+def resolve_stage_theme_binding(
+    theme_id: str,
+    overrides: dict[str, Any] | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """Resolve any built-in or custom style into ``(builtin_aesthetic_id, merged_theme_overrides)``.
+
+    Ensures ``templates/stage.html`` and ``vibe/vibe_kit.js`` render unlimited custom/remixed styles
+    with zero static CSS bloat.
+    """
+    tid = str(theme_id or "").strip().lower()
+    if tid in THEMES:
+        return tid, copy.deepcopy(overrides) if isinstance(overrides, dict) else {}
+    th = get_theme(tid)
+    base_aes = str(th.get("base_aesthetic") or DEFAULT_THEME_ID).strip().lower()
+    if base_aes not in THEMES:
+        base_aes = DEFAULT_THEME_ID
+    merged_ov: dict[str, Any] = {
+        "light": copy.deepcopy(th["light"]),
+        "dark": copy.deepcopy(th["dark"]),
+        "surface": copy.deepcopy(th.get("surface") or {}),
+        "type": copy.deepcopy(th.get("type") or {}),
+        "motion_feel": th.get("motion_feel", "snappy"),
+        "radius": copy.deepcopy(th.get("radius") or {}),
+    }
+    if isinstance(overrides, dict) and overrides:
+        merged_ov = _deep_merge(merged_ov, overrides)
+    return base_aes, merged_ov
 
 
 def get_tokens(

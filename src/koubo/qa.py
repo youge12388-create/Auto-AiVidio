@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import base64
+import concurrent.futures
 import copy
 import html
 import json
@@ -61,9 +62,9 @@ _KNOWN_AESTHETIC_THEMES = {
 
 def _known_themes_set() -> set[str]:
     try:
-        from .themes import list_themes  # type: ignore[import-not-found]
+        from .themes import list_all_themes  # type: ignore[import-not-found]
 
-        return set(list_themes()) | _KNOWN_AESTHETIC_THEMES
+        return set(list_all_themes(include_custom=True)) | _KNOWN_AESTHETIC_THEMES
     except Exception:
         return set(_KNOWN_AESTHETIC_THEMES)
 
@@ -109,7 +110,7 @@ def _check_item(check_id: str, category: str, severity: str, detail: str, fix_hi
 def _volume_stats(path: Path) -> dict[str, float | None]:
     ffmpeg_bin, _ = resolve_ffmpeg_binaries()
     proc = subprocess.run(
-        [ffmpeg_bin, "-hide_banner", "-i", str(path), "-af", "volumedetect", "-f", "null", "-"],
+        [ffmpeg_bin, "-hide_banner", "-vn", "-i", str(path), "-af", "volumedetect", "-f", "null", "-"],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -130,7 +131,7 @@ def _volume_stats(path: Path) -> dict[str, float | None]:
 def _max_silence_gap(path: Path, noise_db: str = "-48dB") -> float:
     ffmpeg_bin, _ = resolve_ffmpeg_binaries()
     proc = subprocess.run(
-        [ffmpeg_bin, "-hide_banner", "-i", str(path), "-af", f"silencedetect=noise={noise_db}:d=1.2", "-f", "null", "-"],
+        [ffmpeg_bin, "-hide_banner", "-vn", "-i", str(path), "-af", f"silencedetect=noise={noise_db}:d=1.2", "-f", "null", "-"],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -142,6 +143,43 @@ def _max_silence_gap(path: Path, noise_db: str = "-48dB") -> float:
         if m:
             max_dur = max(max_dur, float(m.group(1)))
     return round(max_dur, 2)
+
+
+def _volume_and_silence_stats(path: Path, noise_db: str = "-48dB") -> tuple[dict[str, float | None], float]:
+    """单次纯音频解码同步提取音量与最长静音时长，避免重复全片解码。"""
+    ffmpeg_bin, _ = resolve_ffmpeg_binaries()
+    proc = subprocess.run(
+        [
+            ffmpeg_bin,
+            "-hide_banner",
+            "-vn",
+            "-i",
+            str(path),
+            "-af",
+            f"volumedetect,silencedetect=noise={noise_db}:d=1.2",
+            "-f",
+            "null",
+            "-",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    mean_v = None
+    max_v = None
+    max_dur = 0.0
+    for line in (proc.stderr or "").splitlines():
+        m1 = re.search(r"mean_volume:\s*(-?[0-9.]+)\s*dB", line)
+        if m1:
+            mean_v = float(m1.group(1))
+        m2 = re.search(r"max_volume:\s*(-?[0-9.]+)\s*dB", line)
+        if m2:
+            max_v = float(m2.group(1))
+        ms = re.search(r"silence_duration:\s*([0-9.]+)", line)
+        if ms:
+            max_dur = max(max_dur, float(ms.group(1)))
+    return {"mean_db": mean_v, "max_db": max_v}, round(max_dur, 2)
 
 
 def _luma_at(path: Path, at: float) -> float | None:
@@ -179,19 +217,21 @@ def _luma_at(path: Path, at: float) -> float | None:
 
 def _sample_frame_luma(path: Path, duration: float) -> dict[str, float]:
     out: dict[str, float] = {}
-    for frac in _FRAME_POSITIONS:
-        at = duration * frac
-        luma = _luma_at(path, at)
-        if luma is None:
-            continue
-        if luma < _BLACK_YAVG:
-            for confirm_at in (min(at + _CONFIRM_AFTER, duration - 0.1), max(0.0, at - _CONFIRM_AFTER)):
-                c = _luma_at(path, confirm_at)
-                if c is not None:
-                    luma = max(luma, c)
-                if luma >= _BLACK_YAVG:
-                    break
-        out[f"{int(round(frac * 100))}%"] = round(luma, 1)
+    targets = [(frac, duration * frac) for frac in _FRAME_POSITIONS]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(_FRAME_POSITIONS)) as pool:
+        futs = [(frac, at, pool.submit(_luma_at, path, at)) for frac, at in targets]
+        for frac, at, fut in futs:
+            luma = fut.result()
+            if luma is None:
+                continue
+            if luma < _BLACK_YAVG:
+                for confirm_at in (min(at + _CONFIRM_AFTER, duration - 0.1), max(0.0, at - _CONFIRM_AFTER)):
+                    c = _luma_at(path, confirm_at)
+                    if c is not None:
+                        luma = max(luma, c)
+                    if luma >= _BLACK_YAVG:
+                        break
+            out[f"{int(round(frac * 100))}%"] = round(luma, 1)
     return out
 
 
@@ -640,11 +680,15 @@ def run_qa_audit(
     else:
         checks.append(_check_item("template_diversity", "anti_template", "pass", f"视觉组件类型丰富：{len(unique_tpls)} 种非同质化场景"))
 
-    # 短片防“特效大杂烩”视觉收束门禁（避免 40 秒硬塞 12 种毫无统一感的特效；允许 meta.visual_restraint='free' 放开）
+    # 短片防“特效大杂烩”视觉收束门禁（避免 40 秒硬塞 12 种毫无统一感的特效；
+    # 若开启 meta.motion_boost='engaging'/'high'（三层混合制基本达标下多加动效配合吸睛），适度放宽上限）
     restraint_mode = str(meta.get("visual_restraint") or "").strip().lower()
+    motion_boost_mode = str(meta.get("motion_boost") or "standard").strip().lower()
+    metrics["motion_boost"] = motion_boost_mode
     pacing_meta = str(meta.get("pacing") or (storyboard.get("audio") or {}).get("sfx_policy") or "rich").strip().lower()
     if 15.0 <= duration < 60.0 and pacing_meta not in ("ultra", "max") and restraint_mode not in ("free", "off", "none"):
-        max_coherent_tpls = max(7, int(round(duration / 5.5)))
+        boost_allowance = 3 if motion_boost_mode in ("engaging", "high") else 0
+        max_coherent_tpls = max(7, int(round(duration / 5.5))) + boost_allowance
         if len(unique_tpls) > max_coherent_tpls:
             checks.append(_check_item(
                 "visual_restraint",
@@ -654,7 +698,8 @@ def run_qa_audit(
                 "保持同主题视觉质感统一；若每镜语义完全不同，可适度复用核心组件或设 meta.visual_restraint='free'",
             ))
         else:
-            checks.append(_check_item("visual_restraint", "anti_template", "pass", f"短片视觉语言克制统一（{len(unique_tpls)} 种组件）"))
+            boost_note = f"，motion_boost={motion_boost_mode}" if boost_allowance else ""
+            checks.append(_check_item("visual_restraint", "anti_template", "pass", f"短片视觉语言统一且动效层次饱满（{len(unique_tpls)} 种组件{boost_note}）"))
 
     if tpls:
         top_tpl, top_cnt = tpl_counts.most_common(1)[0]
@@ -1309,8 +1354,7 @@ def run_qa_audit(
             if not finfo["has_audio"]:
                 checks.append(_check_item("final_audio", "audio", "fail", "成片缺少音轨"))
             else:
-                vol = _volume_stats(final_mp4)
-                max_gap = _max_silence_gap(final_mp4)
+                vol, max_gap = _volume_and_silence_stats(final_mp4)
                 metrics["audio_volume"] = vol
                 metrics["max_silence_gap"] = max_gap
                 mean_db, max_db = vol["mean_db"], vol["max_db"]

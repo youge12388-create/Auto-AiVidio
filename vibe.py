@@ -16,12 +16,14 @@ from __future__ import annotations
 
 import argparse
 import base64
+import concurrent.futures
 import json
 import math
 import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import wave
 from pathlib import Path
@@ -374,10 +376,26 @@ def _build_vignette_mask(w: int, h: int) -> np.ndarray:
     return np.clip(1.0 - 0.52 * np.clip(r2, 0.0, 1.5), 0.32, 1.0)[..., None]
 
 
+_VIBE_ALPHA_F32_LUT = np.arange(256, dtype=np.float32) / 255.0
+_VIBE_INV_ALPHA_F32_LUT = 1.0 - _VIBE_ALPHA_F32_LUT
+
+
 def _over_bgra(dst_bgr: np.ndarray, src_bgra: np.ndarray) -> np.ndarray:
-    alpha = (src_bgra[..., 3:4].astype(np.float32)) * (1.0 / 255.0)
-    out = src_bgra[..., :3].astype(np.float32) * alpha + dst_bgr.astype(np.float32) * (1.0 - alpha)
-    return np.clip(out, 0, 255).astype(np.uint8)
+    a_ch = src_bgra[:, :, 3]
+    nz = cv2.findNonZero(a_ch)
+    if nz is None:
+        return dst_bgr
+    rx, ry, rw, rh = cv2.boundingRect(nz)
+    if rw <= 0 or rh <= 0:
+        return dst_bgr
+    a_roi = np.ascontiguousarray(a_ch[ry : ry + rh, rx : rx + rw])
+    fg_roi = np.ascontiguousarray(src_bgra[ry : ry + rh, rx : rx + rw, :3])
+    bg_roi = np.ascontiguousarray(dst_bgr[ry : ry + rh, rx : rx + rw])
+    w1 = cv2.LUT(a_roi, _VIBE_ALPHA_F32_LUT)
+    w2 = cv2.LUT(a_roi, _VIBE_INV_ALPHA_F32_LUT)
+    out = dst_bgr.copy()
+    out[ry : ry + rh, rx : rx + rw] = cv2.blendLinear(fg_roi, bg_roi, w1, w2)
+    return out
 
 
 def _decode_png_bgra(png_bytes: bytes) -> np.ndarray:
@@ -390,12 +408,17 @@ def _decode_png_bgra(png_bytes: bytes) -> np.ndarray:
 
 
 def _capture_full_bgr(cdp) -> np.ndarray:
-    res = cdp.send("Page.captureScreenshot", {"format": "jpeg", "quality": 96})
+    res = cdp.send("Page.captureScreenshot", {"format": "jpeg", "quality": 96, "optimizeForSpeed": True})
     raw = base64.b64decode(res["data"])
     arr = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
     if arr is None:
         raise RuntimeError("Failed to decode CDP JPEG screenshot")
     return arr
+
+
+def _capture_alpha_bgra(cdp) -> np.ndarray:
+    res = cdp.send("Page.captureScreenshot", {"format": "png", "optimizeForSpeed": True})
+    return _decode_png_bgra(base64.b64decode(res["data"]))
 
 
 def _build_subtitle_cache(page, subtitles: list[dict[str, Any]], out_w: int, out_h: int) -> list[dict[str, Any]]:
@@ -491,8 +514,9 @@ def _compose_ar_frame(
     bg = pres
     if bg_dim > 0.005:
         dim_factor = 1.0 - bg_dim * 0.44
-        bg_f = pres.astype(np.float32) * (dim_factor * (1.0 - bg_dim * 0.35 + bg_dim * 0.35 * vignette))
-        bg = np.clip(bg_f, 0, 255).astype(np.uint8)
+        vig_scale = np.clip(dim_factor * (1.0 - bg_dim * 0.35 + bg_dim * 0.35 * vignette[:, :, 0]), 0.0, 1.0)
+        vig_u8 = cv2.cvtColor(np.clip(np.round(vig_scale * 255.0), 0, 255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
+        bg = cv2.multiply(pres, vig_u8, scale=1.0 / 255.0, dtype=cv2.CV_8U)
 
     if pass_mode == "front_only" or matte_gray is None:
         comp = bg
@@ -509,9 +533,9 @@ def _compose_ar_frame(
         comp = _over_bgra(comp, back_bgra)
 
     matte_rs = _apply_camera_and_resize(matte_gray, out_w, out_h, scale, tx, ty)
-    a_fg = (matte_rs.astype(np.float32) * (1.0 / 255.0))[..., None]
-    comp_f = pres.astype(np.float32) * a_fg + comp.astype(np.float32) * (1.0 - a_fg)
-    comp = np.clip(comp_f, 0, 255).astype(np.uint8)
+    w1_fg = cv2.LUT(matte_rs, _VIBE_ALPHA_F32_LUT)
+    w2_bg = cv2.LUT(matte_rs, _VIBE_INV_ALPHA_F32_LUT)
+    comp = cv2.blendLinear(np.ascontiguousarray(pres), np.ascontiguousarray(comp), w1_fg, w2_bg)
 
     if front_bgra is not None:
         comp = _over_bgra(comp, front_bgra)
@@ -568,6 +592,7 @@ def _open_stage_page(pw, proj: Path, out_w: int, out_h: int, *, external_sub: bo
     context.add_init_script(init_js)
     page = context.new_page()
     cdp = context.new_cdp_session(page)
+    cdp.send("Emulation.setDefaultBackgroundColorOverride", {"color": {"r": 0, "g": 0, "b": 0, "a": 0}})
     errors: list[str] = []
     page.on("pageerror", lambda exc: errors.append(str(exc)))
     page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
@@ -590,15 +615,15 @@ def _capture_passes(page, cdp, t: float, pm: str):
         full_bgr = _capture_full_bgr(cdp)
     elif pm == "front_only":
         page.evaluate("(t) => window.__vibeRender(t, 'front')", float(t))
-        front_bgra = _decode_png_bgra(page.screenshot(type="png", omit_background=True))
+        front_bgra = _capture_alpha_bgra(cdp)
     elif pm == "back_only":
         page.evaluate("(t) => window.__vibeRender(t, 'back')", float(t))
-        back_bgra = _decode_png_bgra(page.screenshot(type="png", omit_background=True))
+        back_bgra = _capture_alpha_bgra(cdp)
     elif pm == "sandwich":
         page.evaluate("(t) => window.__vibeRender(t, 'back')", float(t))
-        back_bgra = _decode_png_bgra(page.screenshot(type="png", omit_background=True))
+        back_bgra = _capture_alpha_bgra(cdp)
         page.evaluate("(t) => window.__vibeRender(t, 'front')", float(t))
-        front_bgra = _decode_png_bgra(page.screenshot(type="png", omit_background=True))
+        front_bgra = _capture_alpha_bgra(cdp)
     return back_bgra, front_bgra, full_bgr
 
 
@@ -1045,6 +1070,7 @@ def _render_frame_shard(
     out_h: int,
     use_cpu: bool,
     shard_tag: str = "",
+    meta_out: Path | None = None,
 ) -> dict[str, Any]:
     cap = cv2.VideoCapture(str(inp))
     src_fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
@@ -1078,9 +1104,13 @@ def _render_frame_shard(
         return cur_pres_bgr, cur_matte_gray
 
     ffmpeg_bin, _ = resolve_ffmpeg_binaries()
-    enc_args = ["-c:v", "h264_nvenc", "-preset", "p5", "-cq", "18", "-pix_fmt", "yuv420p"]
     if use_cpu:
         enc_args = ["-c:v", "libx264", "-preset", "medium", "-crf", "17", "-pix_fmt", "yuv420p"]
+    else:
+        from koubo.compose import _resolve_h264_encoder
+
+        _, detected_args = _resolve_h264_encoder(ffmpeg_bin, fast=False)
+        enc_args = [*detected_args, "-pix_fmt", "yuv420p"]
 
     ff_proc = subprocess.Popen(
         [
@@ -1091,6 +1121,7 @@ def _render_frame_shard(
             str(out_mp4),
         ],
         stdin=subprocess.PIPE,
+        bufsize=1024 * 1024 * 8,
     )
     vignette = _build_vignette_mask(out_w, out_h)
     t0 = time.perf_counter()
@@ -1100,6 +1131,11 @@ def _render_frame_shard(
         browser, page, cdp, film_meta = _open_stage_page(
             pw, proj, out_w, out_h, external_sub=True, fps=int(round(out_fps))
         )
+        if meta_out is not None:
+            meta_out.parent.mkdir(parents=True, exist_ok=True)
+            tmp_m = meta_out.with_suffix(".tmp")
+            tmp_m.write_text(json.dumps(film_meta, ensure_ascii=False), encoding="utf-8")
+            tmp_m.replace(meta_out)
         try:
             sub_cache = _build_subtitle_cache(page, film_meta.get("subtitles") or [], out_w, out_h)
             times = [i / out_fps for i in range(start_frame, end_frame)]
@@ -1118,7 +1154,7 @@ def _render_frame_shard(
                     t=t, sub_cache=sub_cache,
                 )
                 assert ff_proc.stdin is not None
-                ff_proc.stdin.write(comp.tobytes())
+                ff_proc.stdin.write(memoryview(np.ascontiguousarray(comp)))
 
                 if (local_i + 1) % max(1, int(out_fps * 2)) == 0 or local_i == count - 1:
                     elapsed = time.perf_counter() - t0
@@ -1179,14 +1215,14 @@ def cmd_render(args: argparse.Namespace) -> None:
     # Worker shard mode (invoked internally by parent parallel orchestrator)
     if is_shard:
         s_str, e_str = args.frame_range.split(":")
+        meta_out_p = Path(args.meta_out) if args.meta_out else None
         meta = _render_frame_shard(
             proj, inp, matte_path, Path(args.shard_out),
             start_frame=int(s_str), end_frame=int(e_str),
             out_fps=out_fps, out_w=out_w, out_h=out_h,
             use_cpu=args.cpu, shard_tag=f"shard {s_str}-{e_str}",
+            meta_out=meta_out_p,
         )
-        if args.meta_out:
-            Path(args.meta_out).write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
         return
 
     t0 = time.perf_counter()
@@ -1197,7 +1233,9 @@ def cmd_render(args: argparse.Namespace) -> None:
 
     ffmpeg_bin, _ = resolve_ffmpeg_binaries()
     video_only = out_dir / "_video_silent.mp4"
+    master_wav = out_dir / "master_audio.wav"
     film_meta: dict[str, Any] = {}
+    audio_rendered = False
 
     if workers == 1:
         film_meta = _render_frame_shard(
@@ -1210,6 +1248,8 @@ def cmd_render(args: argparse.Namespace) -> None:
         shards_dir = proj / "cache" / "shards"
         shards_dir.mkdir(parents=True, exist_ok=True)
         meta_json = shards_dir / "film_meta.json"
+        if meta_json.is_file():
+            meta_json.unlink()
         chunk = math.ceil(total_frames / workers)
         procs: list[tuple[subprocess.Popen, Path]] = []
         for w_idx in range(workers):
@@ -1234,15 +1274,41 @@ def cmd_render(args: argparse.Namespace) -> None:
                 cmd.append("--cpu")
             procs.append((subprocess.Popen(cmd), shard_mp4))
 
+        # 父进程等待 shard_00 写出 film_meta.json 后，与渲染子进程并发执行音频母带处理
+        audio_pool: concurrent.futures.ThreadPoolExecutor | None = None
+        audio_fut: concurrent.futures.Future[Path] | None = None
         shard_files: list[Path] = []
-        for p, sp in procs:
-            rc = p.wait()
-            if rc != 0:
-                raise RuntimeError(f"Render worker failed (exit {rc}) for {sp}")
-            shard_files.append(sp)
+        try:
+            for p, sp in procs:
+                while p.poll() is None:
+                    if audio_fut is None and meta_json.is_file():
+                        try:
+                            film_meta = json.loads(meta_json.read_text(encoding="utf-8"))
+                            audio_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+                            audio_fut = audio_pool.submit(
+                                _render_audio_master,
+                                inp,
+                                duration,
+                                film_meta.get("meta") or {},
+                                film_meta.get("sfx") or [],
+                                master_wav,
+                                proj=proj,
+                            )
+                        except Exception:
+                            pass
+                    time.sleep(0.15)
+                if p.returncode != 0:
+                    raise RuntimeError(f"Render worker failed (exit {p.returncode}) for {sp}")
+                shard_files.append(sp)
 
-        if meta_json.is_file():
-            film_meta = json.loads(meta_json.read_text(encoding="utf-8"))
+            if meta_json.is_file() and not film_meta:
+                film_meta = json.loads(meta_json.read_text(encoding="utf-8"))
+            if audio_fut is not None:
+                audio_fut.result()
+                audio_rendered = True
+        finally:
+            if audio_pool is not None:
+                audio_pool.shutdown(wait=True)
 
         concat_txt = shards_dir / "concat.txt"
         concat_txt.write_text(
@@ -1256,8 +1322,8 @@ def cmd_render(args: argparse.Namespace) -> None:
         ])
 
     # Master audio & mux final MP4
-    master_wav = out_dir / "master_audio.wav"
-    _render_audio_master(inp, duration, film_meta.get("meta") or {}, film_meta.get("sfx") or [], master_wav, proj=proj)
+    if not audio_rendered:
+        _render_audio_master(inp, duration, film_meta.get("meta") or {}, film_meta.get("sfx") or [], master_wav, proj=proj)
 
     final_mp4 = out_dir / "final.mp4"
     subprocess.check_call([

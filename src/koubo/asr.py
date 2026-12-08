@@ -86,14 +86,15 @@ def _char_count(text: str) -> int:
 def _load_whisper_model(model_size: str = "small"):
     from faster_whisper import WhisperModel
 
+    cpu_threads = min(8, max(4, (os.cpu_count() or 4) // 2))
     try:
-        return WhisperModel(model_size, device="cpu", compute_type="int8")
+        return WhisperModel(model_size, device="cpu", compute_type="int8", cpu_threads=cpu_threads)
     except Exception as exc:
         if os.environ.get("HF_ENDPOINT"):
             raise
         print(f"直连 HuggingFace 下载模型失败 ({exc})，切换到 hf-mirror 重试...")
         os.environ["HF_ENDPOINT"] = "https://hf-mirror.com"
-        return WhisperModel(model_size, device="cpu", compute_type="int8")
+        return WhisperModel(model_size, device="cpu", compute_type="int8", cpu_threads=cpu_threads)
 
 
 def _build_subtitles_from_words(

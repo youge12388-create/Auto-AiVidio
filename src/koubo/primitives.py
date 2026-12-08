@@ -737,6 +737,62 @@ def record_project_primitives(
     return path
 
 
+def backfill_primitive_usage_ledger(
+    projects_dir: str | Path | None = None,
+    *,
+    ledger_path: str | Path | None = None,
+    max_entries: int = 30,
+) -> dict[str, Any]:
+    """扫描历史项目的 storyboard.json（按修改时间顺序），一次性回填跨片防撞脸动效账本。"""
+    proj_root = Path(projects_dir) if projects_dir is not None else (ROOT_DIR / "projects")
+    path = Path(ledger_path) if ledger_path else DEFAULT_USAGE_LEDGER_PATH
+    if not proj_root.is_dir():
+        return {"ledger_path": str(path), "scanned": 0, "recorded": 0, "projects": []}
+
+    sb_files: list[tuple[float, Path]] = []
+    for sb_fp in proj_root.glob("*/storyboard.json"):
+        try:
+            sb_files.append((sb_fp.stat().st_mtime, sb_fp))
+        except Exception:
+            continue
+    sb_files.sort(key=lambda x: (x[0], x[1].parent.name))
+
+    recorded_names: list[str] = []
+    for _, sb_fp in sb_files:
+        try:
+            sb = json.loads(sb_fp.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        scenes = sb.get("scenes") or []
+        tpls = [
+            str(s.get("template") or "").strip()
+            for s in scenes
+            if isinstance(s, dict)
+            and str(s.get("template") or "").strip()
+            and str(s.get("template") or "").strip() != "framed_media_callout"
+        ]
+        if not tpls:
+            continue
+        meta = sb.get("meta") or {}
+        record_project_primitives(
+            sb_fp.parent.name,
+            tpls,
+            ledger_path=path,
+            aesthetic=str(meta.get("style_id") or meta.get("aesthetic") or ""),
+            editing_style=str(meta.get("editing_style") or ""),
+            aspect=str(meta.get("aspect") or "16:9"),
+            max_entries=max_entries,
+        )
+        recorded_names.append(sb_fp.parent.name)
+
+    return {
+        "ledger_path": str(path),
+        "scanned": len(sb_files),
+        "recorded": len(recorded_names),
+        "projects": recorded_names,
+    }
+
+
 def _tie_jitter(seed_key: str, tpl_id: str) -> float:
     digest = hashlib.sha256(f"{seed_key}|{tpl_id}".encode("utf-8")).digest()
     val = int.from_bytes(digest[:2], "big") / 65535.0
@@ -762,6 +818,7 @@ def rank_primitives_for_slot(
     top_k: int = 3,
     allowed_ids: set[str] | None = None,
     catalog_titles: dict[str, str] | None = None,
+    motion_boost: str = "standard",
 ) -> dict[str, Any]:
     """在全部 64 套动效里平等打分选角，返回语义意图 + Top-K 排序候选与人话理由。"""
     intent = infer_sentence_intent(
@@ -779,7 +836,13 @@ def rank_primitives_for_slot(
     hist_map = cross_project_usage or {}
     is_portrait = str(aspect).strip() == "9:16"
     max_per_tpl = max(1, int(total_slots * 0.30)) if total_slots >= 4 else max(1, total_slots - 1)
-    high_energy_cap = max(1, int(round(total_slots * 0.16)))
+    boost = str(motion_boost or "standard").strip().lower()
+    if boost == "high":
+        high_energy_cap = max(3, int(round(total_slots * 0.42)))
+    elif boost == "engaging":
+        high_energy_cap = max(2, int(round(total_slots * 0.30)))
+    else:
+        high_energy_cap = max(1, int(round(total_slots * 0.16)))
 
     # 若外部未传标题映射，惰性读取 STAGE_EFFECT_CATALOG
     titles = catalog_titles
@@ -839,18 +902,31 @@ def rank_primitives_for_slot(
             if card["aspects"] in ("both", "16:9"):
                 score += 4.0
 
-        # 5. 时长与能量配额（尊重 80–90% 低能量基线与 ≥1s 阅读门槛）
+        # 5. 时长与能量配额（默认守住 80–90% 低能量基线；开启 motion_boost='engaging'/'high' 时在三层混合制前提下鼓励多加吸睛动效）
         if duration < card["min_hold_s"] - 0.3:
             score -= 10.0
-        if card["energy"] == energy_pref:
-            score += 6.0
-        elif card["energy"] == "high":
-            if high_energy_used >= high_energy_cap:
-                score -= 22.0
-            elif energy_pref == "low":
-                score -= 12.0
+        if boost in ("engaging", "high"):
+            if card["energy"] == "mid":
+                score += 7.5 if boost == "engaging" else 9.0
+                reasons.append("增强动效吸睛")
+            elif card["energy"] == "high":
+                if high_energy_used < high_energy_cap:
+                    score += 6.0 if boost == "engaging" else 10.0
+                    reasons.append("高能抓注意力")
+                else:
+                    score -= 16.0
+            elif card["energy"] == energy_pref:
+                score += 4.0
+        else:
+            if card["energy"] == energy_pref:
+                score += 6.0
+            elif card["energy"] == "high":
+                if high_energy_used >= high_energy_cap:
+                    score -= 22.0
+                elif energy_pref == "low":
+                    score -= 12.0
 
-        # 6. 新鲜度：片内复用与跨片撞脸扣分
+        # 6. 新鲜度：片内复用与跨片撞脸扣分 + 未用高定原语新鲜度加分
         in_vid_cnt = int(used_map.get(pid, 0))
         if in_vid_cnt >= max_per_tpl:
             score -= 45.0
@@ -859,7 +935,11 @@ def rank_primitives_for_slot(
 
         hist_w = float(hist_map.get(pid, 0.0))
         if hist_w > 0:
-            score -= min(28.0, hist_w * 12.0)
+            score -= min(34.0, hist_w * 15.0)
+        elif hist_map and in_vid_cnt == 0:
+            # 有跨片历史账本时，给近期未用过的冷门/高定原语清晰新鲜度加分，防止老面孔霸榜
+            score += 5.5
+            reasons.append("跨片新鲜优先")
 
         # 7. 极轻确定性扰动打破同分平局（不同项目种子自然分化）
         score += _tie_jitter(f"{seed_key}:{slot_idx}", pid)
@@ -893,6 +973,7 @@ def format_primitive_recommendations(
     project_name: str = "preview",
     top_k: int = 5,
     ledger_path: str | Path | None = None,
+    motion_boost: str = "standard",
 ) -> str:
     """输出紧凑可读的动效选角推荐（首选 + 备选 + 入选理由），供 CLI/Agent 按需查阅。"""
     hist = load_primitive_usage_history(ledger_path=ledger_path, exclude_project=project_name)
@@ -902,10 +983,12 @@ def format_primitive_recommendations(
         cross_project_usage=hist,
         seed_key=project_name,
         top_k=top_k,
+        motion_boost=motion_boost,
     )
     intent = res["intent"]
+    boost_tag = f" | 动效档位:{motion_boost}" if motion_boost != "standard" else ""
     lines = [
-        f"=== 64 套平等选角推荐（画幅 {aspect}）===",
+        f"=== 64 套平等选角推荐（画幅 {aspect}{boost_tag}）===",
         f"  句意判定: 语义={','.join(intent['semantics'])} | 画面需求={','.join(intent['needs'])} | 题材={','.join(intent['domains'])} | 能量={intent['energy_pref']}",
     ]
     for rank, item in enumerate(res["candidates"], start=1):

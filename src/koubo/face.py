@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import subprocess
 from pathlib import Path
@@ -153,14 +154,14 @@ def detect_face_in_image(
 
 
 def _sample_video_frames(video_path: Path, sample_ratios: tuple[float, ...]) -> list[tuple[float, np.ndarray]]:
-    """通过 FFmpeg 在视频的多个比例时间点抽取帧图像。"""
+    """通过 FFmpeg 在视频的多个比例时间点并行抽取帧图像。"""
     info = probe_video(video_path)
     duration = float(info.get("duration") or 0.0)
     if duration <= 0.05:
         return []
     ffmpeg_bin, _ = resolve_ffmpeg_binaries()
-    frames: list[tuple[float, np.ndarray]] = []
-    for ratio in sample_ratios:
+
+    def _grab_one(ratio: float) -> tuple[float, np.ndarray] | None:
         t = _clamp(duration * ratio, 0.05, max(0.05, duration - 0.05))
         cmd = [
             ffmpeg_bin,
@@ -183,9 +184,20 @@ def _sample_video_frames(video_path: Path, sample_ratios: tuple[float, ...]) -> 
             arr = np.frombuffer(res.stdout, dtype=np.uint8)
             img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
             if img is not None:
-                frames.append((round(t, 2), img))
+                return (round(t, 2), img)
         except Exception:
-            continue
+            return None
+        return None
+
+    if len(sample_ratios) <= 1:
+        hit = _grab_one(sample_ratios[0]) if sample_ratios else None
+        return [hit] if hit is not None else []
+
+    frames: list[tuple[float, np.ndarray]] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(5, len(sample_ratios))) as pool:
+        for res in pool.map(_grab_one, sample_ratios):
+            if res is not None:
+                frames.append(res)
     return frames
 
 
