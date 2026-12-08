@@ -111,8 +111,8 @@ class VisualLibraryAndAtlasTests(unittest.TestCase):
             self.assertTrue(delete_custom_style("unit_mix_style", styles_dir=td_path))
             self.assertIsNone(load_custom_style("unit_mix_style", styles_dir=td_path))
 
-        # Built-in 10 themes contract must remain intact
-        self.assertEqual(len(list_themes()), 10)
+        # Built-in 8 themes contract must remain intact
+        self.assertEqual(len(list_themes()), 8)
 
     def test_save_style_from_reference_image(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -229,7 +229,7 @@ class VisualLibraryAndAtlasTests(unittest.TestCase):
                 page.goto(out_html.resolve().as_uri(), wait_until="load")
 
                 # Tab 1: Styles + Remix Lab
-                self.assertGreaterEqual(page.locator("#styles-grid .card").count(), 10)
+                self.assertGreaterEqual(page.locator("#styles-grid .card").count(), 8)
                 self.assertEqual(page.locator("#remix-grid .card").count(), 9)
 
                 # Tab 2: Clay Motion Gallery & Live Stage Iframe + Skin Switch

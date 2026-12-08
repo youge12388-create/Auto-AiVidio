@@ -63,9 +63,9 @@ class FreshnessAndVisualPipelineTests(unittest.TestCase):
     def test_all_48_film_history_styles_compile_wcag_and_bind_stage(self) -> None:
         fh_ids = list_film_history_style_ids()
         self.assertGreaterEqual(len(fh_ids), 48)
-        self.assertEqual(len(list_themes()), 10)
+        self.assertEqual(len(list_themes()), 8)
         all_with_fh = list_all_themes(include_custom=True, include_film_history=True)
-        self.assertGreaterEqual(len(all_with_fh), 58)
+        self.assertGreaterEqual(len(all_with_fh), 56)
 
         for fid in fh_ids:
             th = get_theme(fid)

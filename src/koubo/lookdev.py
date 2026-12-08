@@ -56,16 +56,14 @@ from .visual_library import (
 # 注意：下表 graphic_template 仅作为前置看图定调时的单张配色/字体演示卡，绝不代表主题与动效绑定；
 # 正式分镜中全部 64 套动效按内容句意平等选角，均可套用任意 10 套主题色板。
 _THEME_LOOKDEV_DEFAULTS: dict[str, dict[str, str]] = {
-    "saas_violet": {"tag": "AI 工具 / 方法论 / 效率实录", "graphic_template": "saas_hero_metric", "chrome": "default"},
+    "saas_violet": {"tag": "AI 工具 / 方法论 / 招牌白紫高定", "graphic_template": "saas_hero_metric", "chrome": "default"},
     "editorial_mono": {"tag": "深度评论 / 观点杂志 / 社论朱砂", "graphic_template": "editorial_stat_sheet", "chrome": "default"},
-    "wallstreet_gold": {"tag": "财经宏观 / 商业算账 / ROI 研判", "graphic_template": "editorial_stat_sheet", "chrome": "default"},
-    "cinema_atelier": {"tag": "人物故事 / 造物纪录 / 无顶栏电影风", "graphic_template": "atelier_title_plate", "chrome": "none"},
-    "cyber_prism": {"tag": "3D 动效 / 硬核工程 / 开发者架构", "graphic_template": "kinetic_stamp_pop", "chrome": "default"},
-    "gallery_white": {"tag": "瑞士画廊 / AI 周报 / 资讯速递", "graphic_template": "kinetic_stamp_pop", "chrome": "default"},
-    "archival_paper": {"tag": "档案纸 / 浓缩咖啡馆 / 科普人文", "graphic_template": "editorial_stat_sheet", "chrome": "default"},
-    "midnight_blueprint": {"tag": "午夜蓝图 / 极客炫技 / 系统工程", "graphic_template": "card_stack_3d", "chrome": "default"},
-    "porcelain_jade": {"tag": "青瓷玉润 / 开源发布 / 独立产品", "graphic_template": "asymmetric_focus_morph", "chrome": "default"},
-    "warm_studio": {"tag": "暖纸手账 / 教程分享 / 生活方式", "graphic_template": "card_flip_reveal", "chrome": "default"},
+    "wallstreet_gold": {"tag": "财经宏观 / 商业算账 / 黑金研报", "graphic_template": "editorial_stat_sheet", "chrome": "default"},
+    "cyber_prism": {"tag": "3D 动效 / 硬核工程 / 深海棱镜", "graphic_template": "saas_hero_metric", "chrome": "default"},
+    "gallery_white": {"tag": "瑞士画廊 / AI 效率 / 极简白蓝", "graphic_template": "kinetic_stamp_pop", "chrome": "default"},
+    "archival_paper": {"tag": "档案纸 / 人文科普 / 纸质社论", "graphic_template": "editorial_stat_sheet", "chrome": "default"},
+    "midnight_blueprint": {"tag": "午夜蓝图 / 系统工程 / 精密对比", "graphic_template": "saas_hero_metric", "chrome": "default"},
+    "warm_studio": {"tag": "暖纸手账 / 教程分享 / 生活方式", "graphic_template": "editorial_stat_sheet", "chrome": "default"},
 }
 
 
@@ -76,7 +74,7 @@ def _build_style_presets() -> dict[str, dict[str, Any]]:
         lt = get_tokens(tid, "light")
         dk = get_tokens(tid, "dark")
         meta_cfg = _THEME_LOOKDEV_DEFAULTS.get(tid, {})
-        sub_style = "cinema" if tid == "cinema_atelier" else str(th.get("subtitle") or "capsule_dark")
+        sub_style = str(th.get("subtitle") or "capsule_dark")
         presets[tid] = {
             "name": th["label"],
             "tag": meta_cfg.get("tag") or " / ".join(th.get("genre_refs") or []),
@@ -84,7 +82,7 @@ def _build_style_presets() -> dict[str, dict[str, Any]]:
             # Render BOTH light (left frame) and dark (right frame) polarities per Blueprint §3.4 C-9
             "presenter_theme": "light",
             "graphic_theme": "dark",
-            "graphic_template": meta_cfg.get("graphic_template", "kinetic_stamp_pop"),
+            "graphic_template": meta_cfg.get("graphic_template", "saas_hero_metric"),
             "subtitle_style": sub_style,
             "chrome": meta_cfg.get("chrome", "default"),
             "swatches": [lt["bg"], dk["bg"], lt["accent"], dk["accent"]],
@@ -94,7 +92,37 @@ def _build_style_presets() -> dict[str, dict[str, Any]]:
 
 STYLE_PRESETS: dict[str, dict[str, Any]] = _build_style_presets()
 
-DEFAULT_LOOKDEV_STYLES = ["saas_violet", "editorial_mono", "archival_paper", "midnight_blueprint"]
+DEFAULT_LOOKDEV_STYLES = [
+    "saas_violet",
+    "midnight_blueprint",
+    "gallery_white",
+    "cyber_prism",
+    "editorial_mono",
+    "wallstreet_gold",
+]
+
+# 智能推荐默认过滤偏绿/土黄/老旧复古色系皮肤，确保预演图现代高定且色系拉开差距
+_SMART_EXCLUDE_FH_IDS = {
+    "fh_01_daguerreotype",
+    "fh_03_wet_plate",
+    "fh_04_pictorialism",
+    "fh_06_ukiyoe",
+    "fh_10_art_deco",
+    "fh_12_technicolor",
+    "fh_15_kodachrome_64",
+    "fh_17_new_hollywood_70s",
+    "fh_18_polaroid_sx70",
+    "fh_19_wong_kar_wai",
+    "fh_26_villeneuve_monolith",
+    "fh_30_acid_graphics",
+    "fh_34_glassmorphism_bento",
+    "fh_35_blueprint_telemetry",
+    "fh_36_kinetic_brutalist_paper",
+    "fh_38_tactile_scrapbook",
+    "fh_39_song_celadon",
+    "fh_41_dunhuang_mineral",
+    "fh_48_macro_phantom",
+}
 
 _METRIC_RE = re.compile(
     r"([¥$￥]?\d+(?:\.\d+)?\s*(?:%|倍|x|X|×|万|亿|小时|分钟|秒|个|套|步|天|年|H|h|K|k|M)?)"
@@ -137,31 +165,37 @@ def extract_script_snippets(
 
     full_text = " ".join(lines)
 
-    # 1. 开场主标：优先找前 8 条里信息密度最高的一句
-    hook_title = "三步搞定高质感口播精剪"
-    for ln in lines[:10]:
+    # 拆成适合短句提炼的分句列表（优先按句末标点，过长句子再按逗号拆分）
+    clauses: list[str] = []
+    for ln in lines:
+        if len(ln) > 18:
+            parts = [p.strip() for p in re.split(r"[，,、]+", ln) if p.strip()]
+            clauses.extend(parts)
+        else:
+            clauses.append(ln)
+
+    # 1. 开场主标：优先找前 8 条里长度干练、无需省略号截断的句子
+    hook_title = "AI 实战效率升级"
+    for ln in (clauses[:12] + lines[:10]):
         core = _FILLER_PREFIX_RE.sub("", ln).strip()
-        if 6 <= len(core) <= 22:
+        if 6 <= len(core) <= 16:
             hook_title = core
             break
     else:
         if lines:
-            hook_title = _trim_text(_FILLER_PREFIX_RE.sub("", lines[0]) or lines[0], 18)
+            hook_title = _trim_text(_FILLER_PREFIX_RE.sub("", lines[0]) or lines[0], 16)
 
     # 2. 样板底部字幕（保留真实口语，≤15字）
-    sample_sub = "先看预演图定风格，再动手剪辑不返工"
-    for ln in lines[:8]:
-        if 6 <= len(ln) <= 16:
+    sample_sub = _trim_text(clauses[0], 15) if clauses else "全自动实战流程拆解"
+    for ln in clauses[:10]:
+        if 7 <= len(ln) <= 15:
             sample_sub = ln
             break
-    else:
-        if lines:
-            sample_sub = _trim_text(lines[0], 15)
 
-    # 3. 提取真实数字指标
-    metric_val = "3×"
-    metric_unit = "提效"
-    metric_note = "前置看图定调 · 告别盲剪返工"
+    # 3. 提取真实数字或中文量词指标（不再硬塞无意义的测试假字）
+    metric_val = "100%"
+    metric_unit = "自动闭环"
+    metric_note = _trim_text(clauses[1] if len(clauses) > 1 else hook_title, 18)
     m_hit = _METRIC_RE.search(full_text)
     if m_hit:
         raw_m = m_hit.group(1).strip()
@@ -170,25 +204,43 @@ def extract_script_snippets(
             metric_val = num_m.group(1)
             unit_part = (num_m.group(2) or "").strip()
             metric_unit = unit_part if unit_part else "核心指标"
-        # 找包含该数字的原句作说明
         for ln in lines:
             if raw_m in ln or metric_val in ln:
                 metric_note = _trim_text(ln, 20)
                 break
+    else:
+        zh_metric_pats = [
+            (r"几百条", "100+", "条数据自动更新"),
+            (r"几十条", "10+", "条数据自动处理"),
+            (r"一个\s*([A-Za-z][A-Za-z0-9_-]{1,12}|[\u4e00-\u9fff]{2,4})", "1", "个 {g1} 接管"),
+            (r"全自动", "24H", "全自动运行"),
+        ]
+        for pat, mv, mu_tpl in zh_metric_pats:
+            zh_hit = re.search(pat, full_text)
+            if zh_hit:
+                metric_val = mv
+                g1 = zh_hit.group(1) if zh_hit.lastindex else ""
+                metric_unit = mu_tpl.format(g1=g1).strip()
+                for ln in clauses:
+                    if zh_hit.group(0) in ln:
+                        metric_note = _trim_text(ln, 18)
+                        break
+                break
 
     # 4. 提取 3 条分布在全片的真实要点（跳过与开场主标重复的句子）
     bullets: list[str] = []
-    if len(lines) >= 2:
-        cand_pool = [ln for ln in lines if _FILLER_PREFIX_RE.sub("", ln).strip() != hook_title and ln != hook_title]
+    pool_src = clauses if len(clauses) >= 4 else lines
+    if len(pool_src) >= 2:
+        cand_pool = [ln for ln in pool_src if _FILLER_PREFIX_RE.sub("", ln).strip() != hook_title and ln != hook_title]
         if cand_pool:
             step = max(1, len(cand_pool) // 3)
             picks = [cand_pool[0], cand_pool[min(len(cand_pool) - 1, step)], cand_pool[-1]]
             for p in picks:
-                c = _trim_text(_FILLER_PREFIX_RE.sub("", p) or p, 16)
+                c = _trim_text(_FILLER_PREFIX_RE.sub("", p) or p, 15)
                 if c and c not in bullets:
                     bullets.append(c)
     while len(bullets) < 3:
-        defaults = ["真实出镜构图预演", "核心信息图风格校准", "确认分镜后一键成片"]
+        defaults = ["全流程自动执行", "减少人工重复核对", "一键直连业务表格"]
         bullets.append(defaults[len(bullets)])
 
     # 5. 高亮词（优先数字或英文专有名词，其次取主标后半段 4–6 字避免高亮“如果你只”类虚词）
@@ -355,15 +407,15 @@ def analyze_reference_style(
     hue_deg = ah * 360.0
     if is_dark:
         if 25 <= hue_deg <= 68:
-            base_aes = "wallstreet_gold" if mean_sat >= 42 else "cinema_atelier"
+            base_aes = "wallstreet_gold" if mean_sat >= 42 else "archival_paper"
         elif 175 <= hue_deg <= 245:
             base_aes = "cyber_prism"
         else:
-            base_aes = "cinema_atelier" if mean_sat < 35 else "saas_violet"
+            base_aes = "midnight_blueprint" if mean_sat < 35 else "saas_violet"
     else:
         base_aes = "saas_violet"
 
-    subtitle_style = "cinema" if base_aes == "cinema_atelier" else "pill"
+    subtitle_style = "capsule_dark"
     summary = {
         "ref_path": str(ref),
         "ref_keyframes": str(strip_path),
@@ -382,13 +434,17 @@ def analyze_reference_style(
     return summary
 
 
-def _load_presenter_frame(proj: Path) -> tuple[np.ndarray, int, int]:
-    """加载真实出镜帧（优先 frame_mid.jpg，其次从 cut.mp4/input.mp4 抽取 25% 处帧）。"""
+def _load_presenter_frame(proj: Path) -> tuple[np.ndarray, int, int, bool]:
+    """加载真实出镜帧（优先 frame_mid.jpg，其次从 cut.mp4/input.mp4 抽取 25% 处帧）。
+
+    当项目为纯文案/纯配音（无视频源或仅纯单色占位帧）时，返回 has_real_presenter=False，
+    让预演图自动切换为干净的“亮面+暗面”双极性成片级排版，不再硬塞灰色头像黑框。
+    """
     mid_jpg = proj / "frame_mid.jpg"
     if mid_jpg.is_file():
         img = cv2.imread(str(mid_jpg))
-        if img is not None:
-            return img, img.shape[1], img.shape[0]
+        if img is not None and float(np.std(img)) > 8.0:
+            return img, img.shape[1], img.shape[0], True
 
     for name in ("cut.mp4", "input.mp4"):
         vp = proj / name
@@ -420,15 +476,14 @@ def _load_presenter_frame(proj: Path) -> tuple[np.ndarray, int, int]:
                 w, h = int(info["width"]), int(info["height"])
                 if len(res.stdout) >= w * h * 3:
                     frame = np.frombuffer(res.stdout[: w * h * 3], dtype=np.uint8).reshape((h, w, 3)).copy()
-                    return frame, w, h
+                    if float(np.std(frame)) > 8.0:
+                        return frame, w, h, True
             except Exception:
                 continue
 
-    # 兜底：无视频源时生成雅致棚拍占位人像卡
-    placeholder = np.full((1080, 1920, 3), (38, 34, 32), dtype=np.uint8)
-    cv2.circle(placeholder, (960, 420), 140, (90, 86, 82), -1)
-    cv2.ellipse(placeholder, (960, 860), (290, 320), 0, 180, 360, (74, 70, 66), -1)
-    return placeholder, 1920, 1080
+    # 纯配音/未拍片：返回空画布并显式声明无真人出镜，避免画出丑陋的灰头像方块
+    blank = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    return blank, 1920, 1080, False
 
 
 def _build_option_storyboard(
@@ -439,6 +494,7 @@ def _build_option_storyboard(
     ch: int,
     brand: str,
     face: dict[str, Any],
+    has_real_presenter: bool = True,
 ) -> dict[str, Any]:
     aes = option["aesthetic"]
     p_theme = option["presenter_theme"]
@@ -453,9 +509,9 @@ def _build_option_storyboard(
             "subtitle": snippets["hook_title"],
             "metric": snippets["metric"],
             "unit": snippets["unit"],
-            "convert_prefix": "核心要点 · ",
-            "accent_value": _trim_text(snippets["bullets"][0], 11),
-            "note": _trim_text(snippets["metric_note"], 16),
+            "convert_prefix": "核心拆解 · ",
+            "accent_value": _trim_text(snippets["bullets"][1] if len(snippets["bullets"]) > 1 else snippets["bullets"][0], 12),
+            "note": _trim_text(snippets["metric_note"], 18),
         }
     elif g_tpl == "editorial_stat_sheet":
         graphic_data = {
@@ -553,35 +609,74 @@ def _build_option_storyboard(
     if option.get("palette"):
         meta["palette"] = option["palette"]
 
-    person_kfs = [
-        {"t": 0.0, "mode": "full", "layout": "card", "align": "left" if not is_portrait else "center"},
-        {"t": 3.0, "mode": "hidden"},
-    ]
+    if has_real_presenter:
+        person_kfs = [
+            {"t": 0.0, "mode": "full", "layout": "card", "align": "left" if not is_portrait else "center"},
+            {"t": 3.0, "mode": "hidden"},
+        ]
+        light_scene: dict[str, Any] = {
+            "start": 0.0,
+            "end": 3.0,
+            "template": "person_callout",
+            "theme": p_theme,
+            "data": {
+                "badge": f"方案 {option['code']} · {option['name']}",
+                "title": snippets["hook_title"],
+                "highlight": snippets["highlight"],
+                "cards": [
+                    {"label": "01", "text": snippets["bullets"][0]},
+                    {"label": "02", "text": snippets["bullets"][1]},
+                ],
+                "beats": [0.1, 0.3],
+            },
+        }
+    else:
+        person_kfs = [{"t": 0.0, "mode": "hidden"}]
+        light_scene = {
+            "start": 0.0,
+            "end": 3.0,
+            "template": "saas_compare_flow",
+            "theme": p_theme,
+            "data": {
+                "title": snippets["hook_title"],
+                "subtitle": snippets["metric_note"],
+                "badge_metric": f"{snippets['metric']} {snippets['unit']}".strip(),
+                "left": {
+                    "title": "传统人工做法",
+                    "desc": "手动重复操作 · 耗时间易出错",
+                    "chip": "低效旧模式",
+                    "items": [
+                        snippets["bullets"][0],
+                        "人工逐条核对与复制粘贴",
+                    ],
+                    "footer": "纯人工介入",
+                    "footer_tag": "高耗时",
+                },
+                "arrow_label": "范式升级",
+                "arrow_sub": "自动接管",
+                "right": {
+                    "title": f"{brand or 'AI'} 自动工作流",
+                    "desc": option["name"],
+                    "chip": "全自动闭环",
+                    "items": [
+                        snippets["bullets"][1],
+                        snippets["bullets"][2],
+                    ],
+                    "cta": "定时触发 · 无人值守直出结果",
+                },
+                "footnote": f"{option['name']} · 亮面主视觉预演",
+            },
+        }
 
     return {
         "meta": meta,
         "chapters": [
-            {"name": "开场定调", "start": 0.0},
-            {"name": "核心拆解", "start": 3.0},
+            {"name": "亮面主视觉" if not has_real_presenter else "开场定调", "start": 0.0},
+            {"name": "暗面高光屏", "start": 3.0},
         ],
         "person": person_kfs,
         "scenes": [
-            {
-                "start": 0.0,
-                "end": 3.0,
-                "template": "person_callout",
-                "theme": p_theme,
-                "data": {
-                    "badge": f"方案 {option['code']} · {option['name']}",
-                    "title": snippets["hook_title"],
-                    "highlight": snippets["highlight"],
-                    "cards": [
-                        {"label": "01", "text": snippets["bullets"][0]},
-                        {"label": "02", "text": snippets["bullets"][1]},
-                    ],
-                    "beats": [0.1, 0.3],
-                },
-            },
+            light_scene,
             {
                 "start": 3.0,
                 "end": 6.0,
@@ -618,43 +713,56 @@ def _build_preview_grid_jpg(
     is_portrait: bool,
 ) -> None:
     """使用 PIL 中文字体合成高清晰单屏风格对比拼图 output/style_preview.jpg。"""
+    pad = 24
+    col_gap = 14
+    card_gap_x = 22
+    card_gap_y = 18
+    row_header_h = 58
+    top_banner_h = 92
+
+    # 9:16 竖屏在 4 套以上时采用 2 列网格排版（如 6 套 = 3 行 × 2 列），一眼横扫更清爽
+    cards_per_row = 2 if (is_portrait and len(rendered_options) >= 4) else 1
     if is_portrait:
-        tile_w, tile_h = 330, 586
+        tile_w, tile_h = (310, 551) if cards_per_row == 2 else (360, 640)
     else:
         tile_w, tile_h = 640, 360
 
-    pad = 24
-    col_gap = 18
-    row_header_h = 56
-    top_banner_h = 92
-    row_h = row_header_h + tile_h + 16
-    total_w = pad * 2 + tile_w * 2 + col_gap
-    total_h = top_banner_h + pad + len(rendered_options) * (row_h + 14) + pad
+    card_inner_w = tile_w * 2 + col_gap
+    card_w = card_inner_w + 24
+    card_h = row_header_h + tile_h + 20
+    num_rows = (len(rendered_options) + cards_per_row - 1) // cards_per_row
+    total_w = pad * 2 + cards_per_row * card_w + (cards_per_row - 1) * card_gap_x
+    total_h = top_banner_h + pad + num_rows * card_h + (num_rows - 1) * card_gap_y + pad
 
     canvas = Image.new("RGB", (total_w, total_h), (14, 16, 22))
     draw = ImageDraw.Draw(canvas)
 
     f_title = _load_pil_font(28)
     f_sub = _load_pil_font(16)
-    f_opt = _load_pil_font(22)
-    f_tag = _load_pil_font(15)
+    f_opt = _load_pil_font(21)
+    f_tag = _load_pil_font(14)
 
+    code_list = " / ".join(opt["code"] for opt in rendered_options)
     # 顶栏提示
     draw.rectangle([0, 0, total_w, top_banner_h], fill=(20, 23, 32))
     draw.line([0, top_banner_h - 1, total_w, top_banner_h - 1], fill=(42, 47, 62), width=2)
-    draw.text((pad, 18), f"风格定调预演图 · {project_name} ({aspect_label})", font=f_title, fill=(248, 250, 252))
+    draw.text((pad, 18), f"风格定调预演图 · {project_name} ({aspect_label} · 共 {len(rendered_options)} 套)", font=f_title, fill=(248, 250, 252))
     draw.text(
         (pad, 56),
-        "请直接回复喜欢的方案编号（如 A / B / C / D），或指出想微调的配色、字号、字幕样式，确认后再进入分镜包装",
+        f"请直接回复喜欢的方案编号（{code_list}），每套左为亮面、右为暗面实景效果",
         font=f_sub,
         fill=(156, 163, 175),
     )
 
-    y_cur = top_banner_h + pad
-    for opt in rendered_options:
+    for idx, opt in enumerate(rendered_options):
+        r_idx = idx // cards_per_row
+        c_idx = idx % cards_per_row
+        x0 = pad + c_idx * (card_w + card_gap_x)
+        y0 = top_banner_h + pad + r_idx * (card_h + card_gap_y)
+
         # 卡片背景板
         draw.rounded_rectangle(
-            [pad - 8, y_cur - 6, total_w - pad + 8, y_cur + row_h - 6],
+            [x0, y0, x0 + card_w, y0 + card_h],
             radius=14,
             fill=(22, 26, 36),
             outline=(45, 52, 68),
@@ -662,31 +770,30 @@ def _build_preview_grid_jpg(
         )
         # 左侧方案编号胶囊
         accent_rgb = _hex_to_rgb(opt["swatches"][-1])
-        draw.rounded_rectangle([pad + 4, y_cur + 8, pad + 92, y_cur + 42], radius=8, fill=accent_rgb)
-        # 根据强调色亮度选黑白字
+        draw.rounded_rectangle([x0 + 12, y0 + 10, x0 + 92, y0 + 44], radius=8, fill=accent_rgb)
         lum = 0.299 * accent_rgb[0] + 0.587 * accent_rgb[1] + 0.114 * accent_rgb[2]
         badge_fg = (15, 17, 23) if lum > 155 else (255, 255, 255)
-        draw.text((pad + 18, y_cur + 13), f"方案 {opt['code']}", font=f_tag, fill=badge_fg)
+        draw.text((x0 + 24, y0 + 16), f"方案 {opt['code']}", font=f_tag, fill=badge_fg)
 
-        draw.text((pad + 106, y_cur + 8), f"{opt['name']}  ({opt['key']})", font=f_opt, fill=(248, 250, 252))
-        draw.text((pad + 106, y_cur + 35), opt["tag"], font=f_tag, fill=(148, 163, 184))
+        name_txt = _trim_text(str(opt["name"]), 16)
+        tag_txt = _trim_text(str(opt["tag"]), 28)
+        draw.text((x0 + 104, y0 + 9), name_txt, font=f_opt, fill=(248, 250, 252))
+        draw.text((x0 + 104, y0 + 36), tag_txt, font=f_tag, fill=(148, 163, 184))
 
         # 右上角色卡小圆点
-        sw_x = total_w - pad - 18
+        sw_x = x0 + card_w - 14
         for hx in reversed(opt["swatches"]):
             rgb = _hex_to_rgb(hx)
-            draw.ellipse([sw_x - 20, y_cur + 16, sw_x, y_cur + 36], fill=rgb, outline=(220, 224, 234), width=1)
-            sw_x -= 28
+            draw.ellipse([sw_x - 18, y0 + 18, sw_x, y0 + 36], fill=rgb, outline=(220, 224, 234), width=1)
+            sw_x -= 24
 
-        # 贴两张实景图（左：真人出镜构图；右：核心信息图）
-        img_y = y_cur + row_header_h
+        # 贴两张实景图（左：亮面主视觉/出镜构图；右：暗面核心信息图）
+        img_y = y0 + row_header_h
         for col_i, key_name in enumerate(("presenter_png", "graphic_png")):
-            tile_x = pad + col_i * (tile_w + col_gap)
+            tile_x = x0 + 12 + col_i * (tile_w + col_gap)
             im = Image.open(opt[key_name]).convert("RGB").resize((tile_w, tile_h), Image.Resampling.LANCZOS)
             canvas.paste(im, (tile_x, img_y))
             draw.rectangle([tile_x, img_y, tile_x + tile_w - 1, img_y + tile_h - 1], outline=(58, 66, 84), width=1)
-
-        y_cur += row_h + 14
 
     out_jpg.parent.mkdir(parents=True, exist_ok=True)
     canvas.save(out_jpg, quality=92)
@@ -700,7 +807,9 @@ def _write_preview_html(
     aspect_label: str,
     snippets: dict[str, Any],
     ref_analysis: dict[str, Any] | None,
+    has_real_presenter: bool = True,
 ) -> None:
+    left_caption = "① 真人出镜构图 & 字幕样式" if has_real_presenter else "① 亮面高定主视觉 & 字幕样式"
     cards_html: list[str] = []
     for opt in rendered_options:
         p_b64 = base64.b64encode(Path(opt["presenter_png"]).read_bytes()).decode("ascii")
@@ -721,8 +830,8 @@ def _write_preview_html(
             f"<h2>{html.escape(opt['name'])} <code>{html.escape(opt['key'])}</code></h2>"
             f"<p class='tag'>{html.escape(opt['tag'])}</p></div><div class='swatches'>{swatches}</div></div>"
             f"<div class='pair'>"
-            f"<figure><img src='data:image/png;base64,{p_b64}' alt=''><figcaption>① 真人出镜构图 & 字幕样式</figcaption></figure>"
-            f"<figure><img src='data:image/png;base64,{g_b64}' alt=''><figcaption>② 核心动态信息图基调</figcaption></figure>"
+            f"<figure><img src='data:image/png;base64,{p_b64}' alt=''><figcaption>{left_caption}</figcaption></figure>"
+            f"<figure><img src='data:image/png;base64,{g_b64}' alt=''><figcaption>② 暗面核心大字 & 信息图基调</figcaption></figure>"
             f"</div>"
             f"<pre class='snippet'>storyboard.meta 推荐片段: {meta_json}</pre>"
             f"</section>"
@@ -782,10 +891,14 @@ def _option_from_style_def(
     meta_cfg = _THEME_LOOKDEV_DEFAULTS.get(base_aes, {})
     lt = style_def.get("light") or get_tokens(base_aes, "light")
     dk = style_def.get("dark") or get_tokens(base_aes, "dark")
+    raw_surf = dict(style_def.get("surface") or {})
+    # 暗场发光网格(soft_glow/deep_glow_grid)用于白底会显脏显花，亮面自动兜底清爽底纹
+    if raw_surf.get("light") in ("soft_glow", "deep_glow_grid", "blueprint_grid", "halftone"):
+        raw_surf["light"] = "clean"
     ov: dict[str, Any] = {
         "light": dict(lt),
         "dark": dict(dk),
-        "surface": dict(style_def.get("surface") or {}),
+        "surface": raw_surf,
         "type": dict(style_def.get("type") or {}),
         "motion_feel": style_def.get("motion_feel", "snappy"),
         "radius": dict(style_def.get("radius") or {"card": 16, "frame": 14, "pill": 999}),
@@ -819,9 +932,9 @@ def build_smart_lookdev_options(
     project_name: str,
     *,
     profile: dict[str, Any] | None = None,
-    count: int = 4,
+    count: int = 6,
 ) -> list[dict[str, Any]]:
-    """智能多元风格预演池：组合「主号/白紫底风 + 48 套影像史匹配皮肤 + 5 轴基因混搭 + 反差流派」，告别万年不变的固定 4 套。"""
+    """智能多元风格预演池（默认 6 套）：白紫主力打头阵 + 高颜值现代内置风 + 影像史高定风 + 5 轴基因混搭。"""
     codes = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
     options: list[dict[str, Any]] = []
     used_keys: set[str] = set()
@@ -847,44 +960,121 @@ def build_smart_lookdev_options(
                 options.append(_option_from_style_def(st_def["id"], st_def, codes[len(options)], profile=profile if apply_prof else None))
                 used_keys.add(st_def["id"])
 
-    # 1. 保留创作者主号底风（默认白紫高定风 saas_violet，确保常用招牌风不丢）
+    # 1. 第 1 套永远保留创作者主号招牌底风（默认白紫高定风 saas_violet）
     anchor_key = str((profile or {}).get("base_aesthetic") or "saas_violet").strip().lower()
+    if anchor_key not in STYLE_PRESETS:
+        anchor_key = "saas_violet"
     _add_preset(anchor_key, apply_prof=True)
 
-    # 2. 从 48 套影像艺术史中按口播文案挑出最契合的 2 套可编译皮肤
-    fh_recs = recommend_film_history_styles(text, limit=3, seed=project_name)
-    primary_fh_id: str | None = None
+    # 2. 按色系桶分散挑选高定流派（避免 5 套全撞蓝色，也不混入绿/土黄色）
+    def _accent_bucket(hx: str) -> str:
+        r, g, b = _hex_to_rgb(hx)
+        h, s, _ = colorsys.rgb_to_hsv(r / 255.0, g / 255.0, b / 255.0)
+        if s < 0.14:
+            return "neutral"
+        deg = h * 360.0
+        if deg < 22 or deg >= 335:
+            return "crimson"
+        if deg < 68:
+            return "amber"
+        if deg < 168:
+            return "green"
+        if deg < 208:
+            return "cyan"
+        if deg < 252:
+            return "blue"
+        return "violet"
+
+    bucket_counts: dict[str, int] = {}
+    for op in options:
+        bk = _accent_bucket(op["swatches"][-1])
+        bucket_counts[bk] = bucket_counts.get(bk, 0) + 1
+
+    def _add_diverse(key: str, *, max_per_bucket: int = 2, apply_prof: bool = False) -> bool:
+        if key in used_keys or len(options) >= count:
+            return False
+        cand: dict[str, Any] | None = None
+        if key in STYLE_PRESETS:
+            cand = dict(STYLE_PRESETS[key])
+            cand["key"] = key
+            cand["code"] = codes[len(options)]
+        else:
+            st_def = load_custom_style(key) or load_film_history_theme(key)
+            if st_def is not None:
+                cand = _option_from_style_def(st_def["id"], st_def, codes[len(options)], profile=profile if apply_prof else None)
+        if cand is None:
+            return False
+        bk = _accent_bucket(cand["swatches"][-1])
+        if bk in ("green", "amber"):
+            return False
+        if bucket_counts.get(bk, 0) >= max_per_bucket:
+            return False
+        options.append(cand)
+        used_keys.add(cand["key"])
+        bucket_counts[bk] = bucket_counts.get(bk, 0) + 1
+        return True
+
+    # 现代高定影像史优选池（覆盖暗紫 / 苹果蓝 / 杂志红 / 棱镜青蓝 / 变形蓝紫 / 瑞士蓝）
+    fh_recs = [
+        fh for fh in recommend_film_history_styles(text, limit=8, seed=project_name)
+        if str(fh.get("id") or "") not in _SMART_EXCLUDE_FH_IDS
+    ]
+    preferred_modern_fh = [
+        "fh_31_linear_saas_violet",
+        "fh_29_editorial_magazine",
+        "fh_28_apple_keynote",
+        "fh_37_glass_prism_3d",
+        "fh_44_anamorphic_flare",
+        "fh_13_swiss_international",
+    ]
+    fh_pool: list[str] = []
+    for fid in preferred_modern_fh:
+        if fid not in fh_pool:
+            fh_pool.append(fid)
     for fh in fh_recs:
         fid = str(fh.get("id") or "")
-        if not fid or fid in used_keys:
-            continue
-        if primary_fh_id is None:
+        if fid and fid not in fh_pool:
+            fh_pool.append(fid)
+
+    # 第 2 套：放入最契合的高定影像史风（如 Linear 暗紫高定 / 杂志朱砂）
+    primary_fh_id: str | None = None
+    for fid in fh_pool:
+        if _add_diverse(fid, max_per_bucket=2):
             primary_fh_id = fid
-            _add_preset(fid, apply_prof=False)
             break
 
-    # 3. 现场用「主号底风 × 影像史风格 × 反差基础风」进行 5 轴基因混搭裂变出 1 套专属皮肤
+    # 第 3 套：现场用「白紫主号 × 社论红/棱镜蓝 × 影像史」进行 5 轴基因混搭裂变出专属高定皮肤
     if len(options) < count:
-        contrast_base = "editorial_mono" if anchor_key != "editorial_mono" else "midnight_blueprint"
+        contrast_base = "cyber_prism" if anchor_key != "cyber_prism" else "editorial_mono"
         remix_sources = [anchor_key]
         if primary_fh_id:
             remix_sources.append(primary_fh_id)
         remix_sources.append(contrast_base)
-        remixed = remix_themes(remix_sources, count=2, seed=f"{project_name}_smart", profile=None)
+        remixed = remix_themes(remix_sources, count=3, seed=f"{project_name}_smart", profile=None)
         for rm in remixed:
             if rm["id"] not in used_keys and len(options) < count:
-                options.append(_option_from_style_def(rm["id"], rm, codes[len(options)], profile=None))
-                used_keys.add(rm["id"])
-                break
+                cand = _option_from_style_def(rm["id"], rm, codes[len(options)], profile=None)
+                bk = _accent_bucket(cand["swatches"][-1])
+                if bk not in ("green", "amber"):
+                    options.append(cand)
+                    used_keys.add(rm["id"])
+                    bucket_counts[bk] = bucket_counts.get(bk, 0) + 1
+                    break
 
-    # 4. 第 4 套放第二流派影像史皮肤或高反差内置主题，拉开明暗/冷暖跨度
-    for fh in fh_recs:
-        fid = str(fh.get("id") or "")
-        if fid and fid != primary_fh_id and fid not in used_keys and len(options) < count:
-            _add_preset(fid, apply_prof=False)
+    # 第 4 套：放入高对比高颜值社论朱砂红（与白紫形成鲜明流派跨度）
+    _add_diverse("editorial_mono", max_per_bucket=1)
+
+    # 第 5 套：放入清透极简白蓝或深海棱镜青蓝
+    if not _add_diverse("gallery_white", max_per_bucket=1):
+        _add_diverse("cyber_prism", max_per_bucket=1)
+
+    # 第 6 套：再补 1 套不同色相的高定影像史或深海棱镜风
+    for fid in fh_pool:
+        if len(options) >= count:
             break
+        _add_diverse(fid, max_per_bucket=1)
 
-    for fallback in DEFAULT_LOOKDEV_STYLES:
+    for fallback in ("cyber_prism", "editorial_mono", "gallery_white", "saas_violet", "midnight_blueprint"):
         if len(options) >= count:
             break
         _add_preset(fallback, apply_prof=False)
@@ -949,10 +1139,10 @@ def generate_style_previews(
         else str((prof_obj or {}).get("brand") or existing_meta.get("brand") or proj.name.upper())
     )
 
-    # 加载真实出镜帧与人脸构图
-    src_frame, src_w, src_h = _load_presenter_frame(proj)
+    # 加载真实出镜帧与人脸构图（无真实出镜时自动走纯配音亮/暗双极性主视觉预演）
+    src_frame, src_w, src_h, has_real_presenter = _load_presenter_frame(proj)
     face = load_project_face(proj, {"meta": existing_meta})
-    if not (proj / "face_detect.json").is_file() and not existing_meta.get("face"):
+    if has_real_presenter and not (proj / "face_detect.json").is_file() and not existing_meta.get("face"):
         for cand_name in ("cut.mp4", "input.mp4"):
             vp = proj / cand_name
             if vp.is_file():
@@ -964,7 +1154,7 @@ def generate_style_previews(
 
     snippets = extract_script_snippets(proj, text_override=text_override)
 
-    # 组装候选风格列表（支持内置 10 套、自定义收藏库、48 套影像艺术史编译风、基因混搭裂变与个人指纹压印）
+    # 组装候选风格列表（支持内置 8 套、自定义收藏库、48 套影像艺术史编译风、基因混搭裂变与个人指纹压印）
     options: list[dict[str, Any]] = []
     codes = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
     if remix_from:
@@ -975,7 +1165,7 @@ def generate_style_previews(
         sample_txt = text_override or " ".join(
             [snippets.get("hook_title", ""), snippets.get("sample_subtitle", ""), *(snippets.get("bullets") or [])]
         )
-        options = build_smart_lookdev_options(sample_txt, proj.name, profile=prof_obj, count=4)
+        options = build_smart_lookdev_options(sample_txt, proj.name, profile=prof_obj, count=6)
     else:
         chosen = themes if themes is not None else styles
         req_styles = list(chosen) if chosen else list(DEFAULT_LOOKDEV_STYLES)
@@ -1069,10 +1259,11 @@ def generate_style_previews(
                     ch=ch,
                     brand=brand_str,
                     face=face,
+                    has_real_presenter=has_real_presenter,
                 )
                 page.evaluate("sb => window.loadStoryboard(sb)", sb)
                 aes = opt["aesthetic"]
-                default_tb = 0 if (aes == "cinema_atelier" or opt.get("chrome") == "none") else TOP_BAR_HEIGHT
+                default_tb = 0 if opt.get("chrome") == "none" else TOP_BAR_HEIGHT
                 timeline = _build_person_timeline(sb, src_w, src_h, cw, ch, topbar_h=default_tb, face_override=face)
                 sub_renderer = _build_subtitle_renderer(cw, ch, sb["meta"], aes)
 
@@ -1127,6 +1318,7 @@ def generate_style_previews(
         aspect_label=aspect_label,
         snippets=snippets,
         ref_analysis=ref_analysis,
+        has_real_presenter=has_real_presenter,
     )
 
     manifest = {

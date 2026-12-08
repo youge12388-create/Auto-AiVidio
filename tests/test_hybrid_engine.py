@@ -529,7 +529,7 @@ class HybridEngineTest(unittest.TestCase):
         profiles = [
             ("editorial_mono", "editorial_stat_sheet", "light"),
             ("wallstreet_gold", "cinema_stage_chart", "dark"),
-            ("cinema_atelier", "atelier_title_plate", "dark"),
+            ("saas_violet", "atelier_title_plate", "dark"),
         ]
         for aes, tpl, thm in profiles:
             sb = {

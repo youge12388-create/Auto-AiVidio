@@ -69,7 +69,7 @@ _GENRE_RECIPES: dict[str, dict[str, Any]] = {
         "bgm_pair": ("tech_groove", "cinematic_epic"),
     },
     "product_launch": {
-        "themes": ["porcelain_jade", "warm_studio"],
+        "themes": ["saas_violet", "gallery_white"],
         "start_polarity": "light",
         "frame_pref": "browser",
         "motion_feel": "playful",
@@ -78,7 +78,7 @@ _GENRE_RECIPES: dict[str, dict[str, Any]] = {
         "bgm_pair": ("tech_groove", "business_pulse"),
     },
     "story_cinema": {
-        "themes": ["cinema_atelier", "archival_paper"],
+        "themes": ["editorial_mono", "archival_paper"],
         "start_polarity": "dark",
         "frame_pref": "mat",
         "motion_feel": "cinematic",

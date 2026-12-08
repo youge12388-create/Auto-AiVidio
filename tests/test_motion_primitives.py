@@ -277,7 +277,7 @@ class MotionPrimitivesTest(unittest.TestCase):
                         "start": 2.0,
                         "end": 4.0,
                         "theme": "light",
-                        "aesthetic_override": "porcelain_jade",
+                        "aesthetic_override": "gallery_white",
                         "enter_transition": {"kind": "radial_wipe", "origin": [0.82, 0.14], "dur_ms": 400},
                         "template": "kinetic_stamp_pop",
                         "data": {"text": "亮场换肤", "start_at": 2.0},

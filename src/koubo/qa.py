@@ -50,12 +50,10 @@ _KNOWN_AESTHETIC_THEMES = {
     "saas_violet",
     "editorial_mono",
     "wallstreet_gold",
-    "cinema_atelier",
     "cyber_prism",
     "gallery_white",
     "archival_paper",
     "midnight_blueprint",
-    "porcelain_jade",
     "warm_studio",
 }
 
@@ -1426,7 +1424,7 @@ def run_qa_audit(
                     "aesthetic",
                     "warn",
                     f"画面色彩饱和度偏高（mean_sat={aes_stats['mean_saturation']}/255，高饱和像素={aes_stats['neon_pixel_ratio']:.1%}）",
-                    "启用 meta.aesthetic ('editorial_mono' / 'wallstreet_gold' / 'cinema_atelier') 遵循 60-30-10 单强调色收束定律",
+                    "启用 meta.aesthetic ('saas_violet' / 'editorial_mono' / 'wallstreet_gold') 遵循 60-30-10 单强调色收束定律",
                 ))
             else:
                 checks.append(_check_item(

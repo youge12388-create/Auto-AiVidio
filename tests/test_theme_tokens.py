@@ -30,19 +30,17 @@ GEN_SCRIPT = ROOT / "scripts" / "gen_theme_tokens.py"
 
 
 class ThemeTokensTest(unittest.TestCase):
-    def test_ten_themes_have_light_dark_all_keys(self) -> None:
+    def test_builtin_themes_have_light_dark_all_keys(self) -> None:
         ids = list_themes()
-        self.assertEqual(len(ids), 10, f"Expected 10 themes, got {len(ids)}: {ids}")
+        self.assertEqual(len(ids), 8, f"Expected 8 themes, got {len(ids)}: {ids}")
         expected = {
             "saas_violet",
             "editorial_mono",
             "wallstreet_gold",
-            "cinema_atelier",
             "cyber_prism",
             "gallery_white",
             "archival_paper",
             "midnight_blueprint",
-            "porcelain_jade",
             "warm_studio",
         }
         self.assertEqual(set(ids), expected)

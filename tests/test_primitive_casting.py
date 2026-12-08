@@ -239,7 +239,7 @@ class PrimitiveCastingAndGeneralizationTests(unittest.TestCase):
         _make_hd_video(proj_ms / "assets" / "broll" / "real_demo.mp4", w=1920, h=1080, dur=4.5)
         scaffold.generate_storyboard_scaffold(
             proj_ms,
-            aesthetic="cinema_atelier",
+            aesthetic="editorial_mono",
             aspect="16:9",
             editing_style="mediastorm",
             no_presenter=True,
@@ -296,7 +296,7 @@ class PrimitiveCastingAndGeneralizationTests(unittest.TestCase):
         Image.new("RGB", (1440, 900), (30, 50, 80)).save(proj_uni / "assets" / "own" / "s1.jpg" if False else proj_uni / "tmp.jpg")
         res_uni = scaffold.generate_storyboard_scaffold(
             proj_uni,
-            aesthetic="cinema_atelier",
+            aesthetic="midnight_blueprint",
             aspect="16:9",
             single_polarity=True,
             no_presenter=True,

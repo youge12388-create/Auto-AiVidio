@@ -438,7 +438,7 @@ def remix_themes(
 
     if len(valid_sources) < 2:
         # 自动补齐到至少 3 套反差风格
-        defaults = ["saas_violet", "archival_paper", "midnight_blueprint", "editorial_mono", "porcelain_jade"]
+        defaults = ["saas_violet", "midnight_blueprint", "gallery_white", "editorial_mono", "cyber_prism"]
         for d in defaults:
             if len(valid_sources) >= 3:
                 break
