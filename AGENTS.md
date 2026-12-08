@@ -1,6 +1,6 @@
 # auto-viedio（koubo）仓库规范
 
-本仓库包含双引擎 AI 视频生产线：① **口播三层混合制引擎**（`make_video.py`：真人出镜 + 自有实录/真实视频/2× DPI 网页证据/亚像素静图 B-roll + 插件化透明叠层动态信息图 + 剪映多轨草稿）；② **Vibe Motion 3D 动效与音乐卡点引擎**（`vibe.py` + `vibe/`：Three.js WebGL 2.0 60fps 锁帧 3D 画面、BGM 节拍卡点、AR 景深夹心）。
+本仓库包含三轨协同 AI 视频生产线：① **口播三层混合制引擎**（`make_video.py`：真人出镜 + 自有实录/真实视频/2× DPI 网页证据/亚像素静图 B-roll + 插件化透明叠层动态信息图 + 剪映多轨草稿）；② **Vibe Motion 3D 动效与音乐卡点引擎**（`vibe.py` + `vibe/`：Three.js WebGL 2.0 60fps 锁帧 3D 画面、BGM 节拍卡点、AR 景深夹心）；③ **云端 GPU 电影级 Blender 光追引擎**（`make_video.py cloud3d` + `src/koubo/{cloud3d,cloud3d_presets}.py`：通过官方 `google-colab-cli` 调度云端 Tesla T4/L4/A100 跑无头 Blender 4.2 Cycles OptiX 路径追踪与思源黑体中文 3D 镜头，支持全屏 MP4 与透明底 ProRes 4444 MOV 自动归档至 `assets/own/` 汇入口播混剪与剪映，并强制渲染后自动关机释放算力）。
 
 > 端到端完整执行 SOP（含双路线与前置强制交互闸口）见 `skills/auto-aividio/SKILL.md`；口播剪辑决策与手法运用（融合 `kelip-edit` 613 分钟头部统计）见 `skills/editing-craft/SKILL.md`；多源峰值音效见 `skills/sound/SKILL.md`。
 
@@ -50,5 +50,6 @@
 - **视觉与剪映合成**：`src/koubo/{media,framecache,stock,receipts,graphics,compose,jianying,studio}.py`、`templates/{stage.html,koubo_3d.js,motion_grammar.js}`（分辨率感知自适应画框、舞台视频抽帧缓存、2× DPI 网页取证、`stage_fg` 前景排版与共享舞台插件渲染、多轨草稿、本地工作台）
 - **音频与配音音效**：`src/koubo/{tts,audio,sfx,audio_qa}.py`（豆包 Seed Audio 1.5 纯人声配音与全锚点时间轴同步、自适应降噪/EBU R128 分级母带、前瞻闪避、峰值对齐微音效配方、Sound Skill 多源检索质检、三路独立音轨 `stems/`）
 - **台账与全维 QA**：`src/koubo/{ledger,qa,audio_qa}.py`（SHA-256 防复用、精修门禁、分辨率放大/画框/多样性/音频多维 QA、`assets_sheet.jpg` 与 `contact_sheet.jpg/html`）
+- **云端 GPU 光追 3D 渲染**：`src/koubo/{cloud3d,cloud3d_presets}.py`（官方 Colab CLI 自动调度 T4/L4/A100 + 本机代理探测重试 + 异常强制关机防泄漏 + Blender 4.2 Cycles OptiX + 思源黑体中文 3 套动态高定预设 `obsidian_crystal_hud / minimal_studio_monolith / kinetic_title_glass` + 先 3 帧预览审片后 `--approved` 渲染整段 + 全屏 MP4/透明 Alpha MOV 自动归档 `assets/own/` + 预留 SSH 4090 与云端 GPU 人物视觉任务扩展口）
 - **Vibe Motion 3D / 卡点引擎**：`vibe.py`、`vibe/{stage.html,vibe_kit.js,README.md}`（Three.js 60fps 锁帧 3D 画面、14 种电影运镜积木 `applyCameraMove` + 9 套电影打光配方 `applyLightingPreset`、多幅面视口与自定义/双极性主题令牌、纯 BGM 直通与节拍网格、AR 人物夹心、前置预览硬门禁）
 - **参考库（按需检索，禁止整库读入）**：`skills/editing-craft/{SKILL.md,references/}`、`docs/{motion-grammar,aesthetic-bible,director-playbook}.md`、`skills/sound/SKILL.md`、`vendor/`（已 `.gitignore`）

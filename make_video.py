@@ -1,4 +1,4 @@
-"""AI 口播全自动定制剪辑工具命令行入口：prep | tts | brief | roughcut | lookdev | editplan | plan | scaffold | match | stock | sfx | capture | catalog | atlas | style | profile | ledger | stills | sheet | verify | preflight | studio | render | draft。"""
+"""AI 口播全自动定制剪辑工具命令行入口：prep | tts | brief | roughcut | lookdev | editplan | plan | scaffold | match | stock | sfx | capture | catalog | atlas | style | profile | cloud3d | ledger | stills | sheet | verify | preflight | studio | render | draft。"""
 
 from __future__ import annotations
 
@@ -18,6 +18,14 @@ if str(SRC_DIR) not in sys.path:
 
 from koubo.asr import import_srt_subtitles, transcribe_video  # noqa: E402
 from koubo.atlas import generate_visual_atlas  # noqa: E402
+from koubo.cloud3d import (  # noqa: E402
+    Cloud3DConfig,
+    get_cloud3d_status,
+    list_cloud3d_presets,
+    preview_cloud3d_shot,
+    render_cloud3d_shot,
+    stop_all_colab_sessions,
+)
 from koubo.compose import export_stills, render_final_video  # noqa: E402
 from koubo.config import resolve_ffmpeg_binaries  # noqa: E402
 from koubo.editorial import (  # noqa: E402
@@ -1296,6 +1304,137 @@ def cmd_profile(args: argparse.Namespace) -> None:
         return
 
 
+def _load_cloud3d_spec_arg(spec_arg: str | None) -> dict[str, Any] | None:
+    if not spec_arg:
+        return None
+    p = Path(spec_arg)
+    if p.is_file():
+        return json.loads(p.read_text(encoding="utf-8"))
+    return json.loads(spec_arg)
+
+
+def cmd_cloud3d(args: argparse.Namespace) -> None:
+    action = args.cloud3d_action
+    cfg = Cloud3DConfig(
+        backend=getattr(args, "backend", "colab"),
+        gpu=getattr(args, "gpu", "T4"),
+        session_name=getattr(args, "session", "koubo_blender3d"),
+        proxy_url=getattr(args, "proxy", "") or "",
+        keep_session=bool(getattr(args, "keep_session", False)),
+        clear_orphans=bool(getattr(args, "clear_orphans", False)),
+    )
+
+    if action == "presets":
+        presets = list_cloud3d_presets()
+        if args.json:
+            print(json.dumps(presets, ensure_ascii=False, indent=2))
+            return
+        print(f"[cloud3d/presets] 共 {len(presets)} 套高定 Blender 4.2 Cycles 光追动态预设:")
+        for p in presets:
+            print(
+                f"  - {p['id']:<25} | {p['label']} (默认 {p['default_duration']}s, "
+                f"透明底: {'支持' if p['supports_transparent'] else '否'})\n"
+                f"    适用: {p['best_for']}"
+            )
+        return
+
+    if action == "status":
+        st = get_cloud3d_status(cfg)
+        if args.json:
+            print(json.dumps(st, ensure_ascii=False, indent=2))
+            return
+        print(
+            f"[cloud3d/status] 后端: {st['backend']} | Colab CLI: {'已就绪' if st['installed'] else '未安装'} "
+            f"| 自动代理: {st['proxy_detected'] or '直连'}"
+        )
+        if st["usage"]:
+            for ln in st["usage"].splitlines():
+                print(f"                 {ln}")
+        if st["sessions"]:
+            print("                 活跃会话:")
+            for s in st["sessions"]:
+                print(f"                   - {s}")
+        else:
+            print("                 活跃会话: 0（无算力占用）")
+        if st["error"]:
+            print(f"                 提醒: {st['error']}")
+        return
+
+    if action == "stop":
+        res = stop_all_colab_sessions(cfg)
+        print(f"[cloud3d/stop] 已清理云端会话: {res['stopped'] or '无残留活跃会话'}")
+        return
+
+    proj = Path(args.project).resolve()
+    spec_dict = _load_cloud3d_spec_arg(getattr(args, "spec", None))
+    if getattr(args, "title", None):
+        spec_dict = dict(spec_dict or {})
+        spec_dict["title"] = args.title
+    if getattr(args, "metric", None):
+        spec_dict = dict(spec_dict or {})
+        spec_dict["metric"] = args.metric
+    if getattr(args, "unit", None):
+        spec_dict = dict(spec_dict or {})
+        spec_dict["unit"] = args.unit
+
+    custom_script = Path(args.script).resolve() if getattr(args, "script", None) else None
+    preset_id = None if custom_script else getattr(args, "preset", "obsidian_crystal_hud")
+
+    if action == "preview":
+        frames = [int(x.strip()) for x in args.frames.split(",") if x.strip()] if args.frames else None
+        print(f"[cloud3d/preview] 启动云端 {cfg.gpu} 预览抽帧: project={proj.name}, shot={args.shot}, preset={preset_id or 'custom'}")
+        res = preview_cloud3d_shot(
+            proj,
+            shot_name=args.shot,
+            preset_id=preset_id,
+            custom_script=custom_script,
+            user_spec=spec_dict,
+            aspect=args.aspect,
+            width=args.width,
+            height=args.height,
+            fps=args.fps,
+            duration=args.duration,
+            samples=args.samples,
+            transparent=args.transparent,
+            preview_frames=frames,
+            cfg=cfg,
+        )
+        print(
+            f"[cloud3d/preview] 关键帧预览拼图完成!\n"
+            f"                  预览拼图: {res['preview_sheet']}\n"
+            f"                  中帧原图: {res['preview_hero']}\n"
+            f"                  抽帧序号: {res['frames']} | 会话保留: {res['session_kept']}"
+        )
+        return
+
+    if action == "render":
+        print(f"[cloud3d/render] 启动云端 {cfg.gpu} 整段动画渲染: project={proj.name}, shot={args.shot}, preset={preset_id or 'custom'}")
+        res = render_cloud3d_shot(
+            proj,
+            shot_name=args.shot,
+            preset_id=preset_id,
+            custom_script=custom_script,
+            user_spec=spec_dict,
+            aspect=args.aspect,
+            width=args.width,
+            height=args.height,
+            fps=args.fps,
+            duration=args.duration,
+            samples=args.samples,
+            transparent=args.transparent,
+            approved=bool(args.approved),
+            skip_gate=bool(args.skip_gate),
+            cfg=cfg,
+        )
+        print(
+            f"[cloud3d/render] 云端光追视频成片已归档至自有素材库!\n"
+            f"                 成片路径: {res['video_path']}\n"
+            f"                 项目相对: {res['relative_path']} | 透明通道: {res['transparent']}\n"
+            f"                 清单记录: {res['manifest_path']}"
+        )
+        return
+
+
 def cmd_draft(args: argparse.Namespace) -> None:
     proj = Path(args.project).resolve()
     print(f"[draft] 开始生成剪映专业版草稿: {proj}")
@@ -1379,8 +1518,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_ld = sub.add_parser("lookdev", help="前置风格定调：用真实出镜帧与真实文案 3 秒渲染多套风格预演图，支持内置/影像史/混搭/对标反推")
     p_ld.add_argument("project", help="项目目录，如 projects/my_video")
-    p_ld.add_argument("--styles", default=None, help="逗号分隔候选风格（支持内置10套/私人风/48套影像史fh_*或all；省略时自动智能组合主号底风+影像史+基因混搭）")
-    p_ld.add_argument("--preset-only", action="store_true", help="未指定 --styles 时使用固定内置 4 套皮肤，不做智能影像史与混搭推荐")
+    p_ld.add_argument("--styles", default=None, help="逗号分隔候选风格（支持内置8套/私人风/48套影像史fh_*或all；省略时自动智能组合白紫主力+高定内置+影像史+基因混搭共6套）")
+    p_ld.add_argument("--preset-only", action="store_true", help="未指定 --styles 时使用固定内置 6 套高定皮肤，不做智能影像史与混搭推荐")
     p_ld.add_argument("--aspect", default=None, choices=["16:9", "9:16"], help="指定预演画幅（默认 16:9 横屏，按需 9:16 竖屏）")
     p_ld.add_argument("--ref", default=None, help="可选：对标参考视频或截图路径，自动抽帧提取明暗基调与主强调色并生成复刻预演方案")
     p_ld.add_argument("--save-style", default=None, help="配合 --ref 将提取到的对标配色永久入库为私人风格 ID")
@@ -1708,6 +1847,54 @@ def build_parser() -> argparse.ArgumentParser:
     p_pre.add_argument("--themes", default=None, help="逗号分隔的多主题列表，按每个主题渲染接触表到 output/theme_check/<theme>.jpg 并计算 Lab ΔE")
     p_pre.add_argument("--verbose", action="store_true", help="展开打印全部 QA 通过项")
     p_pre.set_defaults(func=cmd_preflight)
+
+    p_c3d = sub.add_parser("cloud3d", help="云端 GPU (Colab T4/L4/A100 或扩展 SSH) Blender 4.2 Cycles 硬件光追 3D 渲染引擎")
+    c3d_sub = p_c3d.add_subparsers(dest="cloud3d_action", required=True)
+
+    p_c3d_st = c3d_sub.add_parser("status", help="查看云端 GPU 算力余额、活跃会话、本地代理与环境状态")
+    p_c3d_st.add_argument("--proxy", default=None, help="可选：显式指定本地代理地址，如 http://127.0.0.1:7897")
+    p_c3d_st.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    p_c3d_st.set_defaults(func=cmd_cloud3d)
+
+    p_c3d_pr = c3d_sub.add_parser("presets", help="列出内置高定 Blender 4.2 Cycles 光追动态 3D 预设")
+    p_c3d_pr.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    p_c3d_pr.set_defaults(func=cmd_cloud3d)
+
+    p_c3d_stop = c3d_sub.add_parser("stop", help="一键停止并释放所有云端 Colab GPU 会话，防止白烧额度")
+    p_c3d_stop.add_argument("--proxy", default=None, help="可选：显式指定本地代理地址")
+    p_c3d_stop.set_defaults(func=cmd_cloud3d)
+
+    for act_name, act_help in [
+        ("preview", "云端渲染 3 个关键帧拼图与中帧原图供审片验收（几十秒低成本验证构图与材质）"),
+        ("render", "获批后云端渲染完整 3D 光追动画并自动打包 MP4 / 透明通道 MOV 归档至 assets/own/"),
+    ]:
+        p_c3d_job = c3d_sub.add_parser(act_name, help=act_help)
+        p_c3d_job.add_argument("project", help="项目目录，如 projects/my_video")
+        p_c3d_job.add_argument("--shot", default="hero01", help="镜头标识名，默认 hero01")
+        p_c3d_job.add_argument("--preset", default="obsidian_crystal_hud", help="内置 3D 预设 ID（与 --script 互斥）")
+        p_c3d_job.add_argument("--script", default=None, help="可选：自定义 Blender Python 场景脚本路径")
+        p_c3d_job.add_argument("--spec", default=None, help="可选：JSON 字符串或 JSON 文件路径，覆盖标题/数字/曲线/配色等参数")
+        p_c3d_job.add_argument("--title", default=None, help="快捷覆盖主标题文案（支持中文思源黑体）")
+        p_c3d_job.add_argument("--metric", default=None, help="快捷覆盖核心大数字，如 4.2 或 99.4")
+        p_c3d_job.add_argument("--unit", default=None, help="快捷覆盖核心数字单位，如 倍 或 %%")
+        p_c3d_job.add_argument("--aspect", default="16:9", choices=["16:9", "9:16"], help="画幅比例，默认 16:9")
+        p_c3d_job.add_argument("--width", type=int, default=None, help="可选：自定义输出宽度")
+        p_c3d_job.add_argument("--height", type=int, default=None, help="可选：自定义输出高度")
+        p_c3d_job.add_argument("--fps", type=int, default=24, help="动画帧率，默认 24")
+        p_c3d_job.add_argument("--duration", type=float, default=None, help="镜头时长（秒），默认按预设（2.5~3.0s）")
+        p_c3d_job.add_argument("--samples", type=int, default=64, help="Cycles 光追采样数，默认 64（预览/动画兼顾速度与细腻）")
+        p_c3d_job.add_argument("--transparent", action="store_true", help="开启透明底 Alpha 通道渲染（导出 ProRes 4444 .mov 叠于真人前后）")
+        p_c3d_job.add_argument("--gpu", default="T4", choices=["T4", "L4", "A100", "H100"], help="Colab GPU 型号，默认 T4")
+        p_c3d_job.add_argument("--session", default="koubo_blender3d", help="云端会话名，默认 koubo_blender3d")
+        p_c3d_job.add_argument("--proxy", default=None, help="可选：显式指定本地代理地址")
+        p_c3d_job.add_argument("--keep-session", action="store_true", help="完成后暂不关机（方便连续审片与紧接着渲染，记得用完执行 cloud3d stop）")
+        p_c3d_job.add_argument("--clear-orphans", action="store_true", help="申请 GPU 被旧孤儿会话拦截时自动清理后重试")
+        if act_name == "preview":
+            p_c3d_job.add_argument("--frames", default=None, help="可选：逗号分隔自定义抽帧序号，如 1,36,72")
+        else:
+            p_c3d_job.add_argument("--approved", action="store_true", help="确认用户已验收预览拼图，允许执行整段动画渲染")
+            p_c3d_job.add_argument("--skip-gate", action="store_true", help="仅在用户原话明确跳过预览确认时使用")
+        p_c3d_job.set_defaults(func=cmd_cloud3d)
 
     return parser
 

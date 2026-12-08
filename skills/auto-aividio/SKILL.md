@@ -15,7 +15,8 @@ description: >-
 
 适用于 **Antigravity、Claude Code、Codex、Cursor** 等支持终端命令与视觉审片的 AI Agent，覆盖两条生产线：
 - **路线 A（口播三层混合制 · `make_video.py`）**：真人出镜 + 分辨率感知自适应画框媒体（自有实录/真视频/2× DPI 网页证据/亚像素静图）+ `stage_fg` 前景排版与可组合动态原语 + 峰值对齐微音效 + 剪映可编辑多轨草稿；
-- **路线 B（3D 动效 / 纯 BGM 卡点 / AR 夹心 · `vibe.py`）**：Three.js WebGL 2.0 60fps 确定性锁帧、节拍网格卡点、双面 3D 翻牌/内嵌锁帧视频卡/3D 节点星座、多幅面自适应视口与峰值预滚微音效。
+- **路线 B（3D 动效 / 纯 BGM 卡点 / AR 夹心 · `vibe.py`）**：Three.js WebGL 2.0 60fps 确定性锁帧、节拍网格卡点、双面 3D 翻牌/内嵌锁帧视频卡/3D 节点星座、多幅面自适应视口与峰值预滚微音效；
+- **云端高定 3D 光追增强（`make_video.py cloud3d`）**：当片头钩子、核心数据大屏、重磅产品/概念特写需要真物理光影、拉丝金属倒角、折射水晶玻璃或透明底高定标题叠层（超越浏览器 WebGL 质感）时，通过 `make_video.py cloud3d preview` 在云端 Colab GPU 跑 Blender 4.2 Cycles OptiX 渲染 3 关键帧预览拼图交用户验收，获批后再用 `cloud3d render --approved` 输出全屏高清 MP4 或透明通道 ProRes 4444 MOV 自动归档至 `projects/<name>/assets/own/` 汇入路线 A/B 与剪映草稿（默认渲染结束自动关机释放算力）。
 
 ## 0. 前置强制交互红线（最高优先级 · 行动前必问 · 渲染前必审）
 
