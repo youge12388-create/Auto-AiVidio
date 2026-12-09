@@ -449,28 +449,39 @@ class ColabGPUContext:
             raise NotImplementedError(
                 f"当前后端 '{self.cfg.backend}' 仅预留接口。如需接入自租 RTX 4090 SSH 主机，可按此协议补齐 SSH 执行器。"
             )
-        st = run_colab_cmd(["status", "-s", self.cfg.session_name], self.cfg, timeout=30, retries=2, check=False)
-        if st.returncode == 0 and "not found" not in (st.stdout + st.stderr).lower():
+        def _try_attach_existing() -> bool:
+            st0 = run_colab_cmd(["status", "-s", self.cfg.session_name], self.cfg, timeout=30, retries=2, check=False)
+            return st0.returncode == 0 and "not found" not in (st0.stdout + st0.stderr).lower()
+
+        if _try_attach_existing():
             self.active = True
             return self
 
         res = run_colab_cmd(
             ["new", "-s", self.cfg.session_name, "--gpu", self.cfg.gpu],
             self.cfg,
-            timeout=75,
+            timeout=120,
             retries=1,
             check=False,
         )
+        if res.returncode != 0 and _try_attach_existing():
+            self.created_here = True
+            self.active = True
+            return self
         if res.returncode != 0 and self.cfg.clear_orphans:
             stop_all_colab_sessions(self.cfg)
-            time.sleep(2.5)
+            time.sleep(8.0)
             res = run_colab_cmd(
                 ["new", "-s", self.cfg.session_name, "--gpu", self.cfg.gpu],
                 self.cfg,
-                timeout=90,
-                retries=2,
+                timeout=120,
+                retries=1,
                 check=False,
             )
+            if res.returncode != 0 and _try_attach_existing():
+                self.created_here = True
+                self.active = True
+                return self
         if res.returncode != 0:
             err_text = (res.stderr or res.stdout).strip()
             raise RuntimeError(
