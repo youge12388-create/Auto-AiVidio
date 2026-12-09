@@ -10,7 +10,7 @@
    - 推荐构成：真人出镜 20%–30% + 实拍/摄影/网页证据 40%–50% + 动态信息图 20%–30%；
    - 纯代码硬上限：长片（≥ 60s）**≤ 55%**、真视频 B-roll 目标 **≥ 15%**；短片（20–59s）**≤ 60%**（建议 ≤ 55%）、真视频 B-roll 建议 **≥ 12%**；非纯配音片严防 0% 真人露脸；
    - **三层混合制基本达标下鼓励“多加动效配合吸睛”**：在真实影像/真人出镜占比基本达标后，可启用 `meta.motion_boost: "engaging"`（或 `"high"`），在画框媒体上叠加挂词胶囊、圈选/箭头标注与克制转场，并在开场钩子、中段转折与核心金句适度提高中/高动感原语配比，增强视觉抓人度与完播留存；
-   - **自有素材优先**：用户提供实拍/录屏时优先导入 `assets/own/` 并用 `frame: "saas_window"` + `crop_pct` 封装；`match` 默认不乱拉无关外网空镜与百科截图；网页证据建议 **≤ 22%**（硬上限 **35%**）。
+   - **自有素材优先与无贴题素材路由**：用户提供实拍/录屏时优先导入 `assets/own/` 并用 `frame: "saas_window"` + `crop_pct` 封装；`match` / `stock` 默认过滤 `assets/broll_library/index.json` 已标记停用（`retired: true`）与近 **4 片**冷却期内的本地素材，且拒绝负分弱相关兜底；**无贴题高清真视频时优先用文生图生成专属定制视觉图（配合推拉运镜）或云端/定制画面，严禁拿通用键盘、航拍等老空镜硬凑时长**；网页证据建议 **≤ 22%**（硬上限 **35%**）。
 2. **默认 16:9 横屏、三层零冲突分工与平等选角反锁死**：
    - 默认 `1920×1080` 横屏（仅用户明确要求竖屏时设 `meta.aspect: "9:16"`）；
    - **三层零冲突边界**：① `skills/editing-craft/` 是唯一剪辑与画面导演（管何时切、切实拍还是信息图、节奏密度与留白）；② `src/koubo/primitives.py` 让全部 **64 套**舞台原语按内容语义/题材/画幅/能量/跨片防撞脸账本（`cache/primitive_usage_ledger.json`）**平等竞选**（7 套新语法原语零特权，默认返回首选 + 2 备选 + `why`，可用 `make_video.py catalog --recommend "<文案>"` 秒查）；③ `src/koubo/themes.py` 10 套双极性主题与自适应画框仅做“服化道 + 清晰度护栏”，**严禁主题绑定特定动效**；
@@ -19,8 +19,8 @@
    - 全局共享舞台（`templates/stage.html` + `templates/koubo_3d.js` + `templates/motion_grammar.js`）已内置 **64 套**可组合原语（实时总数以 `make_video.py catalog --count` 为准，核心旧原语已补齐 9:16 竖屏响应式排版）；需定制镜头时仅在项目目录新建轻量 `custom_stage.js`（调用 `window.KouboStage.registerRenderer`，仅读 `--t-*` 令牌）与可选 `custom_stage.css`；拆解对标片只提炼可复用的**动作招式（`moves`）**，不制造特权常驻模板。
 4. **自适应清晰画框、尊重导演全屏实拍、防复用与审片门禁**：
    - **清晰度护栏 ≠ 强行套框**：非 `ambient_bg` 媒体严禁放大超过 **`1.25×`**（低清/跨幅面/图文标注默认 `layout: "auto"`、`frame: "auto"` 落在 `24%–46%` 面积带，竖图进横屏路由 `device_phone`）；**当剪辑导演风格为 `hetongxue` / `mediastorm` 且实拍视频为对应画幅原生 ≥ 1080p 高清（横屏 `≥ 1920×1080`、竖屏 `≥ 1080×1600`）时，允许原生裸全屏（`layout: "full"`, `allow_fullbleed: true`）直出**，严禁低清图硬拉全屏；
-   - 静图一律走 PIL 浮点亚像素推镜（画框内默认 `0.8%/s`，常规硬上限 `2.0%/s`，且含推镜在内的总放大倍率仍受 `≤ 1.25×` 约束），严禁冒充 `media_type: "video"`；
-   - 必须在 `meta.visual_reviews` 登记真实 1–5 分审片评分与评语，`footage-ledger.json` 按 SHA-256 硬拦截同片素材重复；
+   - 静图一律走 PIL 浮点亚像素推镜（画框内默认 **`1.5%/s`**，常规硬上限 `2.0%/s`，且含推镜在内的总放大倍率仍受 `≤ 1.25×` 约束），严禁冒充 `media_type: "video"`；未手写 `box_keys` 且时长 ≥ 1.5s 的画框默认交替施加轻度推近/拉远呼吸，舞台容器统一支持 `scene.camera_motion`（`push_in / pull_out / settle_push / macro_focus / none`），`qa.py` 自动巡检运镜覆盖率（`< 60%` 提醒）；需要把画面突然平移放大到具体局部（小字、按钮、错处、代码行等）时，按需在 `camera_track` 或 `scene.focus_zooms` 调用 `src/koubo/camera.py` 字幕前全画布焦点急推（内容确实需要看清细节时再用，不为炫技每幕乱推）；
+   - 必须在 `meta.visual_reviews` 登记真实 1–5 分审片评分与评语；除片内 `footage-ledger.json` SHA-256 防复用外，`qa.py` 同步执行**跨片双账本硬门禁**：非自有素材命中已停用条目或近 **4 片** `cache/broll_usage_ledger.json` 直接 `fail`（`assets/own/` 与 `source: "own"` 自动豁免）；内置非容器动效原语命中近 **2 片** `cache/primitive_usage_ledger.json` 触发 `warn`，且单片非容器内置原语 ≥ 3 个、与任一近期项目重叠 `> 30%` 时直接 `fail`；
    - 经 `scaffold` 生成的底稿带有 `meta._needs_polish: true`，必须完成审片打分与文案精修并删除该标记方可通过 QA。
 5. **口播剪辑决策与反 PPT 铁律（融合 `kelip-edit` 头部统计，详参 `skills/editing-craft/SKILL.md`）**：
    - **节奏预设 ≠ 视觉主题**：从 `xiaolin`（27.5 刀/分）/ `hetongxue`（24.2 刀/分）/ `mediastorm`（17.7 刀/分）/ `koubo_pip` 选定剪辑节奏基准，再独立从 10 套双极性主题选画风；
@@ -39,7 +39,7 @@
 
 ## 2. 高效低耗操作规范（省 Token 不降质）
 
-- **严禁整读超大文件**：查内置原语字段一律用 `make_video.py catalog --schema <id1,id2>`，按句意从 64 套平等选角用 `make_video.py catalog --recommend "<文案>" --aspect 16:9|9:16`，**严禁整读超万行的 `templates/stage.html`**；读口播内容用 `make_video.py brief` 或 `subtitles.json`，**严禁整读词级 `transcript.json`**；查 27 类句子剪法、9 族手法用量或头部节奏基准一律用 `make_video.py editplan guide --sentence ... --prim ... --style ...`。
+- **严禁整读超大文件**：查内置原语字段一律用 `make_video.py catalog --schema <id1,id2>`，按句意从 64 套平等选角用 `make_video.py catalog --recommend "<文案>" --project <name> --exclude <已选> --aspect 16:9|9:16`（或用 `--recommend-script <脚本或字幕> --project <name>` 一键整稿去重推荐），**严禁整读超万行的 `templates/stage.html`**；读口播内容用 `make_video.py brief` 或 `subtitles.json`，**严禁整读词级 `transcript.json`**；查 27 类句子剪法、9 族手法用量或头部节奏基准一律用 `make_video.py editplan guide --sentence ... --prim ... --style ...`。
 - **机械活交脚本、创意活留人脑**：先跑 `make_video.py scaffold --editing-style <风格>` 生成合规三层配比底稿并附带所选原语 Schema 与 Top-2 备选，再集中精修标题金句、审片评分与定制镜头。
 - **合并预检与一次看拼图**：审素材看单张 `output/assets_sheet.jpg`；渲染前一步运行 `make_video.py preflight projects/<name> --strict`（串联 `ledger` + 紧凑 `verify` + 紧凑 `contact_sheet.jpg`）；仅对接触表中发现疑似遮挡/溢出的个别镜号，再抽看单张 `stills` 原图。
 

@@ -43,6 +43,7 @@ from koubo.planner import build_storyboard_plan  # noqa: E402
 from koubo.primitives import (  # noqa: E402
     backfill_primitive_usage_ledger,
     format_primitive_recommendations,
+    format_script_recommendations,
     record_project_primitives,
 )
 from koubo.probe import probe_video  # noqa: E402
@@ -922,13 +923,42 @@ def cmd_catalog(args: argparse.Namespace) -> None:
             f"  - 素材冷却账本: 扫描 {b_bf['scanned']} 项目 -> 补录 {b_bf['recorded']} 项目 ({b_bf['ledger_path']})"
         )
         return
+    if getattr(args, "recommend_script", None):
+        sp = Path(str(args.recommend_script)).expanduser().resolve()
+        if not sp.is_file():
+            raise FileNotFoundError(f"未找到脚本文本或字幕文件: {sp}")
+        raw_txt = sp.read_text(encoding="utf-8")
+        if sp.suffix.lower() == ".json":
+            parsed = json.loads(raw_txt)
+            sents = [str(x.get("text", "")).strip() for x in parsed if isinstance(x, dict) and str(x.get("text", "")).strip()]
+        else:
+            sents = [ln.strip() for ln in raw_txt.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+        excl_raw = str(getattr(args, "exclude", "") or "").strip()
+        excl_list = [x.strip() for x in excl_raw.split(",") if x.strip()] if excl_raw else None
+        print(
+            format_script_recommendations(
+                sents,
+                aspect=getattr(args, "aspect", "16:9") or "16:9",
+                project_name=getattr(args, "project", None) or sp.parent.name or "preview",
+                motion_boost=getattr(args, "motion_boost", "standard") or "standard",
+                seed_key=getattr(args, "seed_key", None),
+                exclude_ids=excl_list,
+                top_k=max(1, int(getattr(args, "top_k", 3) or 3)),
+            )
+        )
+        return
     if getattr(args, "recommend", None):
+        excl_raw = str(getattr(args, "exclude", "") or "").strip()
+        excl_list = [x.strip() for x in excl_raw.split(",") if x.strip()] if excl_raw else None
         print(
             format_primitive_recommendations(
                 str(args.recommend),
                 aspect=getattr(args, "aspect", "16:9") or "16:9",
+                project_name=getattr(args, "project", None) or "preview",
                 top_k=max(1, int(getattr(args, "top_k", 5) or 5)),
                 motion_boost=getattr(args, "motion_boost", "standard") or "standard",
+                seed_key=getattr(args, "seed_key", None),
+                exclude_ids=excl_list,
             )
         )
         return
@@ -1727,6 +1757,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_cat = sub.add_parser("catalog", help="查看全量内置舞台特效原语、微音效、多源渠道与共享池库存")
     p_cat.add_argument("--count", action="store_true", help="仅打印当前内置舞台原语实时总数（整数）")
     p_cat.add_argument("--recommend", default=None, help="按一句口播文案在全部 64 套动效中平等打分推荐首选与备选")
+    p_cat.add_argument("--recommend-script", default=None, help="传入 script.md/.txt 或 subtitles.json 整稿逐句去重推荐动效")
+    p_cat.add_argument("--project", default=None, help="配合 --recommend / --recommend-script 指定项目名（用于排除本项目账本并生成区分种子）")
+    p_cat.add_argument("--exclude", default=None, help="配合 --recommend 按逗号分隔排除本片已选动效 ID")
+    p_cat.add_argument("--seed-key", default=None, help="配合 --recommend 指定确定性打散种子，打破同分平局")
     p_cat.add_argument("--aspect", default="16:9", choices=["16:9", "9:16"], help="配合 --recommend 指定目标画幅，默认 16:9")
     p_cat.add_argument("--motion-boost", default="standard", choices=["standard", "engaging", "high"], help="配合 --recommend 指定动效吸睛档位")
     p_cat.add_argument("--top-k", type=int, default=5, help="配合 --recommend 返回候选数量，默认 5")

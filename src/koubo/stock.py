@@ -28,6 +28,7 @@ from .config import ASSETS_BROLL_LIBRARY_DIR, ROOT_DIR, resolve_ffmpeg_binaries
 from .probe import probe_video
 
 DEFAULT_BROLL_USAGE_LEDGER_PATH = ROOT_DIR / "cache" / "broll_usage_ledger.json"
+DEFAULT_BROLL_COOLDOWN_PROJECTS = 4
 
 _UA = {"User-Agent": "KouboVideoEditor/2.1 (https://github.com/ArtCog/chatmonteur-inspired)"}
 _MIN_WIDTH = 1280
@@ -188,8 +189,51 @@ def _pexels_pick_video(files: list[dict[str, Any]], min_width: int = _MIN_WIDTH)
     return None, 0, 0
 
 
-def list_local_library_assets(kind: str = "all") -> list[dict[str, Any]]:
-    """扫描全局共享素材池 assets/broll_library/，合并可选 index.json 元数据。"""
+def is_library_asset_retired(meta: dict[str, Any] | None) -> bool:
+    """判断本地共享素材索引条目是否已标记停用/排除（保留磁盘文件，可随时恢复）。"""
+    if not isinstance(meta, dict):
+        return False
+    if bool(meta.get("retired")) or bool(meta.get("disabled")):
+        return True
+    return str(meta.get("status", "")).strip().lower() in {"retired", "disabled", "blocked"}
+
+
+def get_retired_broll_hashes(library_dir: str | Path | None = None) -> dict[str, dict[str, str]]:
+    """返回本地共享素材池 index.json 中所有已停用素材的 SHA-256 映射。"""
+    base_dir = Path(library_dir) if library_dir else ASSETS_BROLL_LIBRARY_DIR
+    idx_file = base_dir / "index.json"
+    if not idx_file.is_file():
+        return {}
+    try:
+        raw_idx = json.loads(idx_file.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    items = raw_idx.get("assets", []) if isinstance(raw_idx, dict) else raw_idx
+    if not isinstance(items, list):
+        return {}
+    retired: dict[str, dict[str, str]] = {}
+    for it in items:
+        if not isinstance(it, dict) or not is_library_asset_retired(it):
+            continue
+        rel = str(it.get("file", "")).replace("\\", "/").lstrip("./")
+        digest = str(it.get("sha256", "")).strip().lower()
+        if not digest and rel:
+            fp = base_dir / rel
+            if fp.is_file():
+                try:
+                    digest = _sha256_path(fp).lower()
+                except Exception:
+                    digest = ""
+        if digest:
+            retired[digest] = {
+                "file": rel or digest[:12],
+                "reason": str(it.get("retired_reason", "")).strip() or "已在共享素材池 index.json 标记停用",
+            }
+    return retired
+
+
+def list_local_library_assets(kind: str = "all", *, include_retired: bool = False) -> list[dict[str, Any]]:
+    """扫描全局共享素材池 assets/broll_library/，合并可选 index.json 元数据（默认跳过 retired 停用条目）。"""
     if not ASSETS_BROLL_LIBRARY_DIR.exists():
         return []
 
@@ -218,6 +262,9 @@ def list_local_library_assets(kind: str = "all") -> list[dict[str, Any]]:
             continue
         rel = p.relative_to(ASSETS_BROLL_LIBRARY_DIR).as_posix()
         meta = index_map.get(rel.lower()) or {}
+        retired = is_library_asset_retired(meta)
+        if retired and not include_retired:
+            continue
         tags = meta.get("tags") or []
         desc = str(meta.get("description", ""))
         searchable = " ".join([rel, p.stem, p.parent.name, desc, " ".join(str(t) for t in tags)])
@@ -229,23 +276,82 @@ def list_local_library_assets(kind: str = "all") -> list[dict[str, Any]]:
             "description": desc,
             "license": str(meta.get("license", "local-owned")),
             "creator": str(meta.get("creator", "local-library")),
+            "sha256": str(meta.get("sha256", "")).strip().lower(),
+            "retired": retired,
+            "retired_reason": str(meta.get("retired_reason", "")).strip(),
             "searchable": searchable,
         })
     return found
 
 
-def has_video_sources_ready() -> dict[str, Any]:
-    """检测当前环境是否具备高清视频 B-roll 来源（Pexels/Pixabay Key 或本地素材池视频）。"""
+def get_recent_broll_usage(
+    *,
+    recent_n: int = DEFAULT_BROLL_COOLDOWN_PROJECTS,
+    ledger_path: str | Path | None = None,
+    exclude_project: str | None = None,
+) -> dict[str, list[str]]:
+    """返回最近 N 个非当前项目中已使用的 B-roll SHA-256 -> 项目名列表（由新到旧）。"""
+    if recent_n <= 0:
+        return {}
+    path = Path(ledger_path) if ledger_path else DEFAULT_BROLL_USAGE_LEDGER_PATH
+    if not path.is_file():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    entries = raw.get("projects") if isinstance(raw, dict) else []
+    if not isinstance(entries, list):
+        return {}
+    filtered = [
+        e
+        for e in entries
+        if isinstance(e, dict) and (not exclude_project or str(e.get("project")) != str(exclude_project))
+    ]
+    recent = filtered[-int(recent_n) :]
+    used: dict[str, list[str]] = {}
+    for item in reversed(recent):
+        pname = str(item.get("project") or "").strip() or "unknown"
+        for h in set(str(x).strip().lower() for x in (item.get("hashes") or []) if str(x).strip()):
+            used.setdefault(h, []).append(pname)
+    return used
+
+
+def has_video_sources_ready(
+    *,
+    exclude_project: str | None = None,
+    ledger_path: str | Path | None = None,
+    cooldown_projects: int = DEFAULT_BROLL_COOLDOWN_PROJECTS,
+) -> dict[str, Any]:
+    """检测当前环境是否具备高清视频 B-roll 来源（API Key 或本地未停用且不在冷却期内的视频）。"""
     has_pexels = bool(get_secret("PEXELS_API_KEY"))
     has_pixabay = bool(get_secret("PIXABAY_API_KEY"))
-    local_videos = list_local_library_assets(kind="video")
+    all_local_videos = list_local_library_assets(kind="video", include_retired=True)
+    active_videos = [v for v in all_local_videos if not v.get("retired")]
+    recent_map = get_recent_broll_usage(
+        recent_n=cooldown_projects,
+        ledger_path=ledger_path,
+        exclude_project=exclude_project,
+    )
+    fresh_videos = []
+    for v in active_videos:
+        digest = str(v.get("sha256") or "").lower()
+        if not digest:
+            try:
+                digest = _sha256_path(v["path"]).lower()
+            except Exception:
+                digest = ""
+        if not digest or digest not in recent_map:
+            fresh_videos.append(v)
     return {
         "has_api_key": has_pexels or has_pixabay,
         "has_pexels": has_pexels,
         "has_pixabay": has_pixabay,
-        "local_video_count": len(local_videos),
+        "local_video_count": len(active_videos),
+        "local_fresh_video_count": len(fresh_videos),
+        "local_retired_video_count": len(all_local_videos) - len(active_videos),
         "has_ytdlp": bool(shutil.which("yt-dlp")),
-        "ready_for_strict_video": has_pexels or has_pixabay or len(local_videos) > 0,
+        "ready_for_strict_video": has_pexels or has_pixabay or len(fresh_videos) > 0,
     }
 
 
@@ -395,15 +501,24 @@ def _fetch_local_library(
     ledger_path: str | Path | None = None,
     cooldown_penalty: float = 2.5,
     fresh_only: bool = False,
+    cooldown_projects: int = 0,
+    min_eff_score: float | None = None,
 ) -> list[dict[str, Any]]:
     candidates = list_local_library_assets(kind=kind)
     if not candidates:
         return []
 
     usage_hist = load_broll_usage_history(ledger_path=ledger_path, exclude_project=exclude_project)
+    recent_blocked = get_recent_broll_usage(
+        recent_n=cooldown_projects,
+        ledger_path=ledger_path,
+        exclude_project=exclude_project,
+    ) if cooldown_projects > 0 else {}
     q_tokens = _tokenize(query)
     scored: list[tuple[float, int, float, dict[str, Any]]] = []
     for item in candidates:
+        if item.get("retired"):
+            continue
         item_tokens = _tokenize(item["searchable"])
         overlap = len(q_tokens & item_tokens)
         # 额外支持直接子串匹配
@@ -417,8 +532,12 @@ def _fetch_local_library(
             recent_w = float(usage_hist.get(digest, 0.0)) if digest else 0.0
             if fresh_only and recent_w > 0.0:
                 continue
-            # 未近期用过的素材享新鲜优先，最近刚用过的显著降权（避免每次直接抓同一批老文件，但不彻底封杀兜底）
+            if digest and digest in recent_blocked:
+                continue
+            # 未近期用过的素材享新鲜优先，最近刚用过的显著降权；配置 min_eff_score 时过滤负分/弱相关素材
             eff_score = float(overlap) - recent_w * cooldown_penalty + (0.6 if recent_w == 0.0 else 0.0)
+            if min_eff_score is not None and eff_score < float(min_eff_score):
+                continue
             scored.append((eff_score, overlap, recent_w, item))
 
     if not scored:
@@ -1305,6 +1424,8 @@ def fetch_stock_assets(
     tags: list[str] | None = None,
     prefer_fresh: bool = True,
     broll_ledger_path: str | Path | None = None,
+    cooldown_projects: int = DEFAULT_BROLL_COOLDOWN_PROJECTS,
+    allow_recent: bool = False,
 ) -> dict[str, Any]:
     """拉取指定主题的 B-roll 候选素材并写入 manifest.json（默认外部拉新优先，本地池跨片冷却兜底）。"""
     if kind not in ("image", "video", "sfx"):
@@ -1366,6 +1487,8 @@ def fetch_stock_assets(
                         exclude_project=proj.name,
                         ledger_path=broll_ledger_path,
                         fresh_only=(name == "local_fresh"),
+                        cooldown_projects=0 if allow_recent else max(0, int(cooldown_projects)),
+                        min_eff_score=None if allow_recent else 0.05,
                     )
                 else:
                     batch = _FETCHERS[name](

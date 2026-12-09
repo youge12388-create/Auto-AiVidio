@@ -21,6 +21,9 @@ from typing import Any
 from .config import ROOT_DIR
 
 DEFAULT_USAGE_LEDGER_PATH = ROOT_DIR / "cache" / "primitive_usage_ledger.json"
+DEFAULT_PRIMITIVE_COOLDOWN_PROJECTS = 2
+DEFAULT_PRIMITIVE_OVERLAP_FAIL_RATIO = 0.30
+CONTAINER_TEMPLATES = frozenset({"framed_media_callout", "chapter_bumper", "person_callout"})
 
 
 def _card(
@@ -521,12 +524,12 @@ PRIMITIVE_CAPABILITIES: dict[str, dict[str, Any]] = {
 
 # 领域关键词映射（让不同题材自然收敛到契合该领域的视觉表达）
 _DOMAIN_RULES: list[tuple[str, tuple[str, ...]]] = [
-    ("ai", ("ai", "大模型", "智能体", "agent", "gpt", "claude", "deepseek", "gemini", "提示词", "算法", "模型", "skill")),
-    ("coding", ("代码", "编程", "程序员", "脚本", "python", "github", "开源", "部署", "终端", "命令行", "api", "插件", "工程")),
+    ("ai", ("ai", "大模型", "智能体", "agent", "gpt", "claude", "deepseek", "gemini", "提示词", "算法", "模型", "skill", "生图", "改图", "文生图", "重抽", "多模态", "谷歌", "google", "openai", "banana", "sora")),
+    ("coding", ("代码", "编程", "程序员", "脚本", "python", "github", "开源", "部署", "终端", "命令行", "api", "sdk", "svg", "矢量", "接口", "调用", "json", "html", "css", "插件", "工程")),
     ("browser", ("浏览器", "网页", "网站", "chrome", "搜索", "抓取", "采集", "链接", "点击", "自动接管")),
     ("social", ("小红书", "抖音", "视频号", "b站", "公众号", "短视频", "博主", "粉丝", "点赞", "评论", "流量", "爆款", "完播")),
-    ("finance", ("赚钱", "营收", "利润", "成本", "省钱", "价格", "定价", "融资", "金融", "投资", "商业", "买单", "消费", "客单", "销售额", "毛利", "roi", "套餐", "超市", "咖啡")),
-    ("efficiency", ("效率", "办公", "上班", "加班", "流程", "表格", "文档", "人工", "手动", "自动化", "提速", "清单", "步骤")),
+    ("finance", ("赚钱", "营收", "利润", "成本", "省钱", "价格", "定价", "调用价", "持平", "涨价", "不加价", "降价", "免费", "收费", "1k", "token", "融资", "金融", "投资", "商业", "买单", "消费", "客单", "销售额", "毛利", "roi", "套餐", "超市", "咖啡")),
+    ("efficiency", ("效率", "办公", "上班", "加班", "流程", "表格", "文档", "人工", "手动", "自动化", "提速", "清单", "步骤", "抠图", "返工", "图层", "拆层", "透明底", "美工", "设计", "海报", "排版", "字体", "色值", "局部调")),
     ("data", ("数据", "统计", "报表", "增长", "翻倍", "提升", "下降", "百分比", "指标", "评测", "跑分", "排名", "榜单", "漏斗", "转化")),
     ("hardware", ("芯片", "显卡", "gpu", "算力", "服务器", "机器人", "硬件", "手机", "电脑", "汽车", "自动驾驶", "无人机", "3d", "渲染")),
     ("city", ("城市", "北京", "上海", "深圳", "杭州", "纽约", "硅谷", "全球", "世界", "时代", "历史", "年代", "国家", "地图", "街头")),
@@ -566,15 +569,15 @@ def infer_sentence_intent(
     # 仅在全片第一句（且非单句独立试查）或有明显钩子词时附 M.HOOK
     if slot_idx == 0 and total_slots > 1:
         semantics.append("M.HOOK")
-    elif re.search(r"(为什么|惊人|揭秘|千万别|真相|必看|震撼)", t):
+    elif re.search(r"(为什么|惊人|揭秘|千万别|真相|必看|震撼|天塌了|刚刚|刚发布|重磅|炸裂|王炸|彻底变了|别再用)", t):
         semantics.append("M.HOOK")
     if total_slots >= 3 and slot_idx == total_slots - 1:
         semantics.append("M.ENDING")
 
-    if re.search(r"(\d+(?:\.\d+)?\s*[%倍万亿秒小时天元块毛折]|(?<!\d)\d{2,}(?!\s*年|\s*世纪)|飙到|大涨|翻倍|占比|单价|成本|收益)", t):
+    if re.search(r"(\d+(?:\.\d+)?\s*[%倍万亿秒小时天元块毛折]|(?<!\d)\d+[kKmM](?![a-zA-Z])|(?<!\d)\d{2,}(?!\s*年|\s*世纪)|飙到|大涨|翻倍|占比|单价|调用价|持平|涨价|降价|免费|成本|收益)", t):
         semantics.append("M.DATA")
         needs.append("NEED.QUANTITY")
-    if re.search(r"(对比|相比|vs|VS|还是|不如|差距|以前|现在|传统|前后|优劣|权衡|天平|只差|更划算|而\s*不是)", t):
+    if re.search(r"(对比|相比|vs|VS|还是|不如|差距|以前|现在|传统|前后|优劣|权衡|天平|只差|更划算|而\s*不是|不是.{1,8}是|告别|不用再|不用手动|省掉)", t):
         semantics.append("M.COMPARE")
         needs.append("NEED.CONTRAST")
     if re.search(r"(但是|然而|其实|恰恰相反|误区|错觉|以为|错了|别再|陷阱|套路|真相|反常识|[，,。；;]\s*但)", t):
@@ -583,28 +586,28 @@ def infer_sentence_intent(
     if re.search(r"(第一步|第二步|第三步|步骤|流程|流水线|首先|接着|然后|最后|闭环|SOP|管线)", t, re.I):
         semantics.append("M.STEP")
         needs.append("NEED.STRUCTURE")
-    if re.search(r"(三招|三点|几个|清单|要点|盘点|分别|看单价|列清单|第一[,，、]|第二[,，、]|第三[,，、])", t):
+    if re.search(r"(三招|三点|几个|清单|要点|盘点|分别|也支持|还支持|同时支持|而且|看单价|列清单|第一[,，、]|第二[,，、]|第三[,，、])", t):
         semantics.append("M.LIST")
         needs.append("NEED.STRUCTURE")
-    if re.search(r"(原理|机制|架构|分层|底层|系统|怎么运作|为什么会|因为|导致|因果|生态|网络)", t):
+    if re.search(r"(原理|机制|架构|分层|底层|系统|怎么运作|为什么会|因为|导致|因果|生态|网络|图层|拆层|拆分|分开|补全|透明底|透明通道|免抠|无损|分离)", t):
         semantics.append("M.MECHANISM")
         needs.append("NEED.STRUCTURE")
     if re.search(r"(什么叫|叫做|所谓|效应|定律|概念|定义|指的是|本质是)", t):
         semantics.append("M.DEFINE")
         needs.append("NEED.EMPHASIS")
-    if re.search(r"(实验|证明|发现|论文|报告|原话|公告|数据显示|研究|引述|来源|据)", t):
+    if re.search(r"(实验|证明|发现|论文|报告|原话|公告|官方更新|数据显示|研究|引述|来源|据)", t):
         semantics.append("M.QUOTE")
         needs.append("NEED.EVIDENCE")
-    if re.search(r"(比如|例如|案例|举个例子|你看|像.+一样|实拍|实测)", t):
+    if re.search(r"(比如|例如|案例|举个例子|你看|像.+一样|实拍|实测|发布了|新模型|上线了|正式推出)", t):
         semantics.append("M.EXAMPLE")
         needs.append("NEED.EVIDENCE")
-    if re.search(r"(操作|演示|打开|输入|点击|终端|命令行|界面|录屏|软件|工具|运行|安装)", t):
+    if re.search(r"(操作|演示|打开|输入|点击|终端|命令行|界面|录屏|软件|工具|运行|安装|改图|改字|抠图|局部调|色值|字体|导出|可改|可编辑|svg)", t, re.I):
         semantics.append("M.DEMO")
         needs.append("NEED.EVIDENCE")
     if re.search(r"(\d{4}\s*年|世纪|年代|历史|演进|路线|里程碑|起源|当时|古|北京|上海|美国|欧洲|日本|全球|地图)", t):
         semantics.append("M.TIMEPLACE")
         needs.append("NEED.STRUCTURE")
-    if re.search(r"([?？]|为什么|怎么|难道|有没有)", t):
+    if re.search(r"([?？]|为什么|怎么|难道|有没有|换成你|你会|你觉得|哪种)", t):
         semantics.append("M.QUESTION")
         needs.append("NEED.EMPHASIS")
     if re.search(r"(吐槽|搞笑|离谱|扎心|笑死|坑爹|冤大头|智商税)", t):
@@ -613,7 +616,7 @@ def infer_sentence_intent(
     if re.search(r"(记住|收藏|关注|点赞|评论|下次|立省|试试|赶紧)", t):
         semantics.append("M.CALL")
         needs.append("NEED.EMPHASIS")
-    if re.search(r"(一句话|核心就是|本质上|归根结底|悄悄|决定|答案|定论)", t):
+    if re.search(r"(一句话|核心就是|本质上|归根结底|悄悄|决定|答案|定论|还得靠|说到底|终究|关键在于|核心在于|省掉的主要)", t):
         semantics.append("M.PUNCHLINE")
         needs.append("NEED.EMPHASIS")
     if re.search(r"(选哪|二选一|三选一|排除|筛选|挑)", t):
@@ -698,6 +701,50 @@ def load_primitive_usage_history(
         for tpl in set(str(x) for x in tpls if x):
             weights[tpl] = round(weights.get(tpl, 0.0) + recency, 3)
     return weights
+
+
+def get_recent_primitive_usage(
+    *,
+    recent_n: int = DEFAULT_PRIMITIVE_COOLDOWN_PROJECTS,
+    ledger_path: str | Path | None = None,
+    exclude_project: str | None = None,
+    include_containers: bool = False,
+) -> dict[str, Any]:
+    """返回最近 N 个非当前项目使用过的内置动效原语明细（供跨片防撞脸门禁复用）。"""
+    empty: dict[str, Any] = {"projects": [], "by_template": {}}
+    if recent_n <= 0:
+        return empty
+    path = Path(ledger_path) if ledger_path else DEFAULT_USAGE_LEDGER_PATH
+    if not path.is_file():
+        return empty
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return empty
+    entries = raw.get("projects") if isinstance(raw, dict) else []
+    if not isinstance(entries, list):
+        return empty
+    filtered = [
+        e for e in entries
+        if isinstance(e, dict) and (not exclude_project or str(e.get("project")) != str(exclude_project))
+    ]
+    recent = list(reversed(filtered[-int(recent_n) :]))
+    proj_records: list[dict[str, Any]] = []
+    by_tpl: dict[str, list[str]] = {}
+    for item in recent:
+        pname = str(item.get("project") or "").strip() or "unknown"
+        tpl_set = {
+            str(x).strip()
+            for x in (item.get("templates") or [])
+            if str(x).strip() in PRIMITIVE_CAPABILITIES
+            and (include_containers or str(x).strip() not in CONTAINER_TEMPLATES)
+        }
+        if not tpl_set:
+            continue
+        proj_records.append({"project": pname, "templates": tpl_set})
+        for tpl in sorted(tpl_set):
+            by_tpl.setdefault(tpl, []).append(pname)
+    return {"projects": proj_records, "by_template": by_tpl}
 
 
 def record_project_primitives(
@@ -974,21 +1021,31 @@ def format_primitive_recommendations(
     top_k: int = 5,
     ledger_path: str | Path | None = None,
     motion_boost: str = "standard",
+    seed_key: str | None = None,
+    exclude_ids: set[str] | list[str] | tuple[str, ...] | None = None,
+    slot_idx: int = 0,
+    total_slots: int = 1,
 ) -> str:
-    """输出紧凑可读的动效选角推荐（首选 + 备选 + 入选理由），供 CLI/Agent 按需查阅。"""
+    """输出紧凑可读的动效选角推荐（首选 + 备选 + 入选理由），支持项目种子与已选排除。"""
     hist = load_primitive_usage_history(ledger_path=ledger_path, exclude_project=project_name)
+    excl = {str(x).strip() for x in (exclude_ids or []) if str(x).strip()}
+    allowed = (set(PRIMITIVE_CAPABILITIES.keys()) - excl) if excl else None
+    eff_seed = seed_key if seed_key else f"{project_name}:{text.strip()[:32]}"
     res = rank_primitives_for_slot(
         text,
+        slot_idx=slot_idx,
+        total_slots=total_slots,
         aspect=aspect,
+        allowed_ids=allowed,
         cross_project_usage=hist,
-        seed_key=project_name,
+        seed_key=eff_seed,
         top_k=top_k,
         motion_boost=motion_boost,
     )
     intent = res["intent"]
     boost_tag = f" | 动效档位:{motion_boost}" if motion_boost != "standard" else ""
     lines = [
-        f"=== 64 套平等选角推荐（画幅 {aspect}{boost_tag}）===",
+        f"=== {len(PRIMITIVE_CAPABILITIES)} 套平等选角推荐（画幅 {aspect}{boost_tag} | 项目:{project_name}）===",
         f"  句意判定: 语义={','.join(intent['semantics'])} | 画面需求={','.join(intent['needs'])} | 题材={','.join(intent['domains'])} | 能量={intent['energy_pref']}",
     ]
     for rank, item in enumerate(res["candidates"], start=1):
@@ -999,3 +1056,91 @@ def format_primitive_recommendations(
             f"\n         理由: {item['why']}" + (f" | 招式: {moves}" if moves else "")
         )
     return "\n".join(lines)
+
+
+def recommend_primitives_for_script(
+    sentences: list[str],
+    *,
+    aspect: str = "16:9",
+    project_name: str = "preview",
+    ledger_path: str | Path | None = None,
+    motion_boost: str = "standard",
+    seed_key: str | None = None,
+    exclude_ids: set[str] | list[str] | tuple[str, ...] | None = None,
+    top_k: int = 3,
+) -> list[dict[str, Any]]:
+    """对整稿多句文案串联选角，自动累计片内已用次数与上一镜模板，避免连续撞脸。"""
+    clean_lines = [str(s).strip() for s in sentences if str(s).strip()]
+    if not clean_lines:
+        return []
+    hist = load_primitive_usage_history(ledger_path=ledger_path, exclude_project=project_name)
+    global_text = " ".join(clean_lines)
+    excl = {str(x).strip() for x in (exclude_ids or []) if str(x).strip()}
+    allowed = (set(PRIMITIVE_CAPABILITIES.keys()) - excl) if excl else None
+    used_in_video: dict[str, int] = {}
+    prev_tpl: str | None = None
+    high_energy_used = 0
+    eff_seed = seed_key or project_name
+    results: list[dict[str, Any]] = []
+    for idx, line in enumerate(clean_lines):
+        res = rank_primitives_for_slot(
+            line,
+            slot_idx=idx,
+            total_slots=len(clean_lines),
+            aspect=aspect,
+            allowed_ids=allowed,
+            used_in_video=used_in_video,
+            prev_tpl=prev_tpl,
+            cross_project_usage=hist,
+            high_energy_used=high_energy_used,
+            seed_key=eff_seed,
+            top_k=top_k,
+            global_text=global_text,
+            motion_boost=motion_boost,
+        )
+        sel = res.get("selected")
+        if sel:
+            pid = str(sel["id"])
+            used_in_video[pid] = used_in_video.get(pid, 0) + 1
+            prev_tpl = pid
+            if sel.get("energy") == "high":
+                high_energy_used += 1
+        results.append({"index": idx + 1, "text": line, **res})
+    return results
+
+
+def format_script_recommendations(
+    sentences: list[str],
+    *,
+    aspect: str = "16:9",
+    project_name: str = "preview",
+    ledger_path: str | Path | None = None,
+    motion_boost: str = "standard",
+    seed_key: str | None = None,
+    exclude_ids: set[str] | list[str] | tuple[str, ...] | None = None,
+    top_k: int = 3,
+) -> str:
+    """将整稿逐句去重选角结果格式化为紧凑清单。"""
+    items = recommend_primitives_for_script(
+        sentences,
+        aspect=aspect,
+        project_name=project_name,
+        ledger_path=ledger_path,
+        motion_boost=motion_boost,
+        seed_key=seed_key,
+        exclude_ids=exclude_ids,
+        top_k=top_k,
+    )
+    if not items:
+        return "=== 整稿选角推荐：未检测到有效文案句 ==="
+    out = [f"=== 整稿平等去重选角（共 {len(items)} 句 | 画幅 {aspect} | 项目:{project_name} | 档位:{motion_boost}）==="]
+    for it in items:
+        sel = it.get("selected") or {}
+        alts = ", ".join(str(a["id"]) for a in (it.get("alternatives") or [])[:2])
+        sem = ",".join(it["intent"]["semantics"][:2])
+        out.append(
+            f"  [{it['index']:02d}] {it['text'][:28]}\n"
+            f"       首选: {sel.get('id', '-')}（{sel.get('title', '')}）| 句意:{sem} | 理由:{sel.get('why', '')}"
+            + (f"\n       备选: {alts}" if alts else "")
+        )
+    return "\n".join(out)

@@ -809,11 +809,13 @@ def generate_storyboard_scaffold(
         if tpl == "kinetic_stamp_pop" and mp_scene.get("recommended_variant") in ("stamp", "rise", "blur_focus", "mask_up"):
             seed_data["variant"] = mp_scene["recommended_variant"]
 
+        cam_motion = "settle_push" if idx == 0 else ("push_in" if idx % 2 == 1 else "pull_out")
         scene_entry: dict[str, Any] = {
             "start": round(st, 2),
             "end": round(ed, 2),
             "theme": theme,
             "template": tpl,
+            "camera_motion": cam_motion,
             "why": sel_why,
             "alternatives": sel_alts,
             "motion_prompts": mp_scene.get("motion_prompts") or [],

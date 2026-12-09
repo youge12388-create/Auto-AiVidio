@@ -60,7 +60,7 @@ description: >-
    - 低清素材、截图、跨幅面图片与需要外侧图文标注的镜头默认设 `layout: "auto"`、`frame: "auto"`（自动落在 `24%–46%` 面积带，放大硬上限 **`≤ 1.25×`**，竖图进横屏自动路由 `device_phone`）；
    - 需要“框内流动视频/实拍 + 框内胶囊或框外精细排版”时，使用 `scene.layer: "media_sandwich"` + `framed_media_callout`（通过 `stage_fg` 通道将文字清晰叠于前景）；
    - **尊重导演全屏实拍**：`hetongxue` / `mediastorm` 风格遇到对应画幅的原生 `≥ 1080p` 高清实拍视频（横屏 `≥ 1920×1080`、竖屏 `≥ 1080×1600`）允许裸全屏直出（`layout: "full"`, `allow_fullbleed: true`, `frame: "none"`）；背景氛围层用 `layout: "ambient_bg"`（`blur ≥ 10`）；
-   - 画框内静图走 PIL 亚像素推镜（默认 `0.8%/s`，含推镜放大仍 `≤ 1.25×`）。
+   - 画框内静图走 PIL 亚像素推镜（默认 **`1.5%/s`**，含推镜放大仍 `≤ 1.25×`），未手写 `box_keys` 且时长 ≥ 1.5s 的画框默认交替施加轻度推近/拉远；舞台容器原生支持 `scene.camera_motion`（`push_in / pull_out / settle_push / macro_focus`）；**当画面内容需要突然平移放大聚焦到某个局部重点（界面小字、输入框、错处、代码行，含两点链式甩镜）时，按需调用 `camera_track` / `scene.focus_zooms`（作用于字幕之前，内容需要再用）**；`stock` 默认过滤 `retired` 停用条目与近 4 片冷却素材，无贴题真视频时优先用文生图生成专属 16:9 定制视觉图配推拉运镜，严禁拿通用老空镜硬凑时长。
 3. **三层零冲突分工 + 防复用 + 轻量插件**：`editing-craft` 管剪辑与画面决策、`primitives.py` 管 64 套平等选角、`themes.py` 10 套双极性主题只管服化道（绝不绑定动效）；中长片按大幕温和切换明暗（≥ 75s 建议 ≥ 1 次，≥ 150s 建议 ≥ 2 次；短片不硬翻，刻意统一明暗基调设 `meta.single_polarity: true`）；`meta.visual_reviews` 逐条填真实 1–5 分；定制镜头仅写轻量 `custom_stage.js`（`window.KouboStage.registerRenderer`，仅读 `--t-*` 令牌），严禁拷贝 `templates/stage.html`。
 4. **剪辑决策与手法铁律（融合 Editing Craft / `kelip-edit` 613 分钟头部统计，详见 `skills/editing-craft/SKILL.md`）**：
    - **节奏预设 ≠ 视觉主题**：先选节奏基准（`xiaolin` 27.5 刀/分 / `hetongxue` 24.2 刀/分 / `mediastorm` 17.7 刀/分 / `koubo_pip`），再从 10 套双极性主题选画风；
@@ -69,7 +69,7 @@ description: >-
    - **主动留白与接缝掩盖**：主句 75–84% 剪、陪衬句 40–57% 剪、难画句仅 21–54% 且不出字图（登记 `no_edit` + 每刀必写 `why`）；设问/转折/章节/强情绪切回主讲；粗剪接缝处主讲人可见时必须**对齐接缝帧**换素材/Punch Zoom/隐人像；口播提速（1.03–1.10×）只能在规划前只加速人声与时间轴；
    - **素材精度、数字一致与反限流**：整屏空镜“意思到了就行”（泛指场景 41%），叠层字图“必须精确同一实体”（59–70%）；截图数字须与口播一致、隐私打码、外部素材加 `source_note`；外部他人视频严控短引用（防 >1/3 被判搬运限流），讲他人案例优先用舞台原语结构化重绘。
 5. **声音先于画面 + 真实 BGM**：SFX 交给 12 项 `audio.RECIPES` 自动按原语锚点推导或使用 `align: "peak"` + `lead_ms: -5..-47ms`（字段用 `gain` 而非 `volume`，依托 39 槽实录 CC0/Mixkit Foley）；**切回主讲默认不加音效，切出进重磅证据/图表给引导音**；确认 `assets/audio/custom/` 8 首真实多段编曲 BGM 就位（详见 `skills/sound/SKILL.md`）。
-6. **低耗防呆铁律**：**禁止整读 `templates/stage.html`**（查总数用 `catalog --count`，查字段用 `catalog --schema <id1,id2>`，按句意从 64 套平等选角用 `catalog --recommend "<文案>" --aspect 16:9|9:16`）；**禁止整读 `transcript.json`**（用 `brief`）；查 27 类句子剪法与 9 族原语用 `make_video.py editplan guide --sentence ... --prim ...`；审素材先看 `output/assets_sheet.jpg`，审镜先看 `output/contact_sheet.jpg`。
+6. **低耗防呆铁律**：**禁止整读 `templates/stage.html`**（查总数用 `catalog --count`，查字段用 `catalog --schema <id1,id2>`，按句意从 64 套平等选角用 `catalog --recommend "<文案>" --project <name> --exclude <已选> --aspect 16:9|9:16` 或 `--recommend-script <脚本> --project <name>` 一键整稿去重）；**禁止整读 `transcript.json`**（用 `brief`）；查 27 类句子剪法与 9 族原语用 `make_video.py editplan guide --sentence ... --prim ...`；审素材先看 `output/assets_sheet.jpg`，审镜先看 `output/contact_sheet.jpg`。
 
 ### 执行步骤
 1. **Step 1 · 极速建基 + 单屏速览（支持录前规划）**

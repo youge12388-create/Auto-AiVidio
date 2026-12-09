@@ -564,12 +564,29 @@ def remap_storyboard_timings(
         if isinstance(data, dict):
             # 契约 X1：递归重映射全部主轴时间锚点（含嵌套 tokens[].at / nodes[].at / keys[].t 等）
             remap_time_anchors_recursive(data, map_t)
+        fzs = sc.get("focus_zooms")
+        if isinstance(fzs, list):
+            for fz in fzs:
+                if isinstance(fz, dict):
+                    _remap_span(fz)
+                    remap_time_anchors_recursive(fz, map_t)
+                    if isinstance(fz.get("cut_at"), (int, float)) and not isinstance(fz.get("cut_at"), bool):
+                        fz["cut_at"] = map_t(float(fz["cut_at"]))
         # 末场原本贴片尾时自动贴齐新片尾
         if idx == len(scenes) - 1 and idx < len(orig_scenes):
             if float(orig_scenes[idx].get("end", 0.0)) >= float(old_duration) - 0.15:
                 sc["end"] = new_dur
     if scenes and orig_scenes and float(orig_scenes[0].get("start", 1.0)) <= 0.05:
         scenes[0]["start"] = 0.0
+
+    for ct_owner in (sb, sb.get("meta") if isinstance(sb.get("meta"), dict) else None):
+        if isinstance(ct_owner, dict) and isinstance(ct_owner.get("camera_track"), list):
+            for cue in ct_owner["camera_track"]:
+                if isinstance(cue, dict):
+                    _remap_span(cue)
+                    remap_time_anchors_recursive(cue, map_t)
+                    if isinstance(cue.get("cut_at"), (int, float)) and not isinstance(cue.get("cut_at"), bool):
+                        cue["cut_at"] = map_t(float(cue["cut_at"]))
 
     aud = sb.get("audio")
     if isinstance(aud, dict):

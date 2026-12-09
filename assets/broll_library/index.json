@@ -141,7 +141,9 @@
       "description": "1080p RGB 机械键盘实拍高光，呼应开场自动化冲击感",
       "license": "unspecified",
       "creator": "project_local",
-      "source": ""
+      "source": "",
+      "retired": true,
+      "retired_reason": "历史跨片高频复用(4次)的通用RGB键盘空镜，已停用防画面同质化"
     },
     {
       "file": "videos/vid-speed-typing_6a150f8b.mp4",
@@ -159,7 +161,9 @@
       "description": "真实人工键盘打字实拍作暗化动态底纹，上叠透明红线破立卡片",
       "license": "unspecified",
       "creator": "project_local",
-      "source": ""
+      "source": "",
+      "retired": true,
+      "retired_reason": "历史跨片高频复用(4次)的通用打字键盘空镜，已停用防画面同质化"
     },
     {
       "file": "images/openverse-1_1d5b7131.jpg",
@@ -243,7 +247,9 @@
       "description": "Discussing Jordan Peterson, Unrealistic Expectations & Intellectual Purity",
       "license": "Internet Archive Public/CC",
       "creator": "Computing Forever",
-      "source": "https://archive.org/details/youtube-X5FCPTR9HbA"
+      "source": "https://archive.org/details/youtube-X5FCPTR9HbA",
+      "retired": true,
+      "retired_reason": "核验为访谈叠卡通人物画面，非通用空镜"
     },
     {
       "file": "videos/archive-vid-2-youtube-m61fwj16bvs_1c76b692.mp4",
@@ -259,7 +265,9 @@
       "description": "Downgrading: 6 Years Smartphone Free",
       "license": "Internet Archive Public/CC",
       "creator": "Computing Forever",
-      "source": "https://archive.org/details/youtube-m61FWj16Bvs"
+      "source": "https://archive.org/details/youtube-m61FWj16Bvs",
+      "retired": true,
+      "retired_reason": "核验为按键机叠卡通头像画面，非通用空镜"
     },
     {
       "file": "videos/archive-vid-1-roguelikecelebration_b01234dd.mp4",
@@ -277,7 +285,9 @@
       "description": "Roguelike Celebration 2020",
       "license": "Internet Archive Public/CC",
       "creator": "['Roguelike Celebration', 'Alexei Pepers', 'Noah Swartz', 'Lisa Brown', 'Tabitha",
-      "source": "https://archive.org/details/RoguelikeCelebration2020"
+      "source": "https://archive.org/details/RoguelikeCelebration2020",
+      "retired": true,
+      "retired_reason": "核验为带字幕与台标的人物演讲画面"
     },
     {
       "file": "videos/wikimedia-vid-1_a0e3c4bd.mp4",
@@ -296,7 +306,9 @@
       "description": "artificial intelligence server",
       "license": "CC BY 3.0",
       "creator": "<a rel=\"nofollow\" class=\"external text\" href=\"https://www.youtube.com/@federicop",
-      "source": "https://commons.wikimedia.org/wiki/File:Federico_Pistono_%E2%80%93_Star_Trek_and_Asimov,_How_Science_Fiction_Inspires_Innovation.webm"
+      "source": "https://commons.wikimedia.org/wiki/File:Federico_Pistono_%E2%80%93_Star_Trek_and_Asimov,_How_Science_Fiction_Inspires_Innovation.webm",
+      "retired": true,
+      "retired_reason": "核验为人物口播特写，非服务器/科技空镜"
     },
     {
       "file": "images/openverse-1_2070ef1b.jpg",
@@ -364,7 +376,9 @@
       "description": "using laptop browser",
       "license": "CC BY-SA 4.0",
       "creator": "Wikimedia Foundation; full credits list available in the collapsed table below t",
-      "source": "https://commons.wikimedia.org/wiki/File:WP25Mireia.webm"
+      "source": "https://commons.wikimedia.org/wiki/File:WP25Mireia.webm",
+      "retired": true,
+      "retired_reason": "核验为带大黑边竖屏拼图，旧标签误标"
     },
     {
       "file": "images/wikimedia-1_a64cad6c.png",
@@ -418,7 +432,9 @@
       "description": "smartphone scrolling social media",
       "license": "CC BY 3.0",
       "creator": "<a rel=\"nofollow\" class=\"external text\" href=\"https://www.youtube.com/@kindmusic",
-      "source": "https://commons.wikimedia.org/wiki/File:Dionne_Warwick_%26_Dolly_Parton_-_Peace_Like_A_River_(Official_Music_Video).webm"
+      "source": "https://commons.wikimedia.org/wiki/File:Dionne_Warwick_%26_Dolly_Parton_-_Peace_Like_A_River_(Official_Music_Video).webm",
+      "retired": true,
+      "retired_reason": "核验为极暗人物演讲画面，旧标签误标"
     },
     {
       "file": "videos/archive-vid-1-cptweets_12927ecd.mp4",
@@ -435,7 +451,9 @@
       "description": "Club Penguin Tweets",
       "license": "Internet Archive Public/CC",
       "creator": "Internet Archive",
-      "source": "https://archive.org/details/CPTweets"
+      "source": "https://archive.org/details/CPTweets",
+      "retired": true,
+      "retired_reason": "核验为3D游戏画面，旧标签误标，非通用口播空镜"
     },
     {
       "file": "images/openverse-1_83677e77.jpg",
@@ -555,7 +573,9 @@
       "description": "smartphone",
       "license": "CC BY 3.0",
       "creator": "<a rel=\"nofollow\" class=\"external text\" href=\"http://asap.plos.org/\">Acceleratin",
-      "source": "https://commons.wikimedia.org/wiki/File:Accelerating_Science_Award_Program_finalist_interviews_-_A_smartphone_becomes_a_microscope.ogv"
+      "source": "https://commons.wikimedia.org/wiki/File:Accelerating_Science_Award_Program_finalist_interviews_-_A_smartphone_becomes_a_microscope.ogv",
+      "retired": true,
+      "retired_reason": "核验为静态获奖标题页，非手机空镜"
     },
     {
       "file": "videos/wikimedia-vid-1_23ec3743.mp4",
@@ -567,7 +587,9 @@
       "description": "sound wave audio",
       "license": "CC BY-SA 4.0",
       "creator": "<a href=\"//commons.wikimedia.org/wiki/User:Ad%C3%A9la%C3%AFde_Calais_WMFr\" title",
-      "source": "https://commons.wikimedia.org/wiki/File:Audio_wikifranca_meeting_2020.07.15.webm"
+      "source": "https://commons.wikimedia.org/wiki/File:Audio_wikifranca_meeting_2020.07.15.webm",
+      "retired": true,
+      "retired_reason": "核验为640x480纯白屏低清视频"
     },
     {
       "file": "videos/wikimedia-vid-2_76fdfa3d.mp4",
@@ -579,7 +601,9 @@
       "description": "sound wave audio",
       "license": "CC BY-SA 4.0",
       "creator": "DrTrumpet",
-      "source": "https://commons.wikimedia.org/wiki/File:Demonstration_of_26_Guitar_Picks.webm"
+      "source": "https://commons.wikimedia.org/wiki/File:Demonstration_of_26_Guitar_Picks.webm",
+      "retired": true,
+      "retired_reason": "核验为带文字水印的吉他教学视频"
     },
     {
       "file": "videos/wikimedia-vid-1_da304b69.mp4",
@@ -591,7 +615,9 @@
       "description": "video editing camera studio",
       "license": "CC BY-SA 4.0",
       "creator": "CareerOneStop",
-      "source": "https://commons.wikimedia.org/wiki/File:Camera_Operators,_Television,_Video,_%26_Film_at_My_Next_Move.webm"
+      "source": "https://commons.wikimedia.org/wiki/File:Camera_Operators,_Television,_Video,_%26_Film_at_My_Next_Move.webm",
+      "retired": true,
+      "retired_reason": "核验为黑白复古拳击台拍摄，旧标签误标"
     },
     {
       "file": "videos/wikimedia-vid-2_92fabe24.mp4",
@@ -603,7 +629,9 @@
       "description": "video editing camera studio",
       "license": "Public domain",
       "creator": "NASA's Scientific Visualization Studio - KBR Wyle Services, LLC/Scott Wiessinger",
-      "source": "https://commons.wikimedia.org/wiki/File:Roman_Quarterly_Hardware_Highlights_(SVS14491_-_Roman_HardwareHighlights_Fall2023_better).webm"
+      "source": "https://commons.wikimedia.org/wiki/File:Roman_Quarterly_Hardware_Highlights_(SVS14491_-_Roman_HardwareHighlights_Fall2023_better).webm",
+      "retired": true,
+      "retired_reason": "核验为带FALL 2023大字的航拍视频"
     },
     {
       "file": "images/openverse-1_ee62ea78.jpg",
@@ -700,6 +728,127 @@
       "license": "by",
       "creator": "English106",
       "source": "https://www.flickr.com/photos/47381479@N04/4357529719"
+    },
+    {
+      "file": "videos/wikimedia-vid-1_b0dcc987.mp4",
+      "sha256": "b0dcc98749088af8ea79fd5ab4aef6510291312936864faffeebc90c05b746bf",
+      "kind": "video",
+      "tags": [
+        "blender 3d"
+      ],
+      "description": "blender 3d",
+      "license": "CC BY 3.0",
+      "creator": "<a rel=\"nofollow\" class=\"external text\" href=\"https://www.youtube.com/@Realistis",
+      "source": "https://commons.wikimedia.org/wiki/File:2D_image_to_3D_travelling,_in_less_than_5_minutes_%E2%80%93_Blender_and_Stable_Diffusion_in_Automatic1111_(graphics_arts_tutorial).webm"
+    },
+    {
+      "file": "videos/wikimedia-vid-2_b4679630.mp4",
+      "sha256": "b4679630fb645d1e2932ebe4e36302ed9fb538beeb300bc028ad8a8370946337",
+      "kind": "video",
+      "tags": [
+        "blender 3d"
+      ],
+      "description": "blender 3d",
+      "license": "CC BY-SA 4.0",
+      "creator": "<a href=\"//commons.wikimedia.org/wiki/User:YuriNikolai\" class=\"mw-redirect\" titl",
+      "source": "https://commons.wikimedia.org/wiki/File:Blender_2.9_AMD_normals_bug.webm",
+      "retired": true,
+      "retired_reason": "核验为Blender法线bug测试录屏，画面简陋"
+    },
+    {
+      "file": "videos/wikimedia-vid-1_708c78c3.mp4",
+      "sha256": "708c78c3fbe5b3b7cf97e62b11e3bfd16378895479c2e7c53608261bbf01b4ff",
+      "kind": "video",
+      "tags": [
+        "inkscape",
+        "gimp"
+      ],
+      "description": "inkscape",
+      "license": "CC BY-SA 4.0",
+      "creator": "Creative Commons Indonesia",
+      "source": "https://commons.wikimedia.org/wiki/File:FOSS_Sebagai_Perangkat_Lunak_Alternatif_Dalam_Membuat_Konten_SPT.webm",
+      "retired": true,
+      "retired_reason": "核验为带外语字幕与CC方块的人物访谈"
+    },
+    {
+      "file": "videos/wikimedia-vid-2_0523b763.mp4",
+      "sha256": "0523b76378b91956ad4df061e4334a9508bc1b40067b8f4f1c479cc599792843",
+      "kind": "video",
+      "tags": [
+        "inkscape"
+      ],
+      "description": "inkscape",
+      "license": "CC0",
+      "creator": "<a href=\"//commons.wikimedia.org/wiki/User:Info-farmer\" title=\"User:Info-farmer\"",
+      "source": "https://commons.wikimedia.org/wiki/File:Inkscape-Tamil-changing-interface-language.webm",
+      "retired": true,
+      "retired_reason": "核验为老旧桌面录屏器与切换语言界面"
+    },
+    {
+      "file": "videos/wikimedia-vid-3_aff0e379.mp4",
+      "sha256": "aff0e379361c5247c5c2f55613b0c9dfd1be0fd18b86a37099fcdc284b6c9582",
+      "kind": "video",
+      "tags": [
+        "inkscape"
+      ],
+      "description": "inkscape",
+      "license": "CC0",
+      "creator": "<a href=\"//commons.wikimedia.org/wiki/User:Info-farmer\" title=\"User:Info-farmer\"",
+      "source": "https://commons.wikimedia.org/wiki/File:Inkscape-Tamil-finding-version.webm",
+      "retired": true,
+      "retired_reason": "核验为老旧桌面录屏器与查看版本界面"
+    },
+    {
+      "file": "videos/wikimedia-vid-1_b9b386e5.mp4",
+      "sha256": "b9b386e57df0bf8c7120920e5717651c14bae32dd87ae29a2ac16d4b3a68038d",
+      "kind": "video",
+      "tags": [
+        "gimp"
+      ],
+      "description": "gimp",
+      "license": "CC BY-SA 3.0",
+      "creator": "No machine-readable author provided. <a href=\"//commons.wikimedia.org/wiki/User:",
+      "source": "https://commons.wikimedia.org/wiki/File:Crop_with_the_Gimp.ogv",
+      "retired": true,
+      "retired_reason": "核验为早期复古GIMP界面(962x646)"
+    },
+    {
+      "file": "videos/wikimedia-vid-3_9230a0b9.mp4",
+      "sha256": "9230a0b9ec8050feaac019b60817fa94a205f07941c7991f74b7e11099543dbd",
+      "kind": "video",
+      "tags": [
+        "gimp"
+      ],
+      "description": "gimp",
+      "license": "CC BY 3.0",
+      "creator": "<a href=\"//commons.wikimedia.org/w/index.php?title=User:Banangroda&amp;action=ed",
+      "source": "https://commons.wikimedia.org/wiki/File:GIMP_-_Hotkeys_On-The-Fly.ogv",
+      "retired": true,
+      "retired_reason": "核验为早期复古GIMP快捷键设置界面"
+    },
+    {
+      "file": "videos/wikimedia-vid-1_c5253e85.mp4",
+      "sha256": "c5253e85b29d16c9a8dd1e2b540236036c7dae876b78a5b193d1a813836317f4",
+      "kind": "video",
+      "tags": [
+        "krita"
+      ],
+      "description": "krita",
+      "license": "CC BY-SA 4.0",
+      "creator": "David Revoy",
+      "source": "https://commons.wikimedia.org/wiki/File:Ada_from_Ada_%26_Zangemann_Krita_Process_David_Revoy.webm"
+    },
+    {
+      "file": "videos/wikimedia-vid-2_154feb41.mp4",
+      "sha256": "154feb4135c70a487959f277adfb49d423607a4d117ebdb8f4695a2238ba10c1",
+      "kind": "video",
+      "tags": [
+        "krita"
+      ],
+      "description": "krita",
+      "license": "CC BY 3.0",
+      "creator": "<a rel=\"nofollow\" class=\"external text\" href=\"https://youtube.com/user/DeevadRev",
+      "source": "https://commons.wikimedia.org/wiki/File:Aqua_dream_David_Revoy.ogv"
     }
   ]
 }

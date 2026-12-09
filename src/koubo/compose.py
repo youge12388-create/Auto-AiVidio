@@ -29,6 +29,7 @@ from .config import (
     resolve_canvas_size,
     resolve_ffmpeg_binaries,
 )
+from .camera import apply_virtual_camera, eval_camera_state, normalize_camera_track
 from .face import load_project_face
 from .graphics import (
     _in_intervals,
@@ -1179,9 +1180,12 @@ def _compose_frame(
     is_over_person: bool = False,
     is_ar_sandwich: bool = False,
     fg_frame: np.ndarray | None = None,
+    camera_cues: list[dict[str, Any]] | None = None,
+    fps: float = 30.0,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """单帧合成公共路径，支持常规舞台、over_person、AR 夹层与 media_sandwich(stage_bg -> media -> stage_fg)。"""
+    """单帧合成公共路径，支持常规舞台、over_person、AR 夹层、media_sandwich 与字幕前全画布焦点急推。"""
     ch, cw = gfx_frame.shape[:2]
+    cam_dt = 1.0 / max(1.0, float(fps))
 
     if is_ar_sandwich:
         person_bg = _extract_full_canvas_person(src_frame, state, face, cw, ch)
@@ -1202,6 +1206,8 @@ def _compose_frame(
             media_track.render_layer(canvas, t, "over_person", sequential=sequential)
         if fg_frame is not None:
             canvas = _blend_stage_over_bg(canvas, fg_frame)
+        if camera_cues:
+            canvas = apply_virtual_camera(canvas, eval_camera_state(camera_cues, t, dt=cam_dt))
         sub_renderer.render_overlay(canvas, sub_text)
         return canvas, stage_frame
 
@@ -1217,6 +1223,8 @@ def _compose_frame(
             media_track.render_layer(canvas, t, "over_person", sequential=sequential)
         if fg_frame is not None:
             canvas = _blend_stage_over_bg(canvas, fg_frame)
+        if camera_cues:
+            canvas = apply_virtual_camera(canvas, eval_camera_state(camera_cues, t, dt=cam_dt))
         sub_renderer.render_overlay(canvas, sub_text)
         return canvas, stage_frame
 
@@ -1243,6 +1251,8 @@ def _compose_frame(
         canvas[:topbar_h, :] = topbar
     if fg_frame is not None:
         canvas = _blend_stage_over_bg(canvas, fg_frame)
+    if camera_cues:
+        canvas = apply_virtual_camera(canvas, eval_camera_state(camera_cues, t, dt=cam_dt))
     sub_renderer.render_overlay(canvas, sub_text)
     return canvas, stage_frame
 
@@ -1333,6 +1343,7 @@ def export_stills(
     timeline = _build_person_timeline(sb_for_person, src_w, src_h, cw, ch, topbar_h=topbar_h, face_override=face)
     mask_cache = _MaskCache()
     sub_renderer = _build_subtitle_renderer(cw, ch, meta, aesthetic)
+    camera_cues = normalize_camera_track(storyboard)
     media_track = MediaClipTrack(
         proj,
         storyboard,
@@ -1435,6 +1446,8 @@ def export_stills(
                 is_over_person=_in_intervals(float(t), over_person_iv),
                 is_ar_sandwich=_in_intervals(float(t), ar_sandwich_iv),
                 fg_frame=stage_fg_map.get(round(float(t), 4)),
+                camera_cues=camera_cues,
+                fps=fps,
             )
 
             out_file = stills_dir / f"still_{idx:02d}_{t:.2f}s.png"
@@ -1728,6 +1741,9 @@ def render_final_video(
             base_dir=proj,
         )
         segmenter = PersonSegmenter() if ar_sandwich_iv else None
+        camera_cues = normalize_camera_track(storyboard)
+        if camera_cues:
+            print(f"[camera] 已启用全画布焦点急推轨道: {len(camera_cues)} 个关键推拉点")
 
         enc_name, enc_args = _resolve_h264_encoder(ffmpeg_bin, fast=False)
         print(f"[compose] 视频编码器已就绪: {enc_name}")
@@ -1876,6 +1892,8 @@ def render_final_video(
                         is_over_person=_in_intervals(float(t), over_person_iv),
                         is_ar_sandwich=_in_intervals(float(t), ar_sandwich_iv),
                         fg_frame=stage_fg_map.get(round(float(t), 4)),
+                        camera_cues=camera_cues,
+                        fps=fps,
                     )
 
                     while True:

@@ -24,6 +24,7 @@ import cv2
 import numpy as np
 
 from .audio import _measure_mono_voice_stats, _read_audio_stereo_f32, build_sfx_events, resolve_bgm_plan
+from .camera import normalize_camera_track
 from .compose import (
     _apply_subtitle_overrides,
     _estimate_storyboard_duration_from_dict,
@@ -43,8 +44,21 @@ from .face import load_project_face
 from .graphics import resolve_stage_plugins
 from .ledger import build_footage_ledger
 from .media import AMBIENT_LAYOUTS, MAX_KEN_BURNS_RATE, normalize_media_clips, resolve_media_path
+from .primitives import (
+    CONTAINER_TEMPLATES,
+    DEFAULT_PRIMITIVE_COOLDOWN_PROJECTS,
+    DEFAULT_PRIMITIVE_OVERLAP_FAIL_RATIO,
+    PRIMITIVE_CAPABILITIES,
+    get_recent_primitive_usage,
+)
 from .probe import probe_video
-from .stock import has_video_sources_ready
+from .stock import (
+    DEFAULT_BROLL_COOLDOWN_PROJECTS,
+    _sha256_path,
+    get_recent_broll_usage,
+    get_retired_broll_hashes,
+    has_video_sources_ready,
+)
 
 _KNOWN_AESTHETIC_THEMES = {
     "saas_violet",
@@ -553,6 +567,10 @@ def run_qa_audit(
     project_dir: str | Path,
     mode: str = "full",
     strict: bool = False,
+    *,
+    broll_ledger_path: str | Path | None = None,
+    primitive_ledger_path: str | Path | None = None,
+    library_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     """执行全维自动化质量验收（mode='plan' 渲染前预检，mode='full' 成片全量门禁）。"""
     proj = Path(project_dir).resolve()
@@ -581,7 +599,10 @@ def run_qa_audit(
     )
     ledger = build_footage_ledger(proj, write=True)
     visual_mix = compute_visual_mix_metrics(proj, storyboard, duration, norm_clips)
-    video_env = has_video_sources_ready()
+    video_env = has_video_sources_ready(
+        exclude_project=proj.name,
+        ledger_path=broll_ledger_path,
+    )
 
     checks: list[dict[str, Any]] = []
     metrics: dict[str, Any] = {
@@ -744,6 +765,65 @@ def run_qa_audit(
         else:
             checks.append(_check_item("primitive_diversity", "anti_template", "pass", "原语多样性达标（无相邻重复，占比均衡）"))
 
+        # 跨片动效组件防撞脸门禁（读取 primitive_usage_ledger.json，近 2 片非容器核心内置原语）
+        allow_cross_tpls = {
+            str(x).strip()
+            for x in (meta.get("allow_cross_project_templates") or [])
+            if str(x).strip()
+        }
+        core_tpls = {
+            str(t).strip()
+            for t in tpls
+            if str(t).strip() in PRIMITIVE_CAPABILITIES
+            and str(t).strip() not in CONTAINER_TEMPLATES
+            and str(t).strip() not in allow_cross_tpls
+        }
+        recent_prim = get_recent_primitive_usage(
+            recent_n=DEFAULT_PRIMITIVE_COOLDOWN_PROJECTS,
+            ledger_path=primitive_ledger_path,
+            exclude_project=proj.name,
+            include_containers=False,
+        )
+        by_prim = recent_prim.get("by_template") or {}
+        prim_hits = sorted(core_tpls & set(by_prim.keys()))
+        worst_proj = ""
+        worst_overlap: list[str] = []
+        worst_ratio = 0.0
+        if core_tpls:
+            for rec in recent_prim.get("projects") or []:
+                shared = sorted(core_tpls & rec["templates"])
+                ratio = len(shared) / len(core_tpls)
+                if ratio > worst_ratio:
+                    worst_ratio = ratio
+                    worst_proj = str(rec["project"])
+                    worst_overlap = shared
+        metrics["cross_project_primitive_hits"] = {k: by_prim[k] for k in prim_hits}
+        metrics["cross_project_primitive_max_overlap_ratio"] = round(worst_ratio, 3)
+        if len(core_tpls) >= 3 and worst_ratio > DEFAULT_PRIMITIVE_OVERLAP_FAIL_RATIO:
+            checks.append(_check_item(
+                "cross_project_primitive_reuse",
+                "anti_template",
+                "fail",
+                f"核心动效与近期项目 '{worst_proj}' 重叠 {len(worst_overlap)}/{len(core_tpls)} ({worst_ratio:.0%} > {DEFAULT_PRIMITIVE_OVERLAP_FAIL_RATIO:.0%}): {', '.join(worst_overlap[:5])}",
+                "使用 `make_video.py catalog --recommend-script <脚本> --project <项目名>` 轮换近期未用过的冷门原语",
+            ))
+        elif prim_hits:
+            detail_hits = ", ".join(f"{k}({by_prim[k][0]})" for k in prim_hits[:5])
+            checks.append(_check_item(
+                "cross_project_primitive_reuse",
+                "anti_template",
+                "warn",
+                f"命中最近 {DEFAULT_PRIMITIVE_COOLDOWN_PROJECTS} 片已用核心动效 ({len(prim_hits)} 项): {detail_hits}",
+                "优先替换为近期未登场原语，保持跨片视觉新鲜度",
+            ))
+        else:
+            checks.append(_check_item(
+                "cross_project_primitive_reuse",
+                "anti_template",
+                "pass",
+                f"跨片动效防撞脸校验通过（与最近 {DEFAULT_PRIMITIVE_COOLDOWN_PROJECTS} 片核心内置原语零重叠）",
+            ))
+
     # B-6 媒体清晰度与自适应画框门禁（upscale / too_small / crop_loss / area_band / fullbleed_lowres）
     metrics["demoted_full_clips"] = [c["id"] for c in norm_clips if c.get("demoted_from") == "full"]
     checks.extend(evaluate_media_framing_checks(norm_clips))
@@ -811,6 +891,66 @@ def run_qa_audit(
         ))
     else:
         checks.append(_check_item("footage_reuse", "broll", "pass", "SHA-256 防复用台账校验通过（全片零素材重复）"))
+
+    # 跨片非自有 B-roll 硬冷却（近 4 片）与已停用素材硬阻断
+    retired_hashes = get_retired_broll_hashes(library_dir=library_dir)
+    recent_broll = get_recent_broll_usage(
+        recent_n=DEFAULT_BROLL_COOLDOWN_PROJECTS,
+        ledger_path=broll_ledger_path,
+        exclude_project=proj.name,
+    )
+    retired_hits: list[str] = []
+    cooldown_hits: list[str] = []
+    seen_checked_hash: set[str] = set()
+    for raw_clip in (storyboard.get("media_clips") or []):
+        if not isinstance(raw_clip, dict):
+            continue
+        if bool(raw_clip.get("allow_cross_project_reuse", False)):
+            continue
+        raw_src = str(raw_clip.get("src") or "").strip().replace("\\", "/")
+        src_origin = str(raw_clip.get("source") or "").strip().lower()
+        is_own = (src_origin == "own") or raw_src.lower().startswith("assets/own/") or "/assets/own/" in raw_src.lower()
+        if is_own or not raw_src:
+            continue
+        resolved_fp = resolve_media_path(proj, raw_src)
+        if resolved_fp is None or not resolved_fp.is_file():
+            continue
+        try:
+            digest = _sha256_path(resolved_fp).lower()
+        except Exception:
+            continue
+        if digest in seen_checked_hash:
+            continue
+        seen_checked_hash.add(digest)
+        label = resolved_fp.name
+        if digest in retired_hashes:
+            retired_hits.append(f"{label}（{retired_hashes[digest]['reason']}）")
+        elif digest in recent_broll:
+            projs_txt = "/".join(recent_broll[digest][:3])
+            cooldown_hits.append(f"{label}（近期用于: {projs_txt}）")
+
+    metrics["cross_project_broll_retired_hits"] = retired_hits
+    metrics["cross_project_broll_cooldown_hits"] = cooldown_hits
+    if retired_hits or cooldown_hits:
+        parts: list[str] = []
+        if retired_hits:
+            parts.append(f"已停用素材 {len(retired_hits)} 份: {'; '.join(retired_hits[:3])}")
+        if cooldown_hits:
+            parts.append(f"近 {DEFAULT_BROLL_COOLDOWN_PROJECTS} 片重复使用 {len(cooldown_hits)} 份: {'; '.join(cooldown_hits[:3])}")
+        checks.append(_check_item(
+            "cross_project_broll_reuse",
+            "broll",
+            "fail",
+            "跨片素材硬拦截 — " + " | ".join(parts),
+            "替换为全新贴题实拍/录屏，或生成专属定制视觉图（自有 assets/own/ 素材自动豁免）",
+        ))
+    else:
+        checks.append(_check_item(
+            "cross_project_broll_reuse",
+            "broll",
+            "pass",
+            f"跨片素材防复用校验通过（零停用素材，且近 {DEFAULT_BROLL_COOLDOWN_PROJECTS} 片非自有素材零重复）",
+        ))
 
     # 亚像素静图推镜速度硬上限 (<= 2.0%/s)
     fast_kb = [
@@ -1102,6 +1242,76 @@ def run_qa_audit(
         checks.append(_check_item("camera_flicker", "camera", "fail", f"存在极短人像闪现片段 (<0.7s): {', '.join(flickers)}"))
     else:
         checks.append(_check_item("camera_flicker", "camera", "pass", "机位切换无异常闪现"))
+
+    # 镜头推进/拉远运镜覆盖率检测（避免全片沦为静态贴图 PPT）
+    custom_js_blob = "\n".join(
+        p.read_text(encoding="utf-8", errors="ignore")
+        for p in plugin_js
+        if p.is_file() and p.parent == proj
+    )
+    active_motion_modes = {"push_in", "pull_out", "settle_push", "macro_focus"}
+    camera_cues = normalize_camera_track(storyboard)
+    metrics["focus_zoom_count"] = len(camera_cues)
+    eval_scenes = [
+        sc for sc in scenes
+        if str(sc.get("template") or "").strip() not in ("", "none", "chapter_bumper")
+        and (float(sc.get("end", 0.0)) - float(sc.get("start", 0.0))) >= 1.2
+    ]
+    dynamic_count = 0
+    for sc in eval_scenes:
+        st_s = float(sc.get("start", 0.0))
+        ed_s = float(sc.get("end", 0.0))
+        tpl_s = str(sc.get("template") or "").strip()
+        s_data = sc.get("data") if isinstance(sc.get("data"), dict) else {}
+        cm_raw = sc.get("camera_motion")
+        cm_kind = str(cm_raw.get("kind") if isinstance(cm_raw, dict) else (cm_raw or "")).strip().lower()
+        has_cam = cm_kind in active_motion_modes
+        if not has_cam:
+            for cc in camera_cues:
+                if min(ed_s, float(cc["t_out_end"])) - max(st_s, float(cc["at"])) >= 0.15 and float(cc["zoom"]) > 1.05:
+                    has_cam = True
+                    break
+        if not has_cam and isinstance(s_data.get("zoom_handoff"), dict):
+            has_cam = True
+        if not has_cam and tpl_s in ("parallax_wall_hero", "spatial_carousel_deck_3d", "orbit_3d_ring"):
+            has_cam = True
+        if not has_cam and tpl_s == "timeline_graph_flow" and isinstance(s_data.get("camera"), dict) and s_data["camera"].get("follow"):
+            has_cam = True
+        if not has_cam:
+            for nc in norm_clips:
+                nc_st = float(nc.get("start", 0.0))
+                nc_ed = float(nc.get("end", 0.0))
+                if min(ed_s, nc_ed) - max(st_s, nc_st) < 0.4:
+                    continue
+                if len(nc.get("keys") or nc.get("box_keys") or []) >= 2:
+                    has_cam = True
+                    break
+                if float(nc.get("ken_burns_rate", 0.0)) >= 0.012:
+                    has_cam = True
+                    break
+        if not has_cam and tpl_s not in PRIMITIVE_CAPABILITIES and tpl_s and tpl_s in custom_js_blob:
+            if "scale(" in custom_js_blob:
+                has_cam = True
+        if has_cam:
+            dynamic_count += 1
+
+    motion_cov = (dynamic_count / len(eval_scenes)) if eval_scenes else 1.0
+    metrics["camera_motion_coverage"] = round(motion_cov, 3)
+    if eval_scenes and motion_cov < 0.60:
+        checks.append(_check_item(
+            "camera_motion_coverage",
+            "camera",
+            "warn",
+            f"有效推拉/镜头运镜覆盖率偏低: {dynamic_count}/{len(eval_scenes)} 幕 ({motion_cov:.0%} < 60%)，观感易显静态",
+            "为镜头交替配置 scene.camera_motion（push_in / pull_out / settle_push）或为画框补充 box_keys 推拉",
+        ))
+    else:
+        checks.append(_check_item(
+            "camera_motion_coverage",
+            "camera",
+            "pass",
+            f"镜头推拉运镜覆盖率良好: {dynamic_count}/{len(eval_scenes)} 幕 ({motion_cov:.0%})",
+        ))
 
     # --- 4b. 剪辑手法克制与粗剪接缝校验（融合 Editing Craft / kelip-edit 统计红线） ---
     short_text_scenes = [

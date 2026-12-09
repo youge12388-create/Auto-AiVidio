@@ -90,7 +90,7 @@ FRAMED_LAYOUTS = {
 MAX_UPSCALE_CRISP = 1.25
 MAX_UPSCALE_OVERRIDE = 1.50
 MAX_KEN_BURNS_RATE = 0.02
-DEFAULT_FRAMED_KB_RATE = 0.008
+DEFAULT_FRAMED_KB_RATE = 0.015
 
 # 预设面积、面积带、默认锚点与尺寸上限（横屏 16:9 基准）
 _LAYOUT_SPECS: dict[str, dict[str, Any]] = {
@@ -901,7 +901,31 @@ def normalize_media_clips(
                 "inner": list(inner_xyxy),
             }
         ]
-        raw_box_keys = item.get("box_keys") or []
+        raw_box_keys = item.get("box_keys")
+        has_explicit_box_keys = "box_keys" in item
+        if isinstance(raw_box_keys, list) and raw_box_keys:
+            pass
+        elif (
+            not has_explicit_box_keys
+            and bool(meta.get("auto_camera_motion", True))
+            and item.get("auto_motion") is not False
+            and layout not in ("full", "ambient_bg", "bg_dim", "pip_corner")
+            and clip_dur >= 1.5
+        ):
+            # 默认给未手写 box_keys 的画框片段施加轻度交替推近/拉远呼吸（仍受 max_upscale 清晰红线自动约束）
+            base_area = float(solved.get("area_ratio") or req_area or 0.30)
+            target_area = min(0.46, round(base_area * 1.15, 4)) if (idx % 2 == 0) else max(0.22, round(base_area * 0.87, 4))
+            if abs(target_area - base_area) >= 0.018:
+                raw_box_keys = [
+                    {
+                        "t": round(eff_start + min(0.18, clip_dur * 0.08), 4),
+                        "area": target_area,
+                        "dur_ms": max(500, int(round((clip_dur - min(0.26, clip_dur * 0.12)) * 1000))),
+                        "ease": "out_cubic" if (idx % 2 == 0) else "inout_cubic",
+                    }
+                ]
+        else:
+            raw_box_keys = []
         if isinstance(raw_box_keys, list):
             for bk in sorted(
                 [k for k in raw_box_keys if isinstance(k, dict) and k.get("t") is not None],
@@ -944,6 +968,23 @@ def normalize_media_clips(
                         "ease": str(bk.get("ease", "inout_cubic")).strip().lower(),
                     }
                 )
+
+        if not has_explicit_box_keys and len(keys) == 2 and (idx % 2 == 0):
+            w_s = keys[0]["box"][2] - keys[0]["box"][0]
+            w_e = keys[1]["box"][2] - keys[1]["box"][0]
+            if w_e - w_s < 12:
+                smaller_area = max(0.20, round(float(solved.get("area_ratio") or req_area or 0.30) * 0.87, 4))
+                s_solved = resolve_adaptive_frame(
+                    src_w, src_h, crop_pct, canvas_w, canvas_h,
+                    layout=layout, area=smaller_area, anchor=req_anchor,
+                    max_upscale=max_upscale_req, topbar_h=topbar_h, bottom_safe=b_safe,
+                    portrait_canvas=is_portrait_canvas, frame=frame_style, fit=fit_mode,
+                    source_origin=raw_source, media_type=media_type, actual_kind=actual_kind,
+                    polarity=polarity, allow_fullbleed=allow_fullbleed, allow_upscale=allow_upscale,
+                    keep_topbar=keep_topbar, overlay_side=overlay_side, overlay_width_ratio=overlay_width_ratio,
+                )
+                keys[0]["box"] = list(s_solved["box"])
+                keys[0]["inner"] = list(s_solved["inner"])
 
         default_z = _default_z_layer(layout)
         z_layer = str(item.get("z_layer", default_z)).strip().lower()

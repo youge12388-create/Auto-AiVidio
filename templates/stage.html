@@ -10445,7 +10445,51 @@
         el.classList.add(s.theme === "dark" ? "pol-dark" : "pol-light");
       }
 
-      const wrapped = _wrapSceneNode(s, el);
+      let sceneNode = el;
+      const cmRaw = s.camera_motion;
+      if (cmRaw && cmRaw !== "none") {
+        const cmObj = (typeof cmRaw === "object") ? cmRaw : { kind: String(cmRaw) };
+        const cmKind = String(cmObj.kind || "none").trim().toLowerCase();
+        const isSandwich = String(s.layer || "").trim().toLowerCase() === "media_sandwich" || s.template === "framed_media_callout";
+        if (cmKind && cmKind !== "none" && (!isSandwich || cmObj.apply_on_fg === true || !isTransparent)) {
+          const sStart = Number(s.start || 0);
+          const sDur = Math.max(0.2, Number(s.end || sStart + 1) - sStart);
+          const u = clamp((t - sStart) / sDur, 0, 1);
+          const outCubic = 1 - Math.pow(1 - u, 3);
+          const inOutCubic = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
+          let camSc = 1.0;
+          if (cmKind === "push_in") {
+            const f = Number.isFinite(Number(cmObj.from)) ? Number(cmObj.from) : 0.95;
+            const to = Number.isFinite(Number(cmObj.to)) ? Number(cmObj.to) : 1.07;
+            camSc = f + (to - f) * outCubic;
+          } else if (cmKind === "pull_out") {
+            const f = Number.isFinite(Number(cmObj.from)) ? Number(cmObj.from) : 1.09;
+            const to = Number.isFinite(Number(cmObj.to)) ? Number(cmObj.to) : 0.99;
+            camSc = f + (to - f) * inOutCubic;
+          } else if (cmKind === "settle_push") {
+            const uSettle = clamp(u / 0.24, 0, 1);
+            const drop = 1.0 + 0.11 * (1 - (1 - Math.pow(1 - uSettle, 4)));
+            const creep = 1.0 + 0.09 * inOutCubic;
+            camSc = drop * creep;
+          } else if (cmKind === "macro_focus") {
+            const f = Number.isFinite(Number(cmObj.from)) ? Number(cmObj.from) : 0.98;
+            const to = Number.isFinite(Number(cmObj.to)) ? Number(cmObj.to) : 1.14;
+            camSc = f + (to - f) * inOutCubic;
+          }
+          if (Math.abs(camSc - 1.0) > 0.0005) {
+            const camWrap = document.createElement("div");
+            camWrap.className = "koubo-scene-cam";
+            const orig = Array.isArray(cmObj.origin) && cmObj.origin.length === 2
+              ? `${(Number(cmObj.origin[0]) * 100).toFixed(1)}% ${(Number(cmObj.origin[1]) * 100).toFixed(1)}%`
+              : "50% 48%";
+            camWrap.style.cssText = `position:absolute;inset:0;transform-origin:${orig};pointer-events:none;overflow:hidden;transform:scale(${camSc.toFixed(4)});`;
+            camWrap.appendChild(el);
+            sceneNode = camWrap;
+          }
+        }
+      }
+
+      const wrapped = _wrapSceneNode(s, sceneNode);
       const tr = s.enter_transition;
       if (tr && typeof tr === "object" && tr.kind) {
         const kind = String(tr.kind).trim().toLowerCase();
