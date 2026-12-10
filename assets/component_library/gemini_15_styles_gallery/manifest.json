@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "id": "gemini_15_styles_gallery",
+  "kind": "stage_plugin",
+  "template_id": "s01_handdrawn",
+  "title": "15种视觉风格暗房画廊动效套件",
+  "description": "包含逐帧手绘、等轴2.5D、扁平矢量、Three.js 3D渲染、线条动画、拓扑形变、贴纸科普、赛博HUD、拼剪贴纸、弥散玻璃、包豪斯几何、复古Synthwave、8-bit像素、GLSL液态融球、综艺花字共15套零模板原创动效引擎与暗房随色画廊框。",
+  "concepts": [
+    "cards"
+  ],
+  "uses": [
+    "images"
+  ],
+  "tags": [
+    "15种风格",
+    "手绘",
+    "等轴2.5D",
+    "3D渲染",
+    "赛博朋克HUD",
+    "包豪斯",
+    "Synthwave",
+    "像素",
+    "液态流体",
+    "综艺花字"
+  ],
+  "aspects": "16:9",
+  "energy": "high",
+  "native_duration_s": 9.0,
+  "entry": "plugin.js",
+  "entry_css": "plugin.css",
+  "scene_name": null,
+  "preview": "preview.jpg",
+  "sample_data": null,
+  "adaptation": "在 storyboard.json 场景中直接设置 template='s01_handdrawn'，无需拷贝 JS/CSS 即可全局直出渲染。",
+  "source_origin": "custom",
+  "files": [
+    {
+      "path": "plugin.js",
+      "size": 146890,
+      "sha256": "3d1582ffa4ba74904b07dbf38660501010be8aceb25877b76c125c4d5b58e81e"
+    },
+    {
+      "path": "plugin.css",
+      "size": 7348,
+      "sha256": "f3c9b1c9ebd8aa183523e27f2e99f0de926ec714c3fc7aedefb5c2893d8c28d9"
+    },
+    {
+      "path": "preview.jpg",
+      "size": 240209,
+      "sha256": "4834ac930ba1a2f7ccbaa4073d477f6881936462ff50b4e9099a525f40d63836"
+    }
+  ],
+  "created_at": "2026-12-10T07:30:21+00:00",
+  "updated_at": "2026-12-10T07:30:21+00:00"
+}

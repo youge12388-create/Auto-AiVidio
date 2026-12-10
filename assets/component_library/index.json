@@ -1,6 +1,33 @@
 {
   "schema_version": 1,
-  "updated_at": null,
-  "count": 0,
-  "components": []
+  "updated_at": "2026-12-10T07:30:21+00:00",
+  "count": 1,
+  "components": [
+    {
+      "id": "gemini_15_styles_gallery",
+      "kind": "stage_plugin",
+      "template_id": "s01_handdrawn",
+      "title": "15种视觉风格暗房画廊动效套件",
+      "aspects": "16:9",
+      "concepts": [
+        "cards"
+      ],
+      "uses": [
+        "images"
+      ],
+      "tags": [
+        "15种风格",
+        "手绘",
+        "等轴2.5D",
+        "3D渲染",
+        "赛博朋克HUD",
+        "包豪斯",
+        "Synthwave",
+        "像素",
+        "液态流体",
+        "综艺花字"
+      ],
+      "updated_at": "2026-12-10T07:30:21+00:00"
+    }
+  ]
 }

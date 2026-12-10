@@ -1,0 +1,383 @@
+/* ==========================================================================
+   《我经常使用 Gemini 制作视频的 15 种风格》
+   方案 A · 暗房随色画廊（左文右画） · 零模板自由画布高定样式
+   ========================================================================== */
+
+:root {
+  --font-display: "KouboSans", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --font-mono: "Consolas", "Cascadia Mono", "SF Mono", "Courier New", monospace;
+}
+
+.g15-stage {
+  position: relative;
+  width: 1920px;
+  height: 1080px;
+  overflow: hidden;
+  font-family: var(--font-display);
+  color: #f8fafc;
+  user-select: none;
+}
+
+/* 暗房自适应染色氛围背景 */
+.g15-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+}
+
+.g15-bg-orb-a,
+.g15-bg-orb-b {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.g15-bg-orb-a {
+  width: 1120px;
+  height: 1120px;
+  left: -260px;
+  top: -280px;
+  filter: blur(110px);
+  opacity: 0.42;
+}
+
+.g15-bg-orb-b {
+  width: 1240px;
+  height: 1240px;
+  right: -240px;
+  bottom: -360px;
+  filter: blur(130px);
+  opacity: 0.34;
+}
+
+/* 极细腻电影暗房磨砂噪点 + 柔和暗角 */
+.g15-bg-vignette {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(ellipse 85% 85% at 54% 48%, rgba(255, 255, 255, 0.03) 0%, rgba(0, 0, 0, 0.46) 100%),
+    repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.012) 0px, rgba(255, 255, 255, 0.012) 1px, transparent 1px, transparent 3px);
+  pointer-events: none;
+}
+
+/* 顶部系列栏 */
+.g15-topbar {
+  position: absolute;
+  top: 46px;
+  left: 76px;
+  right: 76px;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.g15-series {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-size: 18px;
+  letter-spacing: 0.04em;
+  color: rgba(255, 255, 255, 0.56);
+}
+
+.g15-series strong {
+  color: rgba(255, 255, 255, 0.94);
+  font-weight: 700;
+}
+
+.g15-series-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.g15-series-right {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  letter-spacing: 0.22em;
+  color: rgba(255, 255, 255, 0.36);
+}
+
+/* 左侧策展信息栏 */
+.g15-info {
+  position: absolute;
+  left: 76px;
+  top: 152px;
+  width: 516px;
+  height: 710px;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.g15-info-top {
+  display: flex;
+  flex-direction: column;
+}
+
+.g15-index {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 18px;
+}
+
+.g15-index-num {
+  font-family: var(--font-mono);
+  font-size: 62px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.03em;
+}
+
+.g15-index-total {
+  font-family: var(--font-mono);
+  font-size: 24px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.36);
+}
+
+.g15-title {
+  font-size: 56px;
+  font-weight: 800;
+  line-height: 1.14;
+  letter-spacing: -0.015em;
+  color: #ffffff;
+  margin-bottom: 12px;
+  text-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+}
+
+.g15-title.is-compact {
+  font-size: 46px;
+  line-height: 1.18;
+}
+
+.g15-en {
+  font-family: var(--font-mono);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.48);
+  margin-bottom: 22px;
+}
+
+.g15-rule {
+  height: 3px;
+  border-radius: 99px;
+  margin-bottom: 24px;
+}
+
+.g15-desc {
+  font-size: 21px;
+  line-height: 1.72;
+  color: rgba(241, 245, 249, 0.78);
+  margin-bottom: 28px;
+  max-width: 486px;
+  font-weight: 400;
+}
+
+.g15-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.g15-tag {
+  font-size: 15px;
+  font-weight: 500;
+  padding: 7px 16px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: rgba(255, 255, 255, 0.84);
+  letter-spacing: 0.02em;
+}
+
+/* 左侧底部作品元信息 + 15 段进度胶囊 */
+.g15-info-bottom {
+  padding-top: 22px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.g15-work {
+  font-size: 17px;
+  color: rgba(255, 255, 255, 0.56);
+  margin-bottom: 14px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.g15-work strong {
+  color: rgba(255, 255, 255, 0.92);
+  font-weight: 600;
+}
+
+.g15-playback {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 15px;
+  margin-bottom: 14px;
+}
+
+.g15-playing {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: rgba(255, 255, 255, 0.78);
+  font-weight: 500;
+}
+
+.g15-play-tri {
+  font-size: 12px;
+}
+
+.g15-clock {
+  font-family: var(--font-mono);
+  font-size: 15px;
+  letter-spacing: 0.06em;
+  color: rgba(255, 255, 255, 0.62);
+}
+
+.g15-progress-rail {
+  display: grid;
+  grid-template-columns: repeat(15, 1fr);
+  gap: 6px;
+  width: 100%;
+}
+
+.g15-seg {
+  height: 5px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+  position: relative;
+}
+
+.g15-seg-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-radius: 99px;
+}
+
+/* 右侧 16:9 悬浮动画视窗 */
+.g15-viewport-wrap {
+  position: absolute;
+  left: 644px;
+  top: 152px;
+  width: 1200px;
+  height: 675px;
+  z-index: 10;
+}
+
+.g15-viewport-glow {
+  position: absolute;
+  inset: -18px;
+  border-radius: 34px;
+  filter: blur(36px);
+  opacity: 0.24;
+  z-index: 0;
+  pointer-events: none;
+}
+
+.g15-viewport {
+  position: relative;
+  width: 1200px;
+  height: 675px;
+  border-radius: 22px;
+  overflow: hidden;
+  z-index: 1;
+  box-shadow:
+    0 34px 90px rgba(0, 0, 0, 0.58),
+    0 10px 28px rgba(0, 0, 0, 0.42),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  background: #0b0f17;
+}
+
+.g15-viewport canvas {
+  display: block;
+  width: 1200px;
+  height: 675px;
+}
+
+.g15-viewport-caption {
+  position: absolute;
+  right: 12px;
+  bottom: -36px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  letter-spacing: 0.18em;
+  color: rgba(255, 255, 255, 0.34);
+  text-transform: uppercase;
+}
+
+/* ==========================================================================
+   片头 & 片尾全屏剧场样式
+   ========================================================================== */
+.g15-hero-stage {
+  position: relative;
+  width: 1920px;
+  height: 1080px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(circle at 50% 42%, #1a1b30 0%, #0a0b14 68%, #05060b 100%);
+  font-family: var(--font-display);
+  color: #ffffff;
+}
+
+.g15-hero-kicker {
+  font-family: var(--font-mono);
+  font-size: 16px;
+  letter-spacing: 0.34em;
+  color: #a5b4fc;
+  text-transform: uppercase;
+  margin-bottom: 26px;
+  padding: 8px 22px;
+  border-radius: 999px;
+  border: 1px solid rgba(165, 180, 252, 0.28);
+  background: rgba(99, 102, 241, 0.12);
+}
+
+.g15-hero-title {
+  font-size: 82px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.18;
+  text-align: center;
+  max-width: 1520px;
+  margin-bottom: 22px;
+  background: linear-gradient(135deg, #ffffff 10%, #e0e7ff 55%, #a5f3fc 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.g15-hero-sub {
+  font-size: 26px;
+  color: rgba(226, 232, 240, 0.72);
+  letter-spacing: 0.08em;
+  margin-bottom: 58px;
+}
+
+.g15-swatch-row {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  justify-content: center;
+}
+
+.g15-swatch-pill {
+  width: 58px;
+  height: 10px;
+  border-radius: 999px;
+}
