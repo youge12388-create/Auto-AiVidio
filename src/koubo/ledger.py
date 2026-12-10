@@ -10,14 +10,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import shutil
 from collections import defaultdict
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from PIL import Image
 
 from .compose import _estimate_storyboard_duration_from_dict, _load_project_inputs
-from .config import TOP_BAR_HEIGHT, resolve_canvas_size
+from .config import ROOT_DIR, TOP_BAR_HEIGHT, resolve_canvas_size
 from .face import load_project_face
 from .media import is_image_path, is_video_path, normalize_media_clips, resolve_media_path
 from .probe import probe_video
@@ -379,3 +382,139 @@ def build_footage_ledger(
         ledger_path.write_text(json.dumps(ledger, ensure_ascii=False, indent=2), encoding="utf-8")
     ledger["ledger_path"] = str(ledger_path)
     return ledger
+
+
+def _sanitize_archive_stem(name: str, max_len: int = 44) -> str:
+    cleaned = re.sub(r'[\\/:*?"<>|\r\n\t]+', " ", str(name or "")).strip()
+    cleaned = re.sub(r"\s+", "_", cleaned).strip("._ ")
+    if len(cleaned) > max_len:
+        cleaned = cleaned[:max_len].rstrip("._ ")
+    return cleaned or "untitled"
+
+
+def _infer_project_title_and_note(pdir: Path) -> tuple[str, str]:
+    sb_path = pdir / "storyboard.json"
+    sub_path = pdir / "subtitles.json"
+    title = ""
+    note_parts: list[str] = []
+
+    if sb_path.is_file():
+        try:
+            sb = json.loads(sb_path.read_text(encoding="utf-8"))
+            meta = sb.get("meta") or {}
+            title = str(meta.get("title") or "").strip()
+            vi = meta.get("visual_identity")
+            if isinstance(vi, dict) and vi.get("concept"):
+                note_parts.append(str(vi["concept"]).strip())
+            elif meta.get("editing_style"):
+                note_parts.append(f"节奏:{meta['editing_style']}")
+            if bool(meta.get("no_presenter")):
+                note_parts.append("无人声/纯配音")
+        except Exception:
+            pass
+
+    if not title and sub_path.is_file():
+        try:
+            subs = json.loads(sub_path.read_text(encoding="utf-8"))
+            if isinstance(subs, list) and subs:
+                texts = [str(x.get("text") or "").strip() for x in subs[:3] if isinstance(x, dict)]
+                snippet = "，".join(t for t in texts if t)
+                if snippet:
+                    title = snippet[:34]
+                    note_parts.append("口播节选")
+        except Exception:
+            pass
+
+    if not title:
+        fallback = {
+            "cloud3d_demo_ai_power": "云端Blender光追3D演示_AI算力爆发",
+            "demo01": "早期口播混剪测试01",
+            "demo_hybrid_v2": "三层混合制演示测试V2",
+            "full01": "早期完整口播测试01",
+            "full02": "早期完整口播测试02",
+            "full03": "早期完整口播测试03",
+        }
+        title = fallback.get(pdir.name, pdir.name)
+    return title, (" · ".join(note_parts) if note_parts else "标准混剪成片")
+
+
+def sync_finished_videos_archive(
+    *,
+    projects_root: Path | None = None,
+    archive_dir: Path | None = None,
+    only_project: str | None = None,
+) -> dict[str, Any]:
+    """将 projects/*/output/final.mp4 统一归档至 output/finished_videos/ 并刷新中文备注清单。"""
+    proj_root = Path(projects_root).resolve() if projects_root else (ROOT_DIR / "projects").resolve()
+    out_dir = Path(archive_dir).resolve() if archive_dir else (ROOT_DIR / "output" / "finished_videos").resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if not proj_root.is_dir():
+        return {"archive_dir": str(out_dir), "count": 0, "readme_path": str(out_dir / "README.md")}
+
+    rows: list[dict[str, Any]] = []
+    for pdir in sorted(proj_root.iterdir()):
+        if not pdir.is_dir():
+            continue
+        mp4 = pdir / "output" / "final.mp4"
+        if not mp4.is_file():
+            continue
+
+        info = probe_video(mp4)
+        dur_s = float(info.get("duration") or 0.0)
+        w = int(info.get("width") or 0)
+        h = int(info.get("height") or 0)
+        fps = float(info.get("fps") or 0.0)
+        size_mb = round(mp4.stat().st_size / (1024 * 1024), 2)
+        mtime = datetime.fromtimestamp(mp4.stat().st_mtime)
+        title, note = _infer_project_title_and_note(pdir)
+        aspect = "9x16竖屏" if h > w else "16x9横屏"
+        dur_tag = f"{int(round(dur_s))}s"
+        dest_name = f"{mtime.strftime('%Y-%m-%d')}_{_sanitize_archive_stem(title)}_{pdir.name}_{dur_tag}.mp4"
+        dest_path = out_dir / dest_name
+
+        should_copy = (only_project is None) or (only_project == pdir.name) or (not dest_path.is_file())
+        if should_copy:
+            # 清理同一工程旧版归档（避免改标题/改时长后留下重复文件）
+            for old in out_dir.glob(f"*_{pdir.name}_*.mp4"):
+                if old.name != dest_name:
+                    try:
+                        old.unlink()
+                    except OSError:
+                        pass
+            if (not dest_path.is_file()) or int(dest_path.stat().st_mtime) != int(mp4.stat().st_mtime) or dest_path.stat().st_size != mp4.stat().st_size:
+                shutil.copy2(mp4, dest_path)
+
+        rows.append({
+            "mtime": mtime,
+            "time_str": mtime.strftime("%Y-%m-%d %H:%M"),
+            "proj": pdir.name,
+            "title": title,
+            "note": note,
+            "dur_s": round(dur_s, 1),
+            "spec": f"{w}x{h} ({aspect}, {int(round(fps))}fps)",
+            "size_mb": size_mb,
+            "dest_name": dest_name,
+            "src_rel": f"projects/{pdir.name}/output/final.mp4",
+        })
+
+    rows.sort(key=lambda r: r["mtime"], reverse=True)
+    lines = [
+        "# 往期生成视频成品总汇与备注清单",
+        "",
+        f"> 清点时间：{datetime.now().strftime('%Y-%m-%d %H:%M')}  |  共归档 **{len(rows)}** 支成片  |  总大小 **{round(sum(r['size_mb'] for r in rows), 2)} MB**",
+        "> 本目录位于 `.gitignore` 忽略范围内，仅在本地汇总方便查阅与发片，不会上传至 GitHub。",
+        "",
+        "| 序号 | 成品文件名 | 选题 / 内容说明 | 备注 | 制作时间 | 时长 | 规格 | 大小 | 原工程路径 |",
+        "| :---: | :--- | :--- | :--- | :--- | :---: | :--- | :---: | :--- |",
+    ]
+    for idx, r in enumerate(rows, 1):
+        lines.append(
+            f"| {idx:02d} | `{r['dest_name']}` | {r['title']} | {r['note']} | {r['time_str']} | {r['dur_s']}s | {r['spec']} | {r['size_mb']} MB | `{r['src_rel']}` |"
+        )
+    readme_path = out_dir / "README.md"
+    readme_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return {
+        "archive_dir": str(out_dir),
+        "count": len(rows),
+        "readme_path": str(readme_path),
+    }

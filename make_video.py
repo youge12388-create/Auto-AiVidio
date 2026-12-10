@@ -58,7 +58,7 @@ from koubo.ext_engines import (  # noqa: E402
 )
 from koubo.face import detect_video_face  # noqa: E402
 from koubo.jianying import export_jianying_draft  # noqa: E402
-from koubo.ledger import build_footage_ledger  # noqa: E402
+from koubo.ledger import build_footage_ledger, sync_finished_videos_archive  # noqa: E402
 from koubo.lookdev import extract_material_palette, render_concept_previews  # noqa: E402
 from koubo.matcher import get_engine_capabilities, match_project_assets  # noqa: E402
 from koubo.planner import build_storyboard_plan  # noqa: E402
@@ -357,6 +357,14 @@ def cmd_render(args: argparse.Namespace) -> None:
             if used_media_paths:
                 record_project_broll_usage(proj.name, used_media_paths)
                 print(f"[ledger/sync] 跨片素材冷却账本已同步更新: {len(used_media_paths)} 段")
+    except Exception:
+        pass
+    # 仅对仓库 projects/ 下的正式项目自动归档至 output/finished_videos/ 并刷新中文备注清单
+    try:
+        projects_root = (ROOT / "projects").resolve()
+        if proj.parent.resolve() == projects_root:
+            arch = sync_finished_videos_archive(projects_root=projects_root, only_project=proj.name)
+            print(f"[archive] 成片已自动归档至统一成品库: {arch['archive_dir']} (共 {arch['count']} 支)")
     except Exception:
         pass
     if args.with_draft:
