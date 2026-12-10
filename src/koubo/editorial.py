@@ -1148,15 +1148,15 @@ def check_edit_plan(
     tp = Path(target_path).resolve()
     if tp.is_dir():
         proj = tp
-        cand_resolved = proj / "edit_plan.resolved.json"
         cand_sb = proj / "storyboard.json"
-        if cand_resolved.is_file():
+        cand_resolved = proj / "edit_plan.resolved.json"
+        if cand_sb.is_file():
+            resolved = _storyboard_to_resolved_view(cand_sb, proj, style_override=style)
+        elif cand_resolved.is_file():
             resolved = json.loads(cand_resolved.read_text(encoding="utf-8"))
             resolved.setdefault("source_kind", "resolved_plan")
-        elif cand_sb.is_file():
-            resolved = _storyboard_to_resolved_view(cand_sb, proj, style_override=style)
         else:
-            raise FileNotFoundError(f"项目目录中未找到 edit_plan.resolved.json 或 storyboard.json: {proj}")
+            raise FileNotFoundError(f"项目目录中未找到 storyboard.json 或 edit_plan.resolved.json: {proj}")
     elif tp.name == "storyboard.json":
         proj = Path(project_dir).resolve() if project_dir else tp.parent
         resolved = _storyboard_to_resolved_view(tp, proj, style_override=style)

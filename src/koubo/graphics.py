@@ -1,4 +1,4 @@
-"""使用 Playwright 调用本机 Chrome 逐帧渲染动态图形模板（支持多进程并行分片、精准静态帧缓存与按需透明背景叠层）。"""
+"""使用 Playwright 调用本机 Chrome 逐帧渲染自由画布舞台（支持多进程并行分片、精准静态帧缓存、独立单幕 HTML 与按需透明背景叠层）。"""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ import numpy as np
 from playwright.sync_api import sync_playwright
 
 from .config import DEFAULT_FPS, DEFAULT_HEIGHT, DEFAULT_WIDTH, ROOT_DIR, STAGE_HTML_PATH, TOP_BAR_HEIGHT, resolve_canvas_size
+from .ext_engines import inline_storyboard_lottie_assets
 from .framecache import collect_stage_video_refs, extract_video_frames, frame_uri_pattern
 from . import media as _media_mod
 
@@ -29,10 +30,7 @@ html.koubo-bg-transparent #stage {
   background: transparent !important;
   background-image: none !important;
 }
-html.koubo-bg-transparent #bg-light,
-html.koubo-bg-transparent #bg-dark,
-html.koubo-bg-transparent #bg-dark-wall,
-html.koubo-bg-transparent .bg-photo {
+html.koubo-bg-transparent #backdrop-layer {
   opacity: 0 !important;
   visibility: hidden !important;
 }
@@ -73,33 +71,50 @@ def resolve_stage_plugins(
     base_dir: Path | None,
     storyboard: dict[str, Any],
 ) -> tuple[list[Path], list[Path]]:
-    """解析项目级轻量舞台扩展插件（custom_stage.css / custom_stage.js 或 meta.custom_css / meta.custom_js）。"""
-    if base_dir is None:
-        return [], []
-    proj = Path(base_dir).resolve()
-    meta = storyboard.get("meta") or {}
+    """解析全局自建组件库按需插件 + 项目级轻量舞台扩展插件（custom_stage.css / custom_stage.js）。
 
-    def _collect(default_name: str, meta_key: str) -> list[Path]:
-        raw = meta.get(meta_key)
-        candidates: list[Path] = []
-        if isinstance(raw, str) and raw.strip():
-            candidates.append((proj / raw.strip()).resolve())
-        elif isinstance(raw, list):
-            for item in raw:
-                if isinstance(item, str) and item.strip():
-                    candidates.append((proj / item.strip()).resolve())
-        default_path = (proj / default_name).resolve()
-        if default_path.is_file() and default_path not in candidates:
-            candidates.append(default_path)
+    全局资产库插件排在前，项目私有插件排在后，支持在单个项目中覆盖同名全局渲染器。
+    """
+    from .component_hub import resolve_library_stage_plugins
+
+    lib_css, lib_js = resolve_library_stage_plugins(storyboard)
+
+    proj_css: list[Path] = []
+    proj_js: list[Path] = []
+    if base_dir is not None:
+        proj = Path(base_dir).resolve()
+        meta = storyboard.get("meta") or {}
+
+        def _collect(default_names: Sequence[str], meta_keys: Sequence[str]) -> list[Path]:
+            candidates: list[Path] = []
+            for mk in meta_keys:
+                raw = meta.get(mk)
+                if isinstance(raw, str) and raw.strip():
+                    candidates.append((proj / raw.strip()).resolve())
+                elif isinstance(raw, list):
+                    for item in raw:
+                        if isinstance(item, str) and item.strip():
+                            candidates.append((proj / item.strip()).resolve())
+            for default_name in default_names:
+                default_path = (proj / default_name).resolve()
+                if default_path.is_file() and default_path not in candidates:
+                    candidates.append(default_path)
+            return [c for c in candidates if c.is_file()]
+
+        proj_css = _collect(("scenes.css", "custom_stage.css"), ("scene_css", "custom_css"))
+        proj_js = _collect(("scenes.js", "custom_stage.js"), ("scene_js", "custom_js"))
+
+    def _dedup(paths: list[Path]) -> list[Path]:
         out: list[Path] = []
         seen: set[Path] = set()
-        for c in candidates:
-            if c.is_file() and c not in seen:
-                seen.add(c)
-                out.append(c)
+        for p in paths:
+            rp = p.resolve()
+            if rp.is_file() and rp not in seen:
+                seen.add(rp)
+                out.append(rp)
         return out
 
-    return _collect("custom_stage.css", "custom_css"), _collect("custom_stage.js", "custom_js")
+    return _dedup([*lib_css, *proj_css]), _dedup([*lib_js, *proj_js])
 
 
 def _inject_stage_plugins(page: Any, css_texts: Sequence[str], js_texts: Sequence[str]) -> None:
@@ -129,10 +144,19 @@ _STEP_AND_CHECK_INIT_JS = r"""
       docEl.classList.toggle("koubo-bg-transparent", Boolean(wantAlpha));
     }
     const curDepth = docEl.dataset.kouboDepthPass || "all";
-    if (curDepth !== wantDepth && window.KouboStage && typeof window.KouboStage.setDepthPass === "function") {
-      window.KouboStage.setDepthPass(wantDepth);
+    if (curDepth !== wantDepth) {
+      if (window.KouboCanvas && typeof window.KouboCanvas.setDepthPass === "function") {
+        window.KouboCanvas.setDepthPass(wantDepth);
+      } else if (window.KouboStage && typeof window.KouboStage.setDepthPass === "function") {
+        window.KouboStage.setDepthPass(wantDepth);
+      } else {
+        docEl.dataset.kouboDepthPass = wantDepth;
+      }
     }
     window.renderAt(t);
+    if (typeof window.__kouboWaitReady === "function") {
+      await window.__kouboWaitReady();
+    }
 
     const imgs = document.images;
     if (imgs && imgs.length) {
@@ -157,17 +181,20 @@ _STEP_AND_CHECK_INIT_JS = r"""
       return false;
     }
 
+    const stage = document.getElementById("stage");
     const layer = document.getElementById("scenes-layer");
-    if (!layer) {
+    const bgLayer = document.getElementById("backdrop-layer");
+    const ovLayer = document.getElementById("overlay-layer");
+    if (!stage || !layer) {
       window.__kouboLastDomSig = null;
       return false;
     }
-    if (layer.querySelector("canvas, video") !== null) {
+    if (stage.querySelector("canvas, video, iframe") !== null) {
       window.__kouboLastDomSig = null;
       return false;
     }
-    if (typeof layer.getAnimations === "function") {
-      const anims = layer.getAnimations({ subtree: true });
+    if (typeof stage.getAnimations === "function") {
+      const anims = stage.getAnimations({ subtree: true });
       for (let i = 0; i < anims.length; i++) {
         if (anims[i].playState === "running") {
           window.__kouboLastDomSig = null;
@@ -176,28 +203,12 @@ _STEP_AND_CHECK_INIT_JS = r"""
       }
     }
 
-    const stage = document.getElementById("stage");
-    const bgDark = document.getElementById("bg-dark");
-    const wall = document.getElementById("bg-dark-wall");
-    const topbar = document.getElementById("topbar");
-    const tbHidden = topbar ? topbar.classList.contains("is-hidden") : true;
-    const tbSig = tbHidden ? "H" : (
-      topbar.className + "|" +
-      (document.getElementById("rec-text")?.textContent || "") + "|" +
-      (document.getElementById("rec-dot")?.style.opacity || "") + "|" +
-      (document.getElementById("chapter-pill")?.style.left || "") + "|" +
-      (document.getElementById("chapter-pill")?.style.width || "") + "|" +
-      (document.getElementById("flip-d1")?.textContent || "") +
-      (document.getElementById("flip-d2")?.textContent || "") + "|" +
-      (document.getElementById("flip-chap-title")?.textContent || "")
-    );
     const sig =
       (wantAlpha ? "1" : "0") + "|" + wantDepth + "|" +
-      (docEl.getAttribute("data-aesthetic") || "") + "|" +
-      (stage ? stage.className : "") + "|" +
-      (bgDark ? (bgDark.className + ":" + bgDark.style.opacity) : "") + "|" +
-      (wall ? wall.style.transform : "") + "|" +
-      tbSig + "||" + layer.innerHTML;
+      (stage.className || "") + "|" +
+      (bgLayer ? bgLayer.innerHTML : "") + "||" +
+      layer.innerHTML + "||" +
+      (ovLayer ? ovLayer.innerHTML : "");
 
     if (sig === window.__kouboLastDomSig) {
       return true;
@@ -287,14 +298,45 @@ def prepare_storyboard_payload(
     meta["height"] = height
     fps = int(meta.get("fps", DEFAULT_FPS) or DEFAULT_FPS)
 
-    sb_payload = dict(storyboard)
+    sb_payload = inline_storyboard_lottie_assets(dict(storyboard), base_dir)
     sb_payload["meta"] = meta
 
-    # 契约 X3：注入 _media_layout（Python 为权威布局求解器，JS 仅镜像读取）
+    # 将单幕本地独立 HTML 文件安全内联到内存载荷 _inlined_html（保留 <base href> 解析相对图片/脚本，同时彻底规避 file:// iframe 跨源限制）
+    if isinstance(sb_payload.get("scenes"), list):
+        proj_root = Path(base_dir).resolve() if base_dir is not None else ROOT_DIR
+        new_scenes: list[Any] = []
+        for sc in sb_payload["scenes"]:
+            if not isinstance(sc, dict):
+                new_scenes.append(sc)
+                continue
+            sc_copy = dict(sc)
+            raw_html_ref = str(sc_copy.get("html") or sc_copy.get("html_src") or "").strip()
+            if raw_html_ref and not sc_copy.get("html_code") and not sc_copy.get("_inlined_html"):
+                cand = Path(raw_html_ref)
+                if not cand.is_absolute():
+                    cand = (proj_root / cand).resolve()
+                if cand.is_file():
+                    raw_doc = cand.read_text(encoding="utf-8", errors="replace")
+                    base_href = cand.parent.resolve().as_uri().rstrip("/") + "/"
+                    if "<base " not in raw_doc.lower():
+                        if "<head>" in raw_doc.lower():
+                            import re as _re
+
+                            raw_doc = _re.sub(
+                                r"(?i)<head([^>]*)>",
+                                f'<head\\1><base href="{base_href}">',
+                                raw_doc,
+                                count=1,
+                            )
+                        else:
+                            raw_doc = f'<head><base href="{base_href}"></head>' + raw_doc
+                    sc_copy["_inlined_html"] = raw_doc
+            new_scenes.append(sc_copy)
+        sb_payload["scenes"] = new_scenes
+
+    # 契约 X3：注入 _media_layout（Python 为权威布局求解器，自由画布 JS 可直接读取坐标避让与标注）
     if "_media_layout" not in sb_payload or not isinstance(sb_payload.get("_media_layout"), dict):
-        aesthetic = str(meta.get("aesthetic", "saas_violet")).strip().lower()
-        default_tb = 0 if (aesthetic == "cinema_atelier" or meta.get("chrome") == "none") else TOP_BAR_HEIGHT
-        topbar_h = int(meta.get("topbar_height", default_tb))
+        topbar_h = int(meta.get("topbar_height", TOP_BAR_HEIGHT) or 0)
         if hasattr(_media_mod, "build_media_layout_payload"):
             sb_payload["_media_layout"] = _media_mod.build_media_layout_payload(
                 Path(base_dir).resolve() if base_dir is not None else ROOT_DIR,
@@ -322,8 +364,10 @@ def prepare_storyboard_payload(
             if not resolved.is_file():
                 continue
             info = extract_video_frames(resolved, fps=fps, max_w=960)
+            uri_pat = frame_uri_pattern(info)
             stage_video_map[ref] = {
-                "uri_pattern": frame_uri_pattern(info),
+                "uri_pattern": uri_pat,
+                "pattern": uri_pat,
                 "fps": int(info["fps"]),
                 "count": int(info["count"]),
                 "w": int(info["w"]),
@@ -362,6 +406,7 @@ def _init_worker_browser(
         page.add_style_tag(content=_TRANSPARENT_CSS)
     _inject_stage_plugins(page, plugin_css or [], plugin_js or [])
     page.evaluate("sb => window.loadStoryboard(sb)", sb_payload)
+    page.evaluate("() => window.__kouboWaitReady ? window.__kouboWaitReady() : Promise.resolve()")
     page.evaluate(_WAIT_IMAGES_JS)
     page.add_script_tag(content=_STEP_AND_CHECK_INIT_JS)
     _WORKER_STATE["pw"] = pw
@@ -377,10 +422,8 @@ def _collect_animated_intervals(
     storyboard: dict[str, Any],
     transparent_intervals: Sequence[tuple[float, float]] | None = None,
 ) -> list[tuple[float, float]]:
-    """收集存在连续帧间动画变化的时间区间，用于精准静态帧缓存判断。"""
+    """收集存在连续帧间动画变化的时间区间（自由画布场景默认按动态检查，由浏览器端 DOM 签名精确加速静态帧）。"""
     intervals: list[tuple[float, float]] = []
-    aes = str((storyboard.get("meta") or {}).get("aesthetic", "saas_violet")).strip().lower()
-    is_legacy = aes == "legacy"
 
     for ch in storyboard.get("chapters", []):
         st = float(ch.get("start", 0.0))
@@ -391,135 +434,20 @@ def _collect_animated_intervals(
         dur = float(kf.get("dur", 0.55))
         intervals.append((t - 0.08, t + dur + 0.16))
 
-    for sw in storyboard.get("theme_switches", []):
-        t = float(sw.get("t", 0.0))
-        dur = float(sw.get("dur", 0.6))
-        intervals.append((t - 0.08, t + dur + 0.16))
-
     for a, b in transparent_intervals or []:
         intervals.append((a - 0.10, a + 0.22))
         intervals.append((b - 0.22, b + 0.10))
 
-    # 真正存在连续逐帧位移/粒子/波形/旋转的组件才标记全段逐帧渲染
-    continuous_anim_tpls = {
-        "pipeline",
-        "chapter_bumper",
-        "browser_agent",
-        "speed_race",
-        "counter_equation",
-        "radar_to_sheet",
-        "orbit_3d_ring",
-        "scroll_converge",
-        "stage_wall_3d",
-        "particle_converge",
-        "deck_shuffle_3d",
-        "beam_hub_matrix",
-        "kinetic_typo_stomp",
-        "paper_balance_scale",
-        "sticker_relay_handoff",
-        "masonry_media_collage",
-        "spotlight_x_ray",
-        "console_hud_telemetry",
-        "terminal_code_matrix",
-        "highlighter_doc_extract",
-        "phone_mockup_reels",
-        "danmaku_barrage_storm",
-        "before_after_wipe",
-        "glitch_cyber_alert",
-        "stamp_verdict_seal",
-        "funnel_conversion",
-        "radar_pentagon_chart",
-        "bar_race_leaderboard",
-        "timeline_evolution",
-        "mindmap_burst",
-        "magazine_editorial_split",
-        "atelier_title_plate",
-        "ar_spatial_orbit_3d",
-        "vision_curved_terminal_3d",
-        "shader_tyndall_reveal",
-        "bento_glass_stack_3d",
-        "prism_metric_monolith_3d",
-        "spatial_carousel_deck_3d",
-        # 新增 7 个可组合语法原语（Track C motion_grammar.js）
-        "kinetic_stamp_pop",
-        "card_stack_3d",
-        "card_flip_reveal",
-        "framed_media_callout",
-        "parallax_wall_hero",
-        "timeline_graph_flow",
-        "asymmetric_focus_morph",
-    }
-
-    # SaaS 高定/研报卡片类：精确标注入场、内部元素生长与离场窗，中间稳定展示期直接命中 0ms 静态缓存
-    saas_settled_tpls = {
-        "saas_hero_metric": 1.05,
-        "saas_compare_flow": 1.15,
-        "saas_receipt_verdict": 1.45,
-        "saas_sidebar_showcase": 0.95,
-        "saas_curve_flow": 1.60,
-        "saas_window_stage": 1.35,
-        "editorial_stat_sheet": 1.45,
-        "cinema_stage_chart": 1.95,
-        "floating_wing_badges": 1.35,
-    }
-
-    # 内置常规可静默缓存模板集合（非此集合的插件自定义模板默认视为逐帧动画，避免缓存误冻结）
-    known_settled_tpls = set(saas_settled_tpls.keys()) | {
-        "person_callout",
-        "kinetic_hero",
-        "myth_buster",
-        "social_feed_sim",
-        "split_showcase",
-        "title_card",
-        "bullets",
-        "quote",
-        "compare",
-        "metrics",
-    }
-
     for sc in storyboard.get("scenes", []):
         st = float(sc.get("start", 0.0))
         ed = float(sc.get("end", 0.0))
-        tpl = str(sc.get("template", ""))
-        data = sc.get("data") or {}
-
-        is_custom_unknown = (tpl not in continuous_anim_tpls) and (tpl not in known_settled_tpls)
-        if (
-            tpl in continuous_anim_tpls
-            or sc.get("animated") is True
-            or (is_custom_unknown and sc.get("animated") is not False)
-            or (is_legacy and sc.get("theme") == "dark")
-        ):
-            intervals.append((st, ed))
+        if ed <= st:
             continue
-
-        enter_span = saas_settled_tpls.get(tpl, 0.72)
-        intervals.append((st - 0.06, min(ed, st + enter_span)))
-        intervals.append((max(st, ed - 0.30), ed + 0.06))
-
-        # 若 saas_sidebar_showcase 自动均分切换 tab，为每次切换点预留重绘窗
-        if tpl == "saas_sidebar_showcase" and not data.get("active_at"):
-            tabs = data.get("tabs") or []
-            if len(tabs) > 1 and ed > st:
-                seg = (ed - st) / len(tabs)
-                for k in range(1, len(tabs)):
-                    sw_t = st + k * seg
-                    intervals.append((sw_t - 0.05, sw_t + 0.12))
-
-        for key in ("reveal_at", "active_at", "anim_at", "beats", "setup_at", "strike_at", "rows_at", "clicks"):
-            val = data.get(key)
-            if isinstance(val, list):
-                for rt in val:
-                    r = float(rt)
-                    intervals.append((r - 0.08, r + 0.56))
-        if data.get("punch_at") is not None:
-            p = float(data["punch_at"])
-            intervals.append((p - 0.08, p + 0.56))
-
-        et = sc.get("enter_transition")
-        if isinstance(et, dict) and et.get("kind"):
-            et_dur = max(0.2, float(et.get("dur_ms", 400)) / 1000.0)
-            intervals.append((st - 0.08, min(ed + 0.08, st + et_dur + 0.16)))
+        if sc.get("animated") is False and not sc.get("lottie_overlays") and not sc.get("html") and not sc.get("html_src") and not sc.get("html_code"):
+            intervals.append((st - 0.06, min(ed, st + 0.60)))
+            intervals.append((max(st, ed - 0.25), ed + 0.06))
+        else:
+            intervals.append((st, ed))
 
     return intervals
 
@@ -599,7 +527,7 @@ def _in_intervals(t: float, intervals: Sequence[tuple[float, float]]) -> bool:
 def _state_signature(storyboard: dict[str, Any], t: float) -> tuple[Any, ...]:
     """生成当前时间点激活场景与章节的结构签名，确保静态帧绝不跨场景误复用。"""
     active_scenes = tuple(
-        (idx, sc.get("template", ""))
+        (idx, sc.get("renderer") or sc.get("scene") or sc.get("id") or sc.get("html") or sc.get("template") or "")
         for idx, sc in enumerate(storyboard.get("scenes", []))
         if float(sc.get("start", 0.0)) <= t <= float(sc.get("end", 0.0))
     )
@@ -816,8 +744,7 @@ def render_graphics_frames(
     meta = sb_payload["meta"]
     width = int(meta["width"])
     height = int(meta["height"])
-    aes = str(meta.get("aesthetic", "saas_violet")).strip().lower()
-    is_legacy = aes == "legacy"
+    is_legacy = False
 
     plugin_css_paths, plugin_js_paths = resolve_stage_plugins(base_dir, storyboard)
     plugin_css_texts = [p.read_text(encoding="utf-8") for p in plugin_css_paths]
@@ -956,6 +883,7 @@ def render_graphics_frames(
                     page.add_style_tag(content=_TRANSPARENT_CSS)
                 _inject_stage_plugins(page, plugin_css_texts, plugin_js_texts)
                 page.evaluate("sb => window.loadStoryboard(sb)", sb_payload)
+                page.evaluate("() => window.__kouboWaitReady ? window.__kouboWaitReady() : Promise.resolve()")
                 page.evaluate(_WAIT_IMAGES_JS)
                 page.add_script_tag(content=_STEP_AND_CHECK_INIT_JS)
 

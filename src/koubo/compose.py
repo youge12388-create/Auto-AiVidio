@@ -22,6 +22,7 @@ from .config import (
     DEFAULT_FPS,
     DEFAULT_HEIGHT,
     DEFAULT_WIDTH,
+    ROOT_DIR,
     SLOTS,
     SLOTS_PORTRAIT,
     STAGE_HTML_PATH,
@@ -806,31 +807,27 @@ class _SubtitleRenderer:
         frame[y0:y1, x0:x1] = np.clip(blended, 0, 255).astype(np.uint8)
 
 
-def _build_subtitle_renderer(cw: int, ch: int, meta: dict[str, Any], aesthetic: str) -> _SubtitleRenderer:
-    """从 meta.subtitle / 主题令牌构建字幕渲染器，支持 capsule_dark/capsule_light/minimal_low 与关键词染色。"""
+def _build_subtitle_renderer(cw: int, ch: int, meta: dict[str, Any], aesthetic: str = "free") -> _SubtitleRenderer:
+    """从 meta.subtitle / meta.palette 构建自由配色字幕渲染器（零固定主题绑定）。"""
     sub_cfg = meta.get("subtitle") if isinstance(meta.get("subtitle"), dict) else {}
-    theme_overrides = meta.get("theme_overrides") if isinstance(meta.get("theme_overrides"), dict) else None
-    default_style = "cinema" if aesthetic == "cinema_atelier" else "capsule_dark"
-    try:
-        from .themes import get_theme  # type: ignore[import-not-found]
-
-        th = get_theme(aesthetic, theme_overrides)
-        if th.get("subtitle"):
-            default_style = str(th["subtitle"])
-    except Exception:
-        pass
+    raw_palette = meta.get("palette") if isinstance(meta.get("palette"), dict) else {}
+    raw_ov = meta.get("theme_overrides") if isinstance(meta.get("theme_overrides"), dict) else {}
+    merged_pal = {**raw_ov, **raw_palette} if (raw_palette or raw_ov) else None
 
     style = str(
         sub_cfg.get("style")
         or meta.get("subtitle_style")
-        or default_style
+        or "capsule_dark"
     ).strip().lower()
 
     pol_for_sub = "light" if style == "capsule_light" else "dark"
-    tok = _get_theme_tokens(aesthetic, pol_for_sub, theme_overrides)
-    accent_rgb = _parse_rgb_color(tok.get("accent"), (214, 194, 255) if pol_for_sub == "dark" else (133, 84, 232))
-    card_rgb = _parse_rgb_color(tok.get("card"), (248, 248, 250))
-    ink_rgb = _parse_rgb_color(tok.get("ink"), (24, 23, 26))
+    tok = _get_theme_tokens(aesthetic, pol_for_sub, merged_pal)
+    accent_src = sub_cfg.get("accent_color") or meta.get("subtitle_accent_color") or tok.get("accent")
+    card_src = sub_cfg.get("bg_color") or sub_cfg.get("card_color") or tok.get("card")
+    ink_src = sub_cfg.get("text_color") or sub_cfg.get("ink_color") or tok.get("ink")
+    accent_rgb = _parse_rgb_color(accent_src, (250, 204, 21) if pol_for_sub == "dark" else (37, 99, 235))
+    card_rgb = _parse_rgb_color(card_src, (248, 248, 250))
+    ink_rgb = _parse_rgb_color(ink_src, (20, 20, 22))
 
     raw_accent = sub_cfg.get("accent_words")
     if isinstance(raw_accent, str):
@@ -1163,6 +1160,117 @@ def _extract_full_canvas_person(
     return cv2.resize(crop_img, (cw, ch), interpolation=interp)
 
 
+class _CreatorOverlayRenderer:
+    """将创作者个人指纹中的 IP 虚拟形象（优先）或圆形头像叠加到安全角落，保持透明通道零黑边。"""
+
+    def __init__(
+        self,
+        meta: dict[str, Any],
+        canvas_w: int,
+        canvas_h: int,
+        project_dir: Path,
+        topbar_h: int = TOP_BAR_HEIGHT,
+    ) -> None:
+        self.canvas_w = canvas_w
+        self.canvas_h = canvas_h
+        self.enabled = False
+        self._overlay_bgr: np.ndarray | None = None
+        self._overlay_alpha: np.ndarray | None = None
+        self._pos: tuple[int, int] = (0, 0)
+
+        prof = meta.get("creator_profile")
+        if not isinstance(prof, dict) or prof.get("show_ip") is False:
+            return
+        raw_path = str(prof.get("ip_character_path") or prof.get("avatar_path") or "").strip()
+        if not raw_path:
+            return
+        is_avatar = not bool(str(prof.get("ip_character_path") or "").strip())
+
+        cand = Path(raw_path).expanduser()
+        if not cand.is_absolute():
+            p_proj = (project_dir / cand).resolve()
+            p_root = (ROOT_DIR / cand).resolve()
+            cand = p_proj if p_proj.is_file() else p_root
+        if not cand.is_file():
+            return
+
+        try:
+            with Image.open(cand) as im:
+                rgba = im.convert("RGBA")
+                src_w, src_h = rgba.size
+                if src_w < 8 or src_h < 8:
+                    return
+                is_portrait = canvas_h > canvas_w
+                scale_mult = float(prof.get("ip_scale") or 1.0)
+                scale_mult = max(0.5, min(2.0, scale_mult))
+                if is_avatar:
+                    target_size = int(round((112 if is_portrait else 124) * scale_mult))
+                    side = min(src_w, src_h)
+                    x0 = (src_w - side) // 2
+                    y0 = (src_h - side) // 2
+                    sq = rgba.crop((x0, y0, x0 + side, y0 + side)).resize(
+                        (target_size, target_size), Image.Resampling.LANCZOS
+                    )
+                    # 圆形头像柔边裁切 + 细白描边
+                    mask = Image.new("L", (target_size, target_size), 0)
+                    ImageDraw.Draw(mask).ellipse((2, 2, target_size - 3, target_size - 3), fill=255)
+                    sq_alpha = sq.getchannel("A")
+                    comb_a = Image.fromarray(
+                        np.minimum(np.array(sq_alpha, dtype=np.uint8), np.array(mask, dtype=np.uint8))
+                    )
+                    sq.putalpha(comb_a)
+                    ring = Image.new("RGBA", (target_size, target_size), (0, 0, 0, 0))
+                    ImageDraw.Draw(ring).ellipse(
+                        (2, 2, target_size - 3, target_size - 3), outline=(255, 255, 255, 220), width=3
+                    )
+                    rgba_out = Image.alpha_composite(sq, ring)
+                else:
+                    max_h = int(round((220 if is_portrait else 230) * scale_mult))
+                    max_w = int(round((220 if is_portrait else 260) * scale_mult))
+                    ratio = min(max_w / src_w, max_h / src_h, 1.25)
+                    tw = max(16, int(round(src_w * ratio)))
+                    th = max(16, int(round(src_h * ratio)))
+                    rgba_out = rgba.resize((tw, th), Image.Resampling.LANCZOS)
+
+                arr = np.array(rgba_out, dtype=np.uint8)
+                oh, ow = arr.shape[:2]
+                self._overlay_bgr = np.ascontiguousarray(arr[:, :, [2, 1, 0]])
+                self._overlay_alpha = (arr[:, :, 3:4].astype(np.float32) / 255.0) * float(
+                    prof.get("ip_opacity", 0.96)
+                )
+
+                pos_mode = str(prof.get("ip_position") or ("top_right" if is_portrait else "bottom_right")).lower()
+                margin_x = 34
+                if pos_mode == "top_right":
+                    px = canvas_w - ow - margin_x
+                    py = max(topbar_h + 24, 96)
+                elif pos_mode == "top_left":
+                    px = margin_x
+                    py = max(topbar_h + 24, 96)
+                elif pos_mode == "bottom_left":
+                    px = margin_x
+                    py = canvas_h - oh - (380 if is_portrait else 132)
+                else:  # bottom_right
+                    px = canvas_w - ow - margin_x
+                    py = canvas_h - oh - (380 if is_portrait else 132)
+                self._pos = (max(0, min(canvas_w - ow, px)), max(0, min(canvas_h - oh, py)))
+                self.enabled = True
+        except Exception:
+            self.enabled = False
+
+    def render_overlay(self, canvas: np.ndarray) -> None:
+        if not self.enabled or self._overlay_bgr is None or self._overlay_alpha is None:
+            return
+        px, py = self._pos
+        oh, ow = self._overlay_bgr.shape[:2]
+        if px + ow > canvas.shape[1] or py + oh > canvas.shape[0]:
+            return
+        roi = canvas[py : py + oh, px : px + ow]
+        a = self._overlay_alpha
+        blended = roi.astype(np.float32) * (1.0 - a) + self._overlay_bgr.astype(np.float32) * a
+        canvas[py : py + oh, px : px + ow] = np.clip(blended, 0, 255).astype(np.uint8)
+
+
 def _compose_frame(
     gfx_frame: np.ndarray,
     src_frame: np.ndarray,
@@ -1182,6 +1290,7 @@ def _compose_frame(
     fg_frame: np.ndarray | None = None,
     camera_cues: list[dict[str, Any]] | None = None,
     fps: float = 30.0,
+    creator_overlay: _CreatorOverlayRenderer | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """单帧合成公共路径，支持常规舞台、over_person、AR 夹层、media_sandwich 与字幕前全画布焦点急推。"""
     ch, cw = gfx_frame.shape[:2]
@@ -1208,6 +1317,8 @@ def _compose_frame(
             canvas = _blend_stage_over_bg(canvas, fg_frame)
         if camera_cues:
             canvas = apply_virtual_camera(canvas, eval_camera_state(camera_cues, t, dt=cam_dt))
+        if creator_overlay is not None:
+            creator_overlay.render_overlay(canvas)
         sub_renderer.render_overlay(canvas, sub_text)
         return canvas, stage_frame
 
@@ -1225,6 +1336,8 @@ def _compose_frame(
             canvas = _blend_stage_over_bg(canvas, fg_frame)
         if camera_cues:
             canvas = apply_virtual_camera(canvas, eval_camera_state(camera_cues, t, dt=cam_dt))
+        if creator_overlay is not None:
+            creator_overlay.render_overlay(canvas)
         sub_renderer.render_overlay(canvas, sub_text)
         return canvas, stage_frame
 
@@ -1253,6 +1366,8 @@ def _compose_frame(
         canvas = _blend_stage_over_bg(canvas, fg_frame)
     if camera_cues:
         canvas = apply_virtual_camera(canvas, eval_camera_state(camera_cues, t, dt=cam_dt))
+    if creator_overlay is not None:
+        creator_overlay.render_overlay(canvas)
     sub_renderer.render_overlay(canvas, sub_text)
     return canvas, stage_frame
 
@@ -1319,9 +1434,8 @@ def export_stills(
     meta = storyboard.get("meta") or {}
     cw, ch, _ = resolve_canvas_size(meta)
     fps = int(meta.get("fps", DEFAULT_FPS))
-    aesthetic = str(meta.get("aesthetic", "saas_violet")).strip().lower()
-    default_tb = 0 if (aesthetic == "cinema_atelier" or meta.get("chrome") == "none") else TOP_BAR_HEIGHT
-    topbar_h = int(meta.get("topbar_height", default_tb))
+    aesthetic = str(meta.get("aesthetic", "free")).strip().lower()
+    topbar_h = int(meta.get("topbar_height", TOP_BAR_HEIGHT) or 0)
     face = load_project_face(proj, storyboard)
     stage_html_path = _resolve_stage_html(proj, storyboard)
     if cut_path is not None and cut_path.is_file():
@@ -1343,6 +1457,7 @@ def export_stills(
     timeline = _build_person_timeline(sb_for_person, src_w, src_h, cw, ch, topbar_h=topbar_h, face_override=face)
     mask_cache = _MaskCache()
     sub_renderer = _build_subtitle_renderer(cw, ch, meta, aesthetic)
+    creator_overlay = _CreatorOverlayRenderer(meta, cw, ch, proj, topbar_h=topbar_h)
     camera_cues = normalize_camera_track(storyboard)
     media_track = MediaClipTrack(
         proj,
@@ -1448,6 +1563,7 @@ def export_stills(
                 fg_frame=stage_fg_map.get(round(float(t), 4)),
                 camera_cues=camera_cues,
                 fps=fps,
+                creator_overlay=creator_overlay,
             )
 
             out_file = stills_dir / f"still_{idx:02d}_{t:.2f}s.png"
@@ -1676,9 +1792,8 @@ def render_final_video(
     meta = storyboard.get("meta") or {}
     cw, ch, _ = resolve_canvas_size(meta)
     fps = int(meta.get("fps", DEFAULT_FPS))
-    aesthetic = str(meta.get("aesthetic", "saas_violet")).strip().lower()
-    default_tb = 0 if (aesthetic == "cinema_atelier" or meta.get("chrome") == "none") else TOP_BAR_HEIGHT
-    topbar_h = int(meta.get("topbar_height", default_tb))
+    aesthetic = str(meta.get("aesthetic", "free")).strip().lower()
+    topbar_h = int(meta.get("topbar_height", TOP_BAR_HEIGHT) or 0)
     face = load_project_face(proj, storyboard)
     stage_html_path = _resolve_stage_html(proj, storyboard)
 
@@ -1706,6 +1821,7 @@ def render_final_video(
         timeline = _build_person_timeline(storyboard, src_w, src_h, cw, ch, topbar_h=topbar_h, face_override=face)
         mask_cache = _MaskCache()
         sub_renderer = _build_subtitle_renderer(cw, ch, meta, aesthetic)
+        creator_overlay = _CreatorOverlayRenderer(meta, cw, ch, proj, topbar_h=topbar_h)
         media_track = MediaClipTrack(
             proj,
             storyboard,
@@ -1894,6 +2010,7 @@ def render_final_video(
                         fg_frame=stage_fg_map.get(round(float(t), 4)),
                         camera_cues=camera_cues,
                         fps=fps,
+                        creator_overlay=creator_overlay,
                     )
 
                     while True:

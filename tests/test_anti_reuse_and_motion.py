@@ -23,11 +23,6 @@ from koubo.camera import apply_virtual_camera, eval_camera_state, normalize_came
 from koubo.compose import _build_person_timeline, _build_subtitle_renderer, _compose_frame, _eval_person_state, _MaskCache
 from koubo.config import STAGE_HTML_PATH
 from koubo.media import DEFAULT_FRAMED_KB_RATE, normalize_media_clips
-from koubo.primitives import (
-    infer_sentence_intent,
-    recommend_primitives_for_script,
-    record_project_primitives,
-)
 from koubo.qa import run_qa_audit
 from koubo.stock import (
     _fetch_local_library,
@@ -172,58 +167,6 @@ class AntiReuseAndCameraMotionTests(unittest.TestCase):
             rep_own = run_qa_audit(proj_own, mode="plan", broll_ledger_path=b_ledger, primitive_ledger_path=p_ledger, library_dir=lib)
             self.assertEqual(_find_check(rep_own, "cross_project_broll_reuse")["severity"], "pass")
 
-    def test_qa_cross_project_primitive_gate_warn_and_fail(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            b_ledger = root / "broll_ledger.json"
-            p_ledger = root / "prim_ledger.json"
-            lib = root / "lib"
-            record_project_primitives("prev_a", ["card_flip_reveal", "card_stack_3d", "bullets"], ledger_path=p_ledger)
-
-            # 2/3 overlap (67% > 30%) -> fail
-            proj_fail = _make_minimal_project(root, "curr_p_fail", {
-                "meta": {"aspect": "16:9", "no_presenter": True},
-                "scenes": [
-                    {"start": 0.0, "end": 1.4, "theme": "dark", "template": "card_flip_reveal", "data": {}},
-                    {"start": 1.4, "end": 2.8, "theme": "light", "template": "card_stack_3d", "data": {}},
-                    {"start": 2.8, "end": 4.0, "theme": "dark", "template": "kinetic_hero", "data": {}},
-                ],
-            })
-            rep_fail = run_qa_audit(proj_fail, mode="plan", broll_ledger_path=b_ledger, primitive_ledger_path=p_ledger, library_dir=lib)
-            self.assertEqual(_find_check(rep_fail, "cross_project_primitive_reuse")["severity"], "fail")
-
-            # 1/4 overlap (25% <= 30%) -> warn
-            proj_warn = _make_minimal_project(root, "curr_p_warn", {
-                "meta": {"aspect": "16:9", "no_presenter": True},
-                "scenes": [
-                    {"start": 0.0, "end": 1.0, "theme": "dark", "template": "card_flip_reveal", "data": {}},
-                    {"start": 1.0, "end": 2.0, "theme": "light", "template": "kinetic_hero", "data": {}},
-                    {"start": 2.0, "end": 3.0, "theme": "dark", "template": "pipeline", "data": {}},
-                    {"start": 3.0, "end": 4.0, "theme": "light", "template": "mindmap_burst", "data": {}},
-                ],
-            })
-            rep_warn = run_qa_audit(proj_warn, mode="plan", broll_ledger_path=b_ledger, primitive_ledger_path=p_ledger, library_dir=lib)
-            self.assertEqual(_find_check(rep_warn, "cross_project_primitive_reuse")["severity"], "warn")
-
-    def test_script_recommendation_diversifies_design_sentences(self) -> None:
-        sents = [
-            "美工的天塌了，就在刚刚谷歌发布了新的生图模型 Nano Banana 3",
-            "这次重点不是出图，是改图，以前改个字就得重抽",
-            "现在能自动拆图层，背景、主体、文字分开，遮挡处自动补全",
-            "原生透明底，图标和主体直接生成，不用手动抠",
-            "也支持指定色值和字体局部调，API端能出文字可改的 SVG，而且 1K 调用价和上一代持平",
-            "当然，审美还得靠人，换成你先拿它试哪种图？",
-        ]
-        # None of these rich sentences should fall back to bare M.CLAIM anymore
-        for s in sents:
-            intent = infer_sentence_intent(s)
-            self.assertNotEqual(intent["semantics"], ["M.CLAIM"], f"Fell back to M.CLAIM: {s}")
-
-        with tempfile.TemporaryDirectory() as td:
-            recs = recommend_primitives_for_script(sents, aspect="16:9", project_name="nb3_check", ledger_path=Path(td) / "empty.json")
-        chosen = [r["selected"]["id"] for r in recs]
-        self.assertEqual(len(set(chosen)), len(chosen), f"Expected unique picks per sentence, got {chosen}")
-
     def test_default_framing_motion_and_qa_camera_coverage(self) -> None:
         self.assertGreaterEqual(DEFAULT_FRAMED_KB_RATE, 0.015)
         with tempfile.TemporaryDirectory() as td:
@@ -283,11 +226,21 @@ class AntiReuseAndCameraMotionTests(unittest.TestCase):
                 page = browser.new_page(viewport={"width": 1280, "height": 720})
                 page.on("pageerror", lambda err: errors.append(str(err)))
                 page.goto(STAGE_HTML_PATH.resolve().as_uri(), wait_until="load")
+                page.add_script_tag(
+                    content="""
+                    window.KouboCanvas.defineScene("cam_test_scene", function (ctx) {
+                      return ctx.el("div", {
+                        style: { position: "absolute", inset: "0", background: "#141824", color: "#fff", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "64px" },
+                        text: ctx.data.title || "CAM",
+                      });
+                    });
+                    """
+                )
                 sb = {
-                    "meta": {"aspect": "16:9", "width": 1280, "height": 720, "aesthetic": "gallery_white"},
+                    "meta": {"aspect": "16:9", "width": 1280, "height": 720},
                     "scenes": [
-                        {"start": 0.0, "end": 3.0, "theme": "dark", "template": "title_card", "camera_motion": "push_in", "data": {"title": "Push"}},
-                        {"start": 3.0, "end": 6.0, "theme": "light", "template": "title_card", "camera_motion": "pull_out", "data": {"title": "Pull"}},
+                        {"id": "s1", "renderer": "cam_test_scene", "start": 0.0, "end": 3.0, "camera_motion": "push_in", "data": {"title": "Push"}},
+                        {"id": "s2", "renderer": "cam_test_scene", "start": 3.0, "end": 6.0, "camera_motion": "pull_out", "data": {"title": "Pull"}},
                     ],
                 }
                 page.evaluate("sb => window.loadStoryboard(sb)", sb)

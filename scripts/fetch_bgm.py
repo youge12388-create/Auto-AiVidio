@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT_DIR / "src"))
 from koubo.audio import SAMPLE_RATE, analyze_beat_grid  # noqa: E402
 from koubo.config import ASSETS_AUDIO_CUSTOM_DIR, resolve_ffmpeg_binaries  # noqa: E402
 
-UA = {"User-Agent": "AutoAiVidio/3.0 (CC-BY Real BGM Provisioner)"}
+UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AutoAiVidio/3.0 (Real BGM Provisioner)"}
 
 
 def _download_with_retry(url: str, dst: Path, *, timeout: int = 90, tries: int = 3) -> None:

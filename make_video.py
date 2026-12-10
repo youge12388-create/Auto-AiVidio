@@ -1,4 +1,4 @@
-"""AI 口播全自动定制剪辑工具命令行入口：prep | tts | brief | roughcut | lookdev | editplan | plan | scaffold | match | stock | sfx | capture | catalog | atlas | style | profile | cloud3d | ledger | stills | sheet | verify | preflight | studio | render | draft。"""
+"""AI 口播全自动自由画布创作引擎命令行入口：prep | tts | brief | roughcut | lookdev | editplan | plan | scaffold | match | stock | sfx | capture | catalog | cloud3d | ext | hub | ledger | stills | sheet | verify | preflight | studio | render | draft。"""
 
 from __future__ import annotations
 
@@ -17,7 +17,6 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from koubo.asr import import_srt_subtitles, transcribe_video  # noqa: E402
-from koubo.atlas import generate_visual_atlas  # noqa: E402
 from koubo.cloud3d import (  # noqa: E402
     Cloud3DConfig,
     get_cloud3d_status,
@@ -34,34 +33,50 @@ from koubo.editorial import (  # noqa: E402
     format_editorial_guide,
     resolve_edit_plan,
 )
+from koubo.component_hub import (  # noqa: E402
+    ALL_SOURCES,
+    CUSTOM_COMPONENT_KINDS,
+    format_hub_inventory_report,
+    format_hub_search_report,
+    format_script_plan_report,
+    get_hub_inventory,
+    inspect_hub_item,
+    plan_script_assets,
+    promote_project_stage_plugin,
+    register_component,
+    remove_component,
+    render_custom_component,
+    search_hub,
+)
+from koubo.ext_engines import (  # noqa: E402
+    format_external_engines_report,
+    format_fredtalk_search_report,
+    list_external_engines,
+    render_external_html_clip,
+    render_manim_clip,
+    search_fredtalk_catalog,
+)
 from koubo.face import detect_video_face  # noqa: E402
 from koubo.jianying import export_jianying_draft  # noqa: E402
 from koubo.ledger import build_footage_ledger  # noqa: E402
-from koubo.lookdev import DEFAULT_LOOKDEV_STYLES, generate_style_previews  # noqa: E402
+from koubo.lookdev import extract_material_palette, render_concept_previews  # noqa: E402
 from koubo.matcher import get_engine_capabilities, match_project_assets  # noqa: E402
 from koubo.planner import build_storyboard_plan  # noqa: E402
-from koubo.primitives import (  # noqa: E402
-    backfill_primitive_usage_ledger,
-    format_primitive_recommendations,
-    format_script_recommendations,
-    record_project_primitives,
-)
 from koubo.probe import probe_video  # noqa: E402
 from koubo.qa import (  # noqa: E402
     generate_assets_sheet,
     generate_contact_sheet,
-    generate_theme_check_sheets,
     run_qa_audit,
 )
 from koubo.receipts import capture_topic_receipt, capture_web_receipt  # noqa: E402
 from koubo.roughcut import analyze_roughcut, apply_roughcut, restore_roughcut  # noqa: E402
-from koubo.scaffold import generate_storyboard_scaffold  # noqa: E402
-from koubo.schema import format_template_schemas  # noqa: E402
+from koubo.scaffold import generate_scaffold  # noqa: E402
 from koubo.sfx import (  # noqa: E402
     autofill_project_sfx,
     fetch_sfx_keys,
     get_sfx_sources_status,
     inspect_sfx_audio,
+    refresh_sfx_manifest_metrics,
     resolve_motion_cue_query,
     search_sfx,
 )
@@ -74,24 +89,7 @@ from koubo.stock import (  # noqa: E402
     seed_local_library_from_workspace,
 )
 from koubo.studio import run_studio_server  # noqa: E402
-from koubo.themes import THEMES, list_all_themes  # noqa: E402
 from koubo.tts import ARK_PRESET_VOICES, VOICE_STYLE_PRESETS, generate_project_voiceover  # noqa: E402
-from koubo.visual_library import (  # noqa: E402
-    compile_film_history_style,
-    get_active_creator_profile_id,
-    import_external_visual_styles,
-    list_creator_profiles,
-    list_custom_styles,
-    list_film_history_style_ids,
-    load_creator_profile,
-    remix_themes,
-    save_creator_profile,
-    save_custom_style,
-    save_style_from_reference,
-    search_film_history_styles,
-    search_motion_prompts,
-    set_active_creator_profile,
-)
 
 
 def _extract_mid_frame(video_path: Path, out_jpg: Path, duration: float) -> None:
@@ -196,49 +194,31 @@ def cmd_prep(args: argparse.Namespace) -> None:
 
 def cmd_lookdev(args: argparse.Namespace) -> None:
     proj = Path(args.project).resolve()
-    raw_styles = getattr(args, "styles", None)
-    preset_only = bool(getattr(args, "preset_only", False))
-    styles = [s.strip() for s in str(raw_styles).split(",") if s.strip()] if raw_styles else (list(DEFAULT_LOOKDEV_STYLES) if preset_only else None)
-    remix_from = [s.strip() for s in args.remix_from.split(",") if s.strip()] if getattr(args, "remix_from", None) else None
-    smart_mix = (styles is None) and (not remix_from)
-    prof_arg = "none" if getattr(args, "no_profile", False) else getattr(args, "profile", None)
-    ref_tag = f", ref={args.ref}" if args.ref else ""
-    mode_tag = (
-        f"remix={','.join(remix_from)}"
-        if remix_from
-        else ("smart_mix(主号底风+48影像史+基因混搭)" if smart_mix else f"styles={','.join(styles or [])}")
-    )
-    print(f"[lookdev] 正在用真实出镜帧与真实口播文案渲染风格预演图 ({mode_tag}{ref_tag})...")
-    res = generate_style_previews(
-        proj,
-        styles=styles,
-        aspect=args.aspect,
-        ref_path=args.ref,
-        brand=args.brand,
-        text_override=args.text,
-        remix_from=remix_from,
-        remix_count=int(getattr(args, "remix_count", 4) or 4),
-        profile=prof_arg,
-        save_ref_style=getattr(args, "save_style", None),
-        save_ref_label=getattr(args, "style_label", None),
-        smart_mix=smart_mix,
-    )
-    print(
-        f"[lookdev] 风格定调预演图已生成 ({res['aspect']}, 共 {len(res['options'])} 套方案):\n"
-        f"          单屏对比拼图: {res['style_preview_jpg']}\n"
-        f"          交互预览网页: {res['style_preview_html']}\n"
-        f"          方案清单JSON: {res['manifest_path']}"
-    )
-    for opt in res["options"]:
-        print(f"  - 方案 {opt['code']} [{opt['key']}] {opt['name']} | {opt['tag']}")
-    if res.get("saved_ref_style"):
-        print(f"  [私人风格库] 对标风格已永久入库: {res['saved_ref_style']}（运行 atlas 可在图鉴看板中浏览）")
-    if res.get("ref_analysis"):
-        ra = res["ref_analysis"]
-        print(
-            f"  [对标反推] 基调={ra['dominant_theme']} | 主强调色={ra['extracted_accent_hex']} | "
-            f"推荐母版={ra['recommended_base_aesthetic']} | 抽帧条={ra['ref_keyframes']}"
+    raw_concepts = getattr(args, "concepts", None)
+    if raw_concepts:
+        concept_paths = [c.strip() for c in str(raw_concepts).split(",") if c.strip()]
+        res = render_concept_previews(
+            proj,
+            concept_paths,
+            aspect=args.aspect or "16:9",
+            time_sec=float(getattr(args, "time_sec", 0.8) or 0.8),
         )
+        print(
+            f"[lookdev] 原创概念视觉方向对比图已生成 ({res['aspect']}, 共 {len(res['concepts'])} 套原创方案):\n"
+            f"          对比预演图: {res['style_preview_jpg']}"
+        )
+        for c in res["concepts"]:
+            print(f"  - {c['title']} -> {c['png']}")
+        return
+
+    report = extract_material_palette(proj)
+    pres = report.get("presenter_color_profile")
+    print(f"[lookdev] 已提取本片真实素材色温档案（零模板自由画布）: {report['manifest_path']}")
+    if pres:
+        sw = ", ".join(x["hex"] for x in pres.get("dominant_colors") or [])
+        print(f"  • 出镜画面色温: {pres['warmth']} / {pres['luminance_mood']} | 主色: {sw}")
+    print(f"  • 实拍素材采样: {len(report.get('material_samples') or [])} 份 | 字幕前句: {len(report.get('opening_copy_lines') or [])} 条")
+    print("  • 下一步: AI 根据本片文案与素材主色自由设计 2-3 套原创概念 HTML，再加 --concepts a.html,b.html 渲染对比图。")
 
 
 def cmd_plan(args: argparse.Namespace) -> None:
@@ -246,13 +226,13 @@ def cmd_plan(args: argparse.Namespace) -> None:
     res = build_storyboard_plan(
         proj,
         pacing=args.pacing,
-        aesthetic=args.aesthetic,
+        aesthetic=getattr(args, "art_direction", None),
         aspect=args.aspect,
         write=True,
     )
     print(
-        f"[plan] 可读分镜确认表已生成 (来源={res['source_mode']}, 共 {res['shots_count']} 镜 / "
-        f"{res['distinct_templates']} 种动效, 总时长 {res['total_duration']:.1f}s):\n"
+        f"[plan] 可读分镜策划表已生成 (来源={res['source_mode']}, 共 {res['shots_count']} 镜 / "
+        f"{res['distinct_scenes']} 幕独立构图, 总时长 {res['total_duration']:.1f}s):\n"
         f"       Markdown 分镜表: {res['plan_md_path']}\n"
         f"       结构化清单 JSON: {res['plan_json_path']}"
     )
@@ -362,27 +342,11 @@ def cmd_render(args: argparse.Namespace) -> None:
         f"         成片规格: {res['probe']['width']}x{res['probe']['height']} @ {res['probe']['fps']}fps, "
         f"时长 {res['probe']['duration']:.2f}s"
     )
-    # 渲染完成后自动把真实成片选用的动效原语与素材回写双跨片防复用账本，防止精修出片后漏记导致下片撞脸
+    # 渲染完成后自动把真实成片选用的素材回写跨片素材冷却账本
     try:
         sb_fp = proj / "storyboard.json"
         if sb_fp.is_file():
             sb_data = json.loads(sb_fp.read_text(encoding="utf-8"))
-            sb_meta = sb_data.get("meta") or {}
-            used_tpls = [
-                str(s.get("template") or "").strip()
-                for s in (sb_data.get("scenes") or [])
-                if isinstance(s, dict)
-                and str(s.get("template") or "").strip()
-                and str(s.get("template") or "").strip() != "framed_media_callout"
-            ]
-            if used_tpls:
-                record_project_primitives(
-                    proj.name,
-                    used_tpls,
-                    aesthetic=str(sb_meta.get("style_id") or sb_meta.get("aesthetic") or ""),
-                    editing_style=str(sb_meta.get("editing_style") or ""),
-                    aspect=str(sb_meta.get("aspect") or "16:9"),
-                )
             used_media_paths: list[Path] = []
             for clip in sb_data.get("media_clips") or []:
                 if isinstance(clip, dict) and clip.get("src"):
@@ -392,9 +356,7 @@ def cmd_render(args: argparse.Namespace) -> None:
                         used_media_paths.append(cand)
             if used_media_paths:
                 record_project_broll_usage(proj.name, used_media_paths)
-            print(
-                f"[ledger/sync] 跨片防复用双账本已同步更新: 动效 {len(set(used_tpls))} 套 / 素材 {len(used_media_paths)} 段"
-            )
+                print(f"[ledger/sync] 跨片素材冷却账本已同步更新: {len(used_media_paths)} 段")
     except Exception:
         pass
     if args.with_draft:
@@ -499,7 +461,8 @@ def cmd_brief(args: argparse.Namespace) -> None:
         slots = mdata.get("slots") or []
         print(f"\n[语义槽位建议 ({len(slots)} 镜 · pacing={mdata.get('pacing', '?')})]")
         for i, sl in enumerate(slots, start=1):
-            eff = (sl.get("recommended_effect") or {}).get("template", "?")
+            intent = (sl.get("visual_intent") or sl.get("recommended_effect") or {})
+            eff = intent.get("intent") or intent.get("template") or "free"
             cands = sl.get("matched_candidates") or {}
             own_names = [Path(str(x.get("file", ""))).name for x in (cands.get("own_hits") or [])[:2]]
             vid_names = [Path(str(x)).name for x in (cands.get("videos") or [])[:1]]
@@ -509,43 +472,23 @@ def cmd_brief(args: argparse.Namespace) -> None:
 
 def cmd_scaffold(args: argparse.Namespace) -> None:
     proj = Path(args.project).resolve()
-    prof_arg = "none" if getattr(args, "no_profile", False) else getattr(args, "profile", None)
-    res = generate_storyboard_scaffold(
+    res = generate_scaffold(
         proj,
-        aesthetic=args.aesthetic,
         aspect=args.aspect,
         pacing=args.pacing,
         editing_style=getattr(args, "editing_style", None),
-        single_polarity=bool(getattr(args, "single_polarity", False)),
+        no_presenter=bool(args.no_presenter),
         brand=args.brand or "",
-        no_presenter=args.no_presenter,
-        overwrite=args.overwrite,
-        motion_boost=getattr(args, "motion_boost", "standard") or "standard",
-        profile=prof_arg,
+        write=True,
+        overwrite_scenes_js=bool(getattr(args, "overwrite", False)),
     )
-    style_tag = f" / 剪辑风格:{res['editing_style']}" if res.get("editing_style") else ""
-    boost_tag = f" / 动效吸睛:{res['motion_boost']}" if res.get("motion_boost") else ""
-    prof_tag = f" / 个人指纹:{res['profile']}" if res.get("profile") else ""
-    origin_tag = f" ({res['style_origin']})" if res.get("style_origin") and res["style_origin"] != "builtin" else ""
-    mp_list = res.get("motion_prompts_used") or []
-    mp_line = f"\n           接入词典招式 ({len(mp_list)} 项): {', '.join(mp_list)}" if mp_list else ""
     print(
-        f"[scaffold] 已生成合规三层混合制分镜底稿: {res['storyboard_path']}\n"
-        f"           规格: {res['aspect']} / {res['aesthetic']}{origin_tag} / {res['pacing']}{style_tag}{boost_tag}{prof_tag} | 时长 {res['duration']:.2f}s\n"
-        f"           统计: 舞台 {res['scenes_count']} 幕 ({len(res['distinct_templates'])} 种组件) | "
-        f"素材轨 {res['media_clips_count']} 段 | 人像关键帧 {res['person_keyframes_count']} 处 | 音效 {res['sfx_cues_count']} 处\n"
-        f"           选用组件: {', '.join(res['distinct_templates'])}{mp_line}"
+        f"[scaffold] 已生成零模板纯时间轴分镜骨架:\n"
+        f"           分镜结构: {res['storyboard_path']}（{res['scenes_count']} 幕自由画面占位 / {res['media_clips_count']} 段素材轨）\n"
+        f"           自由画布脚本: {res['scenes_js_path']}\n"
+        f"           自由画布样式: {res['scenes_css_path']}\n"
+        f"           下一步: 请在 scenes.js / scenes.css（或单幕独立 .html）中按本片文案与素材自由设计每一幕画面，完成后删除 _needs_polish。"
     )
-    if res["needs_review_assets"]:
-        as_res = generate_assets_sheet(proj)
-        print(
-            f"           待审片素材 ({len(res['needs_review_assets'])} 份): "
-            f"{as_res.get('assets_sheet_jpg') or '无拼图'}"
-        )
-    print("           [质量门禁] 底稿已标记 meta._needs_polish=true；请完成审片打分与文案精修后删除该标记，再运行 preflight。")
-    if (not args.no_schema) and res["distinct_templates"]:
-        print("")
-        print(format_template_schemas(res["distinct_templates"]))
 
 
 def cmd_preflight(args: argparse.Namespace) -> None:
@@ -581,17 +524,6 @@ def cmd_preflight(args: argparse.Namespace) -> None:
                 print(f"  素材总览图 ({as_res['count']} 份): {as_res['assets_sheet_jpg']}")
     else:
         print("[preflight 3/3 · sheet] 已跳过 (--no-sheet)")
-
-    if getattr(args, "themes", None):
-        theme_list = [t.strip() for t in str(args.themes).split(",") if t.strip()]
-        if theme_list:
-            print(f"[preflight · themes] 正在渲染多主题防锁死验证接触表 ({', '.join(theme_list)})...")
-            tc = generate_theme_check_sheets(proj, theme_list, compact=not args.hd_sheet)
-            for th, path in tc["sheets"].items():
-                print(f"  - [{th}] -> {path}")
-            if tc["pairwise_delta_e"]:
-                de_str = ", ".join(f"{k}={v:.1f}" for k, v in tc["pairwise_delta_e"].items())
-                print(f"  [主题色差 ΔE] min={tc['min_delta_e']:.1f} ({de_str})")
 
     has_ledger_err = ls["reuse_violation_count"] > 0 or ls["missing_count"] > 0
     if args.strict and (has_ledger_err or qa_res["status"] != "pass"):
@@ -892,7 +824,7 @@ def cmd_sfx(args: argparse.Namespace) -> None:
             print(json.dumps(rep, ensure_ascii=False, indent=2))
             return
         print(
-            f"[sfx/autofill] 项目: {rep['project']} (来源: {rep['source_doc']}, 全局实录槽位: {rep['global_real_slots_count']}/36)\n"
+            f"[sfx/autofill] 项目: {rep['project']} (来源: {rep['source_doc']}, 全局实录槽位: {rep['global_real_slots_count']}/39)\n"
             f"               规划任务: {rep['tasks_planned']} 项 | 成功落地: {rep['resolved_count']} 项 | "
             f"回写分镜: {'是' if rep['storyboard_updated'] else '否'} | dry_run={rep['dry_run']}"
         )
@@ -908,64 +840,22 @@ def cmd_sfx(args: argparse.Namespace) -> None:
             print(f"  报告路径: {rep['report_path']}")
         return
 
+    if act == "refresh-manifest":
+        rows = refresh_sfx_manifest_metrics()
+        if getattr(args, "json", False):
+            print(json.dumps(rows, ensure_ascii=False, indent=2))
+            return
+        print(f"[sfx/refresh-manifest] 已重测并刷新 {len(rows)} 个实录音效槽位的声学峰值与起音指标。")
+        return
+
 
 def cmd_catalog(args: argparse.Namespace) -> None:
-    if getattr(args, "count", False):
-        caps = get_engine_capabilities()
-        print(int(caps["stage_effects_count"]))
-        return
     if getattr(args, "backfill_ledgers", False):
-        p_bf = backfill_primitive_usage_ledger()
         b_bf = backfill_broll_usage_ledger()
         print(
-            f"[catalog/backfill] 跨片防复用双账本历史回填完成:\n"
-            f"  - 动效账本: 扫描 {p_bf['scanned']} 项目 -> 补录 {p_bf['recorded']} 项目 ({p_bf['ledger_path']})\n"
+            f"[catalog/backfill] 跨片素材冷却账本历史回填完成:\n"
             f"  - 素材冷却账本: 扫描 {b_bf['scanned']} 项目 -> 补录 {b_bf['recorded']} 项目 ({b_bf['ledger_path']})"
         )
-        return
-    if getattr(args, "recommend_script", None):
-        sp = Path(str(args.recommend_script)).expanduser().resolve()
-        if not sp.is_file():
-            raise FileNotFoundError(f"未找到脚本文本或字幕文件: {sp}")
-        raw_txt = sp.read_text(encoding="utf-8")
-        if sp.suffix.lower() == ".json":
-            parsed = json.loads(raw_txt)
-            sents = [str(x.get("text", "")).strip() for x in parsed if isinstance(x, dict) and str(x.get("text", "")).strip()]
-        else:
-            sents = [ln.strip() for ln in raw_txt.splitlines() if ln.strip() and not ln.strip().startswith("#")]
-        excl_raw = str(getattr(args, "exclude", "") or "").strip()
-        excl_list = [x.strip() for x in excl_raw.split(",") if x.strip()] if excl_raw else None
-        print(
-            format_script_recommendations(
-                sents,
-                aspect=getattr(args, "aspect", "16:9") or "16:9",
-                project_name=getattr(args, "project", None) or sp.parent.name or "preview",
-                motion_boost=getattr(args, "motion_boost", "standard") or "standard",
-                seed_key=getattr(args, "seed_key", None),
-                exclude_ids=excl_list,
-                top_k=max(1, int(getattr(args, "top_k", 3) or 3)),
-            )
-        )
-        return
-    if getattr(args, "recommend", None):
-        excl_raw = str(getattr(args, "exclude", "") or "").strip()
-        excl_list = [x.strip() for x in excl_raw.split(",") if x.strip()] if excl_raw else None
-        print(
-            format_primitive_recommendations(
-                str(args.recommend),
-                aspect=getattr(args, "aspect", "16:9") or "16:9",
-                project_name=getattr(args, "project", None) or "preview",
-                top_k=max(1, int(getattr(args, "top_k", 5) or 5)),
-                motion_boost=getattr(args, "motion_boost", "standard") or "standard",
-                seed_key=getattr(args, "seed_key", None),
-                exclude_ids=excl_list,
-            )
-        )
-        return
-    if getattr(args, "schema", None):
-        raw = str(args.schema).strip()
-        tpl_ids = None if raw.lower() == "all" else [x.strip() for x in raw.split(",") if x.strip()]
-        print(format_template_schemas(tpl_ids))
         return
     if args.seed:
         seeded = seed_local_library_from_workspace()
@@ -974,8 +864,8 @@ def cmd_catalog(args: argparse.Namespace) -> None:
     ca = caps.get("custom_audio") or {}
     ss = caps.get("sfx_sources") or {}
     print(
-        f"=== Auto-AiVidio 全量特效与多源素材能力清单 ===\n"
-        f"  • 通用动态舞台特效原语: {caps['stage_effects_count']} 套 (+ 项目轻量 custom_stage.js/css 插件扩展)\n"
+        f"=== Auto-AiVidio 自由画布引擎能力与素材清单 ===\n"
+        f"  • 画面创作模式: 100% 零模板自由画布（HTML/CSS/SVG/Canvas/Three.js + 单幕独立 HTML + 文生图 + Cloud3D + Manim + Lottie）\n"
         f"  • 内置拟真与科技微音效: {caps['sfx_count']} 类 (其中 custom 真实 Foley 实录覆盖 {ca.get('custom_sfx_count', 0)} 类)\n"
         f"  • Sound Skill 多源音效优先级: {' -> '.join(ss.get('search_priority') or [])} (make_video.py sfx)\n"
         f"  • 情绪背景音乐 BGM 曲库: {len(caps['bgm_styles'])} 套 ({', '.join(caps['bgm_styles'])} | custom 真实曲库 {ca.get('custom_bgm_count', 0)} 首)\n"
@@ -984,15 +874,9 @@ def cmd_catalog(args: argparse.Namespace) -> None:
         f"  • 就绪图片检索源: {', '.join(caps['providers_ready']['image'])}\n"
         f"  • 就绪音效检索源: {', '.join(caps['providers_ready'].get('sfx') or [])}\n"
         f"  • 全局共享池库存: 共 {caps['local_library']['total']} 份 "
-        f"(视频 {caps['local_library']['videos']} / 图片 {caps['local_library']['images']})\n"
-        f"  • 可选剪辑密度档位:"
+        f"(视频 {caps['local_library']['videos']} / 图片 {caps['local_library']['images']})"
     )
-    for k, desc in caps["pacing_modes"].items():
-        print(f"      - {k}: {desc}")
     if args.verbose:
-        print(f"\n[{len(caps['stage_effects'])} 套舞台特效列表]")
-        for item in caps["stage_effects"]:
-            print(f"  - {item['id']:26s} [{item['category']}] {item['title']}")
         print(f"\n[{len(caps['sfx_catalog'])} 类内置音效列表]")
         for item in caps["sfx_catalog"]:
             print(f"  - {item['id']:20s} [{item['group']}] {item['desc']}")
@@ -1151,189 +1035,6 @@ def cmd_editplan(args: argparse.Namespace) -> None:
     raise ValueError(f"未知 editplan 子命令: {action}")
 
 
-def cmd_atlas(args: argparse.Namespace) -> None:
-    res = generate_visual_atlas(out_path=args.out, open_browser=bool(args.open))
-    print(
-        f"[atlas] 双引擎交互式视觉参考图鉴已生成:\n"
-        f"        图鉴网页: {res['atlas_html']}\n"
-        f"        收录统计: 皮肤 {res['styles_count']} 套（含私人收藏/混搭 {res['custom_styles_count']} 套） | "
-        f"白模动效 {res['primitives_count']} 套 | 专业词典 {res['motion_prompt_count']} 项 | "
-        f"影像艺术史 {res['film_history_count']} 套 | 个人指纹 {res['profiles_count']} 份"
-    )
-
-
-def cmd_style(args: argparse.Namespace) -> None:
-    act = args.style_action
-    if act == "list":
-        customs = list_custom_styles()
-        fh_ids = list_film_history_style_ids()
-        print(f"=== 视觉皮肤库（内置 {len(THEMES)} 套 + 私人收藏/混搭 {len(customs)} 套 + 可直出影像史 {len(fh_ids)} 套）===")
-        for tid, th in THEMES.items():
-            print(f"  [内置] {tid:22s} {th['label']} | 亮={th['light']['accent']} 暗={th['dark']['accent']} | 手感={th['motion_feel']}")
-        for cid, ch in customs.items():
-            print(f"  [私人] {cid:22s} {ch.get('label', cid)} | 亮={ch['light']['accent']} 暗={ch['dark']['accent']} | 来源={ch.get('origin', 'custom')}")
-        if getattr(args, "film_history", False):
-            for fid in fh_ids:
-                fth = compile_film_history_style(fid)
-                if fth:
-                    print(
-                        f"  [影像史] {fid:28s} {fth['label']} | 亮={fth['light']['accent']} 暗={fth['dark']['accent']} | 底纹={fth['surface']['light']}"
-                    )
-        else:
-            print(f"  [提示] 以上外还内置 {len(fh_ids)} 套可直接用于 --styles / --aesthetic 渲染的影像艺术史皮肤（加 --film-history 展开）")
-        return
-
-    if act == "compile":
-        compiled = compile_film_history_style(args.style_id)
-        if not compiled:
-            raise FileNotFoundError(f"未在影像艺术史风格库中找到: {args.style_id}")
-        wc = compiled.get("wcag") or {}
-        saved_msg = ""
-        if getattr(args, "save", False):
-            saved = save_custom_style(compiled, style_id=compiled["id"])
-            saved_msg = f"\n                 已沉淀入私人库: {saved['file_path']}"
-        print(
-            f"[style/compile] 影像艺术史风格已编译为合规双极性皮肤:\n"
-            f"                ID={compiled['id']} | 名称={compiled['label']} | 基底={compiled['base_aesthetic']}\n"
-            f"                亮场 bg={compiled['light']['bg']} accent={compiled['light']['accent']} (CR {wc.get('light_accent')})\n"
-            f"                暗场 bg={compiled['dark']['bg']} accent={compiled['dark']['accent']} (CR {wc.get('dark_accent')})\n"
-            f"                底纹={compiled['surface']['light']}/{compiled['surface']['dark']} | 字体={compiled['type'].get('display')} | 手感={compiled['motion_feel']}"
-            f"{saved_msg}"
-        )
-        return
-
-    if act == "save-ref":
-        saved = save_style_from_reference(
-            args.ref,
-            style_id=args.id,
-            label=args.label,
-            base_theme=args.base,
-            surface_light=args.surface_light,
-            surface_dark=args.surface_dark,
-            notes=args.notes or "",
-        )
-        print(
-            f"[style/save-ref] 已将对标参考收编进私人风格库:\n"
-            f"                 ID={saved['id']} | 名称={saved['label']} | 亮主色={saved['light']['accent']} (WCAG {saved['wcag']['light_accent']}) | "
-            f"暗主色={saved['dark']['accent']} (WCAG {saved['wcag']['dark_accent']})\n"
-            f"                 保存路径: {saved['file_path']}"
-        )
-        return
-
-    if act == "remix":
-        src_ids = [s.strip() for s in str(args.sources).split(",") if s.strip()]
-        prof = load_creator_profile(args.profile) if args.profile else None
-        results = remix_themes(src_ids, count=int(args.count or 6), seed=args.seed or "remix", profile=prof)
-        print(f"=== 风格基因混搭裂变结果（源={','.join(src_ids)}，产出 {len(results)} 套）===")
-        for idx, rm in enumerate(results, start=1):
-            wc = rm.get("wcag") or {}
-            saved_tag = ""
-            if args.save:
-                s = save_custom_style(rm, style_id=rm["id"])
-                saved_tag = f" [已入库 -> {Path(s['file_path']).name}]"
-            print(
-                f"  #{idx:02d} [{rm['id']}] {rm['label']} | 亮={rm['light']['accent']}(CR {wc.get('light_accent')}) "
-                f"暗={rm['dark']['accent']}(CR {wc.get('dark_accent')}) | {rm['notes']}{saved_tag}"
-            )
-        return
-
-    if act == "import":
-        res = import_external_visual_styles(args.file)
-        print(
-            f"[style/import] 外部风格清单导入完成: 新增 {res['added']} 条（累计扩展 {res['total_imported']} 条）\n"
-            f"               存储文件: {res['storage_path']}"
-        )
-        return
-
-    if act == "motion-prompt":
-        hits = search_motion_prompts(
-            query=args.query or "",
-            pack=args.pack or "",
-            bridged_only=bool(args.bridged),
-            limit=int(args.limit or 20),
-        )
-        print(f"=== Motion Prompt 专业视觉词典检索（命中 {len(hits)} 条）===")
-        for it in hits:
-            br = f" [内置积木: {it['engine_bridge']['api']}]" if it.get("engine_bridge") else ""
-            print(f"  {it['id']} [{it['pack']:8s}] {it['name_zh']} ({it['name_en']}) — {it['meaning_zh']}{br}")
-            if it.get("prompt_zh"):
-                print(f"       提示词: {it['prompt_zh']}")
-        return
-
-    if act == "film-history":
-        hits = search_film_history_styles(query=args.query or "", era=args.era or "", limit=int(args.limit or 20))
-        print(f"=== 200 年影像艺术史与视觉风格词典（命中 {len(hits)} 条 · 全部支持直接传入 --styles / --aesthetic 渲染）===")
-        for s in hits:
-            print(f"  [{s['id']}] ({s.get('year', '')}) {s['name_zh']} ({s['name_en']}) | 基底={s.get('recommended_theme')}")
-            print(f"       中文提示词: {s.get('prompt_zh')}")
-        return
-
-
-def cmd_profile(args: argparse.Namespace) -> None:
-    act = args.profile_action
-    if act == "list":
-        profs = list_creator_profiles()
-        active_id = get_active_creator_profile_id()
-        print(f"=== 创作者个人指纹档案（共 {len(profs)} 份 · 当前默认激活: {active_id or '无'}）===")
-        for pid, pf in profs.items():
-            badge = " [默认激活]" if pid == active_id else ""
-            print(
-                f"  - {pid:20s}{badge} {pf.get('name')} | 品牌={pf.get('brand')} | 底风={pf.get('base_aesthetic')} | "
-                f"节奏={pf.get('editing_style')} | 动效增强={pf.get('motion_boost')}"
-            )
-        return
-
-    if act == "activate":
-        act_id = set_active_creator_profile(args.id)
-        if act_id:
-            print(f"[profile/activate] 已设为全局默认激活指纹: {act_id}（lookdev 与 scaffold 将自动生效，传 --no-profile 可临时跳过）")
-        else:
-            print("[profile/activate] 已清除全局默认激活指纹。")
-        return
-
-    if act == "show":
-        pf = load_creator_profile(args.id)
-        if not pf:
-            raise FileNotFoundError(f"找不到个人指纹档案: {args.id}")
-        print(json.dumps(pf, ensure_ascii=False, indent=2))
-        return
-
-    if act == "save":
-        existing = load_creator_profile(args.id) or {}
-        payload = dict(existing)
-        payload["id"] = args.id
-        if args.name:
-            payload["name"] = args.name
-        if args.brand:
-            payload["brand"] = args.brand
-        if args.aesthetic:
-            payload["base_aesthetic"] = args.aesthetic
-        if args.accent_light is not None:
-            payload["accent_light"] = args.accent_light
-        if args.accent_dark is not None:
-            payload["accent_dark"] = args.accent_dark
-        if args.editing_style:
-            payload["editing_style"] = args.editing_style
-        if args.motion_boost:
-            payload["motion_boost"] = args.motion_boost
-        if args.subtitle_style:
-            payload["subtitle_style"] = args.subtitle_style
-        if args.ip_character:
-            payload["ip_character_path"] = args.ip_character
-        if args.outro_cta:
-            payload["outro_cta"] = args.outro_cta
-        if args.signature_moves:
-            payload["signature_moves"] = [x.strip() for x in args.signature_moves.split(",") if x.strip()]
-        if args.notes:
-            payload["notes"] = args.notes
-        saved = save_creator_profile(payload, profile_id=args.id)
-        print(
-            f"[profile/save] 个人指纹档案已保存: {saved['id']} ({saved['name']})\n"
-            f"               路径: {saved['file_path']}"
-        )
-        return
-
-
 def _load_cloud3d_spec_arg(spec_arg: str | None) -> dict[str, Any] | None:
     if not spec_arg:
         return None
@@ -1483,6 +1184,256 @@ def cmd_draft(args: argparse.Namespace) -> None:
     )
 
 
+def cmd_ext(args: argparse.Namespace) -> None:
+    action = getattr(args, "ext_action", "list")
+    if action == "list":
+        if getattr(args, "json", False):
+            print(json.dumps(list_external_engines(), ensure_ascii=False, indent=2))
+        else:
+            print(format_external_engines_report(verbose=bool(getattr(args, "verbose", False))))
+        return
+    if action == "html":
+        res = render_external_html_clip(
+            args.html,
+            args.out,
+            start=float(args.start),
+            end=float(args.end),
+            fps=int(args.fps),
+            width=int(args.width),
+            height=int(args.height),
+            time_expr=getattr(args, "time_expr", None),
+            query=str(getattr(args, "query", "") or ""),
+        )
+        print(
+            f"[ext/html] 锁帧渲染完成: {res['output']} "
+            f"({res['width']}x{res['height']} @ {res['fps']}fps, {res['duration']:.2f}s, errors={len(res['page_errors'])})"
+        )
+        return
+    if action == "manim":
+        res = render_manim_clip(
+            args.script,
+            args.scene,
+            args.out,
+            quality=str(args.quality),
+            transparent=bool(getattr(args, "transparent", False)),
+        )
+        print(
+            f"[ext/manim] 渲染完成: {res['output']} "
+            f"({res['width']}x{res['height']} @ {res['fps']}fps, {res['duration']:.2f}s, transparent={res['transparent']})"
+        )
+        return
+    if action == "fredtalk":
+        if getattr(args, "json", False):
+            res = search_fredtalk_catalog(
+                str(getattr(args, "query", "") or ""),
+                limit=int(args.limit),
+                access=str(args.access),
+                kind=getattr(args, "kind", None),
+                scene_type=getattr(args, "scene_type", None),
+                use=getattr(args, "use", None),
+                ref_id=getattr(args, "id", None),
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            print(
+                format_fredtalk_search_report(
+                    str(getattr(args, "query", "") or ""),
+                    limit=int(args.limit),
+                    access=str(args.access),
+                    kind=getattr(args, "kind", None),
+                    scene_type=getattr(args, "scene_type", None),
+                    use=getattr(args, "use", None),
+                    ref_id=getattr(args, "id", None),
+                )
+            )
+        return
+    raise ValueError(f"未知 ext 子命令: {action}")
+
+
+def _parse_csv_arg(raw: str | None) -> list[str] | None:
+    if not raw:
+        return None
+    normalized = str(raw).replace("，", ",").replace(" ", ",")
+    parts = [p.strip() for p in normalized.split(",") if p.strip()]
+    return parts or None
+
+
+def cmd_hub(args: argparse.Namespace) -> None:
+    action = getattr(args, "hub_action", "list")
+
+    if action == "list":
+        proj_dir = Path(args.project_dir).expanduser().resolve() if getattr(args, "project_dir", None) else None
+        inv = get_hub_inventory(project_dir=proj_dir)
+        if getattr(args, "json", False):
+            print(json.dumps(inv, ensure_ascii=False, indent=2))
+        else:
+            print(format_hub_inventory_report(inv))
+        return
+
+    if action == "search":
+        raw_sources = _parse_csv_arg(getattr(args, "source", None))
+        if raw_sources and "all" in raw_sources:
+            raw_sources = None
+        proj_dir = Path(args.project_dir).expanduser().resolve() if getattr(args, "project_dir", None) else None
+        res = search_hub(
+            str(getattr(args, "query", "") or ""),
+            sources=raw_sources,
+            aspect=str(args.aspect),
+            motion_boost=str(args.motion_boost),
+            top_k=int(args.top_k),
+            per_source_k=int(args.per_source_k),
+            project_name=getattr(args, "project", None),
+            project_dir=proj_dir,
+            exclude_ids=_parse_csv_arg(getattr(args, "exclude", None)),
+            fredtalk_access=str(args.fredtalk_access),
+            include_cooling_broll=bool(getattr(args, "include_cooling", False)),
+        )
+        if getattr(args, "json", False):
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            print(format_hub_search_report(res))
+        return
+
+    if action == "plan":
+        script_src = getattr(args, "text", None) or getattr(args, "script", None)
+        if not script_src:
+            raise ValueError("请提供文案文件路径，或通过 --text 直接传入文案内容")
+        raw_sources = _parse_csv_arg(getattr(args, "source", None))
+        if raw_sources and "all" in raw_sources:
+            raw_sources = None
+        proj_dir = Path(args.project_dir).expanduser().resolve() if getattr(args, "project_dir", None) else None
+        plan = plan_script_assets(
+            script_src,
+            mode=str(args.mode),
+            sources=raw_sources,
+            aspect=str(args.aspect),
+            motion_boost=str(args.motion_boost),
+            top_k=int(args.top_k),
+            project_name=str(getattr(args, "project", None) or (proj_dir.name if proj_dir else "preview")),
+            project_dir=proj_dir,
+            fredtalk_access=str(args.fredtalk_access),
+        )
+        out_path = getattr(args, "out", None)
+        if out_path:
+            dst = Path(out_path).expanduser().resolve()
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        if getattr(args, "json", False):
+            print(json.dumps(plan, ensure_ascii=False, indent=2))
+        else:
+            print(format_script_plan_report(plan))
+            if out_path:
+                print(f"\n[hub/plan] 结构化配料方案已保存: {Path(out_path).expanduser().resolve()}")
+        return
+
+    if action == "add":
+        sample_data = None
+        if getattr(args, "sample_data", None):
+            raw_sd = str(args.sample_data).strip()
+            sd_path = Path(raw_sd)
+            if len(raw_sd) < 260 and sd_path.is_file():
+                sample_data = json.loads(sd_path.read_text(encoding="utf-8"))
+            else:
+                sample_data = json.loads(raw_sd)
+        mf = register_component(
+            component_id=str(args.id),
+            kind=str(args.kind),
+            title=str(args.title),
+            entry_path=args.entry,
+            description=str(getattr(args, "desc", "") or ""),
+            tags=_parse_csv_arg(getattr(args, "tags", None)),
+            concepts=_parse_csv_arg(getattr(args, "concepts", None)),
+            uses=_parse_csv_arg(getattr(args, "uses", None)),
+            aspects=str(args.aspect),
+            energy=str(args.energy),
+            native_duration_s=getattr(args, "duration", None),
+            template_id=getattr(args, "template_id", None),
+            css_path=getattr(args, "css", None),
+            scene_name=getattr(args, "scene_name", None),
+            preview_path=getattr(args, "preview", None),
+            sample_data=sample_data,
+            adaptation=str(getattr(args, "adaptation", "") or ""),
+            source_origin=str(getattr(args, "origin", "custom") or "custom"),
+            overwrite=bool(getattr(args, "overwrite", False)),
+        )
+        if getattr(args, "json", False):
+            print(json.dumps(mf, ensure_ascii=False, indent=2))
+        else:
+            print(
+                f"[hub/add] 组件已入库并立即可搜: {mf['id']} ({mf['kind']})\n"
+                f"  标题: {mf['title']}\n"
+                f"  模板/ID: {mf['template_id']}\n"
+                f"  概念: {', '.join(mf.get('concepts') or []) or '-'}\n"
+                f"  用途: {', '.join(mf.get('uses') or []) or '-'}\n"
+                f"  目录: {mf['library_dir']}\n"
+                f"  用法: {mf['adaptation']}"
+            )
+        return
+
+    if action == "promote":
+        mf = promote_project_stage_plugin(
+            args.project,
+            component_id=getattr(args, "id", None),
+            title=str(getattr(args, "title", "") or ""),
+            description=str(getattr(args, "desc", "") or ""),
+            tags=_parse_csv_arg(getattr(args, "tags", None)),
+            aspects=str(args.aspect),
+            energy=str(args.energy),
+            template_id=getattr(args, "template_id", None),
+            overwrite=bool(getattr(args, "overwrite", False)),
+        )
+        if getattr(args, "json", False):
+            print(json.dumps(mf, ensure_ascii=False, indent=2))
+        else:
+            print(
+                f"[hub/promote] 已从项目沉淀为全局直出舞台组件: {mf['id']} (template='{mf['template_id']}')\n"
+                f"  目录: {mf['library_dir']}\n"
+                f"  以后任何新项目在 storyboard.json 写 template='{mf['template_id']}' 即可免拷贝直出渲染。"
+            )
+        return
+
+    if action == "inspect":
+        proj_dir = Path(args.project_dir).expanduser().resolve() if getattr(args, "project_dir", None) else None
+        item = inspect_hub_item(args.key, project_dir=proj_dir)
+        if item is None:
+            raise SystemExit(f"未在统一资产中枢中找到: {args.key}")
+        print(json.dumps(item, ensure_ascii=False, indent=2))
+        return
+
+    if action == "render":
+        res = render_custom_component(
+            args.id,
+            args.out,
+            start=float(args.start),
+            end=args.end,
+            fps=int(args.fps),
+            width=int(args.width),
+            height=int(args.height),
+            quality=str(args.quality),
+            transparent=bool(getattr(args, "transparent", False)),
+            query=str(getattr(args, "query", "") or ""),
+            time_expr=getattr(args, "time_expr", None),
+            scene_name=getattr(args, "scene_name", None),
+        )
+        if getattr(args, "json", False):
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            print(
+                f"[hub/render] 自建组件 {res['component_id']} ({res['kind']}) 渲染完成: {res['output']} "
+                f"({res['width']}x{res['height']} @ {res['fps']}fps, {res['duration']:.2f}s)"
+            )
+        return
+
+    if action == "remove":
+        ok = remove_component(args.id)
+        if not ok:
+            raise SystemExit(f"自建组件库中未找到组件: {args.id}")
+        print(f"[hub/remove] 已从自建组件库移除: {args.id}")
+        return
+
+    raise ValueError(f"未知 hub 子命令: {action}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="AI 内容驱动混合制口播剪辑引擎 (koubo)")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1530,42 +1481,27 @@ def build_parser() -> argparse.ArgumentParser:
     p_brief.add_argument("--no-match-slots", action="store_true", help="不打印 content_match_plan 槽位建议")
     p_brief.set_defaults(func=cmd_brief)
 
-    p_scaf = sub.add_parser("scaffold", help="一键生成合规三层混合制 storyboard.json 底稿（含 _needs_polish 精修门禁）并输出所选原语精确 Schema")
+    p_scaf = sub.add_parser("scaffold", help="生成零模板纯时间轴与高清素材占位分镜骨架（含空白 scenes.js/css）")
     p_scaf.add_argument("project", help="项目目录，如 projects/my_video")
-    p_scaf.add_argument("--aesthetic", default="saas_violet", help="美学母版，默认 saas_violet")
     p_scaf.add_argument("--aspect", default="16:9", choices=["16:9", "9:16"], help="画幅比例，默认 16:9")
     p_scaf.add_argument("--pacing", default="curated", choices=["curated", "rich", "ultra"], help="节奏与音效密度，默认 curated")
     p_scaf.add_argument("--editing-style", default=None, choices=["xiaolin", "hetongxue", "mediastorm", "koubo_pip"], help="可选：剪辑导演风格（hetongxue/mediastorm 高清实拍允许裸全屏不加画框）")
-    p_scaf.add_argument("--single-polarity", action="store_true", help="保持全片统一明暗基调，不自动安排明暗切换")
     p_scaf.add_argument("--brand", default="", help="可选：品牌印记文案")
-    p_scaf.add_argument("--profile", default=None, help="可选：挂载创作者个人指纹档案 ID（未传时自动读取已激活默认指纹）")
-    p_scaf.add_argument("--no-profile", action="store_true", help="显式禁用已激活的默认个人指纹")
-    p_scaf.add_argument("--motion-boost", default="standard", choices=["standard", "engaging", "high"], help="注意力动效配合档位：standard=标准克制，engaging=三层混合制前提下多加动效配合吸睛，high=高冲击")
     p_scaf.add_argument("--no-presenter", action="store_true", help="纯配音混剪模式（不露脸）")
-    p_scaf.add_argument("--overwrite", action="store_true", help="允许覆盖已存在的 storyboard.json")
-    p_scaf.add_argument("--no-schema", action="store_true", help="生成后不顺带打印所选原语的参数 Schema")
+    p_scaf.add_argument("--overwrite", action="store_true", help="允许覆盖已存在的 scenes.js/css")
     p_scaf.set_defaults(func=cmd_scaffold)
 
-    p_ld = sub.add_parser("lookdev", help="前置风格定调：用真实出镜帧与真实文案 3 秒渲染多套风格预演图，支持内置/影像史/混搭/对标反推")
+    p_ld = sub.add_parser("lookdev", help="素材色温档案分析 + 渲染 AI 原创概念方向对比预演图（零固定模板皮肤）")
     p_ld.add_argument("project", help="项目目录，如 projects/my_video")
-    p_ld.add_argument("--styles", default=None, help="逗号分隔候选风格（支持内置8套/私人风/48套影像史fh_*或all；省略时自动智能组合白紫主力+高定内置+影像史+基因混搭共6套）")
-    p_ld.add_argument("--preset-only", action="store_true", help="未指定 --styles 时使用固定内置 6 套高定皮肤，不做智能影像史与混搭推荐")
-    p_ld.add_argument("--aspect", default=None, choices=["16:9", "9:16"], help="指定预演画幅（默认 16:9 横屏，按需 9:16 竖屏）")
-    p_ld.add_argument("--ref", default=None, help="可选：对标参考视频或截图路径，自动抽帧提取明暗基调与主强调色并生成复刻预演方案")
-    p_ld.add_argument("--save-style", default=None, help="配合 --ref 将提取到的对标配色永久入库为私人风格 ID")
-    p_ld.add_argument("--style-label", default=None, help="配合 --save-style 指定私人风格中文名")
-    p_ld.add_argument("--remix-from", default=None, help="逗号分隔 2-5 套基础/影像史/私人风格，直接基因混搭裂变并渲染对比预演图")
-    p_ld.add_argument("--remix-count", type=int, default=4, help="配合 --remix-from 渲染的混搭候选数（2-8），默认 4")
-    p_ld.add_argument("--profile", default=None, help="可选：在风格预演上叠加创作者个人指纹档案（未传时自动读取已激活默认指纹）")
-    p_ld.add_argument("--no-profile", action="store_true", help="显式禁用已激活的默认个人指纹")
-    p_ld.add_argument("--brand", default=None, help="可选：自定义品牌印记文案")
-    p_ld.add_argument("--text", default=None, help="可选：未运行 prep 时直接传入几句真实文案用于预演")
+    p_ld.add_argument("--concepts", default=None, help="逗号分隔的 AI 原创概念 HTML 路径，渲染并拼合为 output/style_preview.jpg")
+    p_ld.add_argument("--aspect", default="16:9", choices=["16:9", "9:16"], help="指定预演画幅（默认 16:9 横屏）")
+    p_ld.add_argument("--time-sec", type=float, default=0.8, help="概念样帧定格时间点（秒），默认 0.8")
     p_ld.set_defaults(func=cmd_lookdev)
 
-    p_plan = sub.add_parser("plan", help="生成可供用户逐镜审阅与点菜修改的可读分镜确认表 storyboard_plan.md")
+    p_plan = sub.add_parser("plan", help="生成可供用户逐镜审阅与确认的可读分镜策划表 storyboard_plan.md")
     p_plan.add_argument("project", help="项目目录，如 projects/my_video")
     p_plan.add_argument("--pacing", default="curated", choices=["curated", "rich", "ultra"], help="草拟分镜时的节奏档位，默认 curated")
-    p_plan.add_argument("--aesthetic", default=None, help="标注推荐美学母版")
+    p_plan.add_argument("--art-direction", default=None, help="标注本片原创视觉美术方向说明")
     p_plan.add_argument("--aspect", default=None, choices=["16:9", "9:16"], help="标注目标画幅")
     p_plan.set_defaults(func=cmd_plan)
 
@@ -1664,7 +1600,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sfx = sub.add_parser("sfx", help="Sound Skill 多源动效音效检索、口碑筛选、声学包络质检与并发下载（Kenney/Freesound/Mixkit/Pixabay）")
     sfx_sub = p_sfx.add_subparsers(dest="sfx_action", required=True)
 
-    p_sfx_src = sfx_sub.add_parser("sources", help="查看多源音效库搜索优先级配置与 36 槽位实录覆盖状态")
+    p_sfx_src = sfx_sub.add_parser("sources", help="查看多源音效库搜索优先级配置与 39 槽位实录覆盖状态")
     p_sfx_src.add_argument("--json", action="store_true", help="输出原始 JSON")
     p_sfx_src.set_defaults(func=cmd_sfx)
 
@@ -1684,7 +1620,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sfx_search.add_argument("--json", action="store_true", help="输出原始 JSON")
     p_sfx_search.set_defaults(func=cmd_sfx)
 
-    p_sfx_match = sfx_sub.add_parser("match", help="按中文动效描述或 36 类内置槽位名自动转英文关键词并搜索最佳实录音效")
+    p_sfx_match = sfx_sub.add_parser("match", help="按中文动效描述或 39 类内置槽位名自动转英文关键词并搜索最佳实录音效")
     p_sfx_match.add_argument("cue", help="动效描述或槽位名（如 '卡片飞入 0.3秒'、'camera_shutter'、'印章盖落'）")
     p_sfx_match.add_argument("--sources", default=None, help="覆盖搜索优先级（如 kenney,freesound,mixkit）")
     p_sfx_match.add_argument("--external", action="store_true", help="仅搜索外部音效库（适合升级合成槽位）")
@@ -1717,12 +1653,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_sfx_auto.add_argument("project", help="项目目录，如 projects/my_video")
     p_sfx_auto.add_argument("--sources", default=None, help="覆盖搜索优先级（如 freesound,mixkit 或 kenney,freesound,mixkit）")
     p_sfx_auto.add_argument("--license", default="cc0", choices=["cc0", "by"], help="商用许可门槛：cc0=仅免署名(默认)，by=允许 CC-BY")
-    p_sfx_auto.add_argument("--bespoke", action="store_true", help="即使全局 36 槽位已全部实录，也额外从 Freesound/Mixkit 为本项目定制专属差异化实录")
+    p_sfx_auto.add_argument("--bespoke", action="store_true", help="即使全局 39 槽位已全部实录，也额外从 Freesound/Mixkit 为本项目定制专属差异化实录")
     p_sfx_auto.add_argument("--max-clips", type=int, default=6, help="单次最多自动下载的音效数，默认 6")
     p_sfx_auto.add_argument("--no-bind", action="store_true", help="仅下载到 assets/sfx/，不自动回写 storyboard.json")
     p_sfx_auto.add_argument("--dry-run", action="store_true", help="仅检索规划候选，不下载也不修改分镜")
     p_sfx_auto.add_argument("--json", action="store_true", help="输出原始 JSON")
     p_sfx_auto.set_defaults(func=cmd_sfx)
+
+    p_sfx_ref = sfx_sub.add_parser("refresh-manifest", help="重新测算并刷新全部全局实录音效槽位的声学峰值、起音与时长元数据")
+    p_sfx_ref.add_argument("--json", action="store_true", help="输出刷新后的清单 JSON")
+    p_sfx_ref.set_defaults(func=cmd_sfx)
 
     p_cap = sub.add_parser("capture", help="使用 Playwright 按 2× DPI 实拍真实网页证据（支持直接给 URL 或给主题词自动查百科）")
     p_cap.add_argument("project", help="项目目录，如 projects/my_video")
@@ -1739,7 +1679,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cap.add_argument("--wait-ms", type=int, default=1200, help="页面渲染稳定等待毫秒数，默认 1200")
     p_cap.set_defaults(func=cmd_capture)
 
-    p_match = sub.add_parser("match", help="按逐字稿内容语义优先匹配自有素材与全量高定舞台原语（默认克制外部截图与网抓空镜）")
+    p_match = sub.add_parser("match", help="按逐字稿内容语义优先匹配自有实拍素材与自由画面视觉意图（默认克制外部截图与网抓空镜）")
     p_match.add_argument("project", help="项目目录，如 projects/my_video")
     p_match.add_argument("--own-dir", default=None, help="可选：导入自有实拍/录屏素材所在文件夹（自动排除出镜口播原片）")
     p_match.add_argument("--pacing", default="rich", choices=["rich", "ultra", "curated"], help="剪辑与特效密度档位：rich=丰沛快节奏，ultra=极致拉满")
@@ -1754,103 +1694,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_match.add_argument("--text", default=None, help="可选：在尚未运行 prep 时直接传入一段口播文案做匹配测试")
     p_match.set_defaults(func=cmd_match)
 
-    p_cat = sub.add_parser("catalog", help="查看全量内置舞台特效原语、微音效、多源渠道与共享池库存")
-    p_cat.add_argument("--count", action="store_true", help="仅打印当前内置舞台原语实时总数（整数）")
-    p_cat.add_argument("--recommend", default=None, help="按一句口播文案在全部 64 套动效中平等打分推荐首选与备选")
-    p_cat.add_argument("--recommend-script", default=None, help="传入 script.md/.txt 或 subtitles.json 整稿逐句去重推荐动效")
-    p_cat.add_argument("--project", default=None, help="配合 --recommend / --recommend-script 指定项目名（用于排除本项目账本并生成区分种子）")
-    p_cat.add_argument("--exclude", default=None, help="配合 --recommend 按逗号分隔排除本片已选动效 ID")
-    p_cat.add_argument("--seed-key", default=None, help="配合 --recommend 指定确定性打散种子，打破同分平局")
-    p_cat.add_argument("--aspect", default="16:9", choices=["16:9", "9:16"], help="配合 --recommend 指定目标画幅，默认 16:9")
-    p_cat.add_argument("--motion-boost", default="standard", choices=["standard", "engaging", "high"], help="配合 --recommend 指定动效吸睛档位")
-    p_cat.add_argument("--top-k", type=int, default=5, help="配合 --recommend 返回候选数量，默认 5")
-    p_cat.add_argument("--backfill-ledgers", action="store_true", help="扫描所有历史项目 storyboard.json 一次性回填动效+素材双跨片防复用账本")
-    p_cat.add_argument("--seed", action="store_true", help="顺便将工作区历史项目中的实拍素材沉淀入库至 assets/broll_library")
-    p_cat.add_argument("--verbose", action="store_true", help="打印全部特效与音效明细表")
-    p_cat.add_argument("--schema", default=None, help="按逗号分隔打印指定内置原语的精确 data 字段与嵌套结构（填 all 打印全部内置原语）")
+    p_cat = sub.add_parser("catalog", help="查看自由画布引擎能力、微音效库、多源素材渠道与共享池库存")
+    p_cat.add_argument("--backfill-ledgers", action="store_true", help="扫描历史项目 storyboard.json 一次性回填跨片素材冷却账本")
+    p_cat.add_argument("--seed", action="store_true", help="将工作区历史项目中的实拍素材沉淀入库至 assets/broll_library")
+    p_cat.add_argument("--verbose", action="store_true", help="打印全部内置实录音效明细表")
     p_cat.set_defaults(func=cmd_catalog)
-
-    p_atlas = sub.add_parser("atlas", help="生成离线可交互「双引擎视觉参考图鉴看板」HTML（风格/混搭/64白模动效/264专业词典/影像史/个人指纹）")
-    p_atlas.add_argument("--out", default=None, help="自定义输出 HTML 路径，默认 output/visual_atlas.html")
-    p_atlas.add_argument("--open", action="store_true", help="生成后自动在默认浏览器中打开")
-    p_atlas.set_defaults(func=cmd_atlas)
-
-    p_style = sub.add_parser("style", help="管理私人视觉风格库：收藏对标风格、基因两两混搭裂变、导入外部风格清单、检索专业运镜与影像史词典")
-    st_sub = p_style.add_subparsers(dest="style_action", required=True)
-
-    p_st_list = st_sub.add_parser("list", help="列出全部内置 10 套 + 私人收藏/混搭风格（可选展开 48 套可直出影像史）")
-    p_st_list.add_argument("--film-history", action="store_true", help="同时列出全部 48 套实时可编译影像艺术史皮肤")
-    p_st_list.set_defaults(func=cmd_style)
-
-    p_st_cmp = st_sub.add_parser("compile", help="将任意影像艺术史风格 ID（如 fh_19_wong_kar_wai）实时编译为 WCAG 双极性主题并检查色卡")
-    p_st_cmp.add_argument("style_id", help="影像艺术史风格 ID，如 fh_19_wong_kar_wai")
-    p_st_cmp.add_argument("--save", action="store_true", help="同时另存一份到私人风格库 custom_styles/")
-    p_st_cmp.set_defaults(func=cmd_style)
-
-    p_st_ref = st_sub.add_parser("save-ref", help="从爆款参考截图或视频自动反推配色、校正对比度并永久入库到私人风格库")
-    p_st_ref.add_argument("ref", help="参考截图或视频路径")
-    p_st_ref.add_argument("--id", default=None, help="风格唯一 ID（英文/下划线）")
-    p_st_ref.add_argument("--label", default=None, help="风格中文名")
-    p_st_ref.add_argument("--base", default=None, help="可选：指定继承的基础内置主题")
-    p_st_ref.add_argument("--surface-light", default=None, help="可选：指定亮底画布材质")
-    p_st_ref.add_argument("--surface-dark", default=None, help="可选：指定暗底画布材质")
-    p_st_ref.add_argument("--notes", default="", help="风格说明备注")
-    p_st_ref.set_defaults(func=cmd_style)
-
-    p_st_mix = st_sub.add_parser("remix", help="对 2-5 套基础风格进行 5 轴视觉基因两两混搭裂变（自动过 WCAG 对比度守护）")
-    p_st_mix.add_argument("--from", dest="sources", required=True, help="逗号分隔的基础风格 ID，如 saas_violet,archival_paper,midnight_blueprint")
-    p_st_mix.add_argument("--count", type=int, default=6, help="裂变生成数量，默认 6")
-    p_st_mix.add_argument("--seed", default="remix", help="确定性随机种子")
-    p_st_mix.add_argument("--profile", default=None, help="可选：叠加创作者个人指纹")
-    p_st_mix.add_argument("--save", action="store_true", help="将裂变结果一并保存到私人风格库")
-    p_st_mix.set_defaults(func=cmd_style)
-
-    p_st_imp = st_sub.add_parser("import", help="批量导入外部视觉风格清单（JSON 或 CSV）到影像艺术史扩展参考库")
-    p_st_imp.add_argument("file", help="JSON 或 CSV 文件路径")
-    p_st_imp.set_defaults(func=cmd_style)
-
-    p_st_mp = st_sub.add_parser("motion-prompt", help="检索 MIT 开源 Motion Prompt 264 项运镜/光影/物理动效中文词典")
-    p_st_mp.add_argument("--query", default="", help="搜索编号（如 #032）、中文名或英文词")
-    p_st_mp.add_argument("--pack", default="", help="限定分类（motion/camera/photo/motion2/camera2/artstyle/diagram/ui/lp/lp2/lp3）")
-    p_st_mp.add_argument("--bridged", action="store_true", help="仅显示已内置 2D/3D 引擎代码积木的条目")
-    p_st_mp.add_argument("--limit", type=int, default=20, help="最多返回条数")
-    p_st_mp.set_defaults(func=cmd_style)
-
-    p_st_fh = st_sub.add_parser("film-history", help="检索跨越 200 年的影像艺术史与当代视觉风格提示词库")
-    p_st_fh.add_argument("--query", default="", help="搜索年代、流派、胶片或光学关键词")
-    p_st_fh.add_argument("--era", default="", help="限定年代分类")
-    p_st_fh.add_argument("--limit", type=int, default=20, help="最多返回条数")
-    p_st_fh.set_defaults(func=cmd_style)
-
-    p_prof = sub.add_parser("profile", help="管理创作者个人指纹档案（专属品牌、色域、IP 形象、节奏偏好与注意力动效增强档位）")
-    pf_sub = p_prof.add_subparsers(dest="profile_action", required=True)
-
-    p_pf_list = pf_sub.add_parser("list", help="列出全部个人指纹档案")
-    p_pf_list.set_defaults(func=cmd_profile)
-
-    p_pf_act = pf_sub.add_parser("activate", help="设置或清除全局默认激活的创作者个人指纹（传入 none 清除）")
-    p_pf_act.add_argument("id", help="档案 ID（如 default_engaging）或 none")
-    p_pf_act.set_defaults(func=cmd_profile)
-
-    p_pf_show = pf_sub.add_parser("show", help="查看指定个人指纹档案详情")
-    p_pf_show.add_argument("id", help="档案 ID")
-    p_pf_show.set_defaults(func=cmd_profile)
-
-    p_pf_save = pf_sub.add_parser("save", help="创建或更新创作者个人指纹档案")
-    p_pf_save.add_argument("id", help="档案 ID，如 yousir_tech")
-    p_pf_save.add_argument("--name", default=None, help="档案中文名")
-    p_pf_save.add_argument("--brand", default=None, help="频道/品牌名")
-    p_pf_save.add_argument("--aesthetic", default=None, help="基础视觉风格 ID（支持内置 10 套或私人收藏风）")
-    p_pf_save.add_argument("--accent-light", default=None, help="亮场专属主强调色（如 #2563EB）")
-    p_pf_save.add_argument("--accent-dark", default=None, help="暗场专属主强调色（如 #38BDF8）")
-    p_pf_save.add_argument("--editing-style", default=None, choices=["xiaolin", "hetongxue", "mediastorm", "koubo_pip"], help="默认剪辑节奏基准")
-    p_pf_save.add_argument("--motion-boost", default=None, choices=["standard", "engaging", "high"], help="注意力动效配合档位")
-    p_pf_save.add_argument("--subtitle-style", default=None, choices=["capsule_dark", "capsule_light", "minimal_low"], help="偏好字幕样式")
-    p_pf_save.add_argument("--ip-character", default=None, help="IP 虚拟角色透明 PNG 路径")
-    p_pf_save.add_argument("--outro-cta", default=None, help="常用结尾关注引导语")
-    p_pf_save.add_argument("--signature-moves", default=None, help="逗号分隔的招牌动效/运镜编号（如 #001,#030,#032）")
-    p_pf_save.add_argument("--notes", default=None, help="备注")
-    p_pf_save.set_defaults(func=cmd_profile)
 
     p_ledger = sub.add_parser("ledger", help="生成/校验素材防复用台账 footage-ledger.json")
     p_ledger.add_argument("project", help="项目目录，如 projects/my_video")
@@ -1878,7 +1726,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_pre.add_argument("--strict", action="store_true", help="台账违规或 QA 未通过时返回非零退出码（仍可先生成接触表便于定位）")
     p_pre.add_argument("--no-sheet", action="store_true", help="仅跑台账与 QA 预检，暂不渲染接触表")
     p_pre.add_argument("--hd-sheet", action="store_true", help="接触表使用高清尺寸而非紧凑版")
-    p_pre.add_argument("--themes", default=None, help="逗号分隔的多主题列表，按每个主题渲染接触表到 output/theme_check/<theme>.jpg 并计算 Lab ΔE")
     p_pre.add_argument("--verbose", action="store_true", help="展开打印全部 QA 通过项")
     p_pre.set_defaults(func=cmd_preflight)
 
@@ -1929,6 +1776,144 @@ def build_parser() -> argparse.ArgumentParser:
             p_c3d_job.add_argument("--approved", action="store_true", help="确认用户已验收预览拼图，允许执行整段动画渲染")
             p_c3d_job.add_argument("--skip-gate", action="store_true", help="仅在用户原话明确跳过预览确认时使用")
         p_c3d_job.set_defaults(func=cmd_cloud3d)
+
+    p_ext = sub.add_parser("ext", help="外部开源动效与渲染引擎统一桥接（FredTalk / Lottie / Manim / HTML 模板包）")
+    ext_sub = p_ext.add_subparsers(dest="ext_action", required=True)
+
+    p_ext_ls = ext_sub.add_parser("list", help="盘点已接入的 FredTalk / Lottie / Manim / 外部模板库状态")
+    p_ext_ls.add_argument("--verbose", action="store_true", help="展开列出全部子技能/模板名")
+    p_ext_ls.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    p_ext_ls.set_defaults(func=cmd_ext)
+
+    p_ext_ft = ext_sub.add_parser("fredtalk", help="按口播或画面描写语义检索 FredTalk 本地组件与素材库")
+    p_ext_ft.add_argument("--query", default="", help="口播文案或画面描述关键词，如 '两个工具对比'")
+    p_ext_ft.add_argument("--id", default=None, help="精确按 FredTalk 组件 ID / 别名检索，如 T05h")
+    p_ext_ft.add_argument("--limit", type=int, default=5, help="返回候选数量，默认 5")
+    p_ext_ft.add_argument("--access", choices=["installed", "public", "all"], default="installed", help="筛选可用范围，默认 installed（本地已就绪）")
+    p_ext_ft.add_argument("--kind", default=None, help="可选：components / clips / transitions / text-effects")
+    p_ext_ft.add_argument("--scene-type", default=None, help="可选：按场景类型筛选")
+    p_ext_ft.add_argument("--use", default=None, help="可选：按用途筛选（explain / handoff / data / images 等）")
+    p_ext_ft.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    p_ext_ft.set_defaults(func=cmd_ext)
+
+    p_ext_html = ext_sub.add_parser("html", help="用本机 Chrome + Playwright 对任意外部确定性 HTML 模板锁帧导出 MP4（免 npm）")
+    p_ext_html.add_argument("--html", required=True, help="外部 HTML 入口文件路径")
+    p_ext_html.add_argument("--out", required=True, help="输出 MP4 路径（建议 projects/<name>/assets/own/<clip>.mp4）")
+    p_ext_html.add_argument("--start", type=float, default=0.0, help="起始秒数，默认 0.0")
+    p_ext_html.add_argument("--end", type=float, default=5.0, help="结束秒数，默认 5.0")
+    p_ext_html.add_argument("--fps", type=int, default=30, help="目标帧率，默认 30")
+    p_ext_html.add_argument("--width", type=int, default=1920, help="画幅宽，默认 1920")
+    p_ext_html.add_argument("--height", type=int, default=1080, help="画幅高，默认 1080")
+    p_ext_html.add_argument("--time-expr", default=None, help="可选自定义 JS 时间推进体，如 window.go(t)")
+    p_ext_html.add_argument("--query", default="", help="可选 URL 查询参数，如 theme=dark")
+    p_ext_html.set_defaults(func=cmd_ext)
+
+    p_ext_manim = ext_sub.add_parser("manim", help="调用本机 Manim Community 渲染 3Blue1Brown 风格高清 MP4 或透明底 MOV")
+    p_ext_manim.add_argument("--script", required=True, help="Manim Python 场景脚本路径")
+    p_ext_manim.add_argument("--scene", required=True, help="场景类名")
+    p_ext_manim.add_argument("--out", required=True, help="输出 MP4 或 MOV 路径")
+    p_ext_manim.add_argument("--quality", default="1080p30", choices=["480p15", "720p30", "1080p30", "1080p60", "1080x1920p30", "4k60"], help="清晰度与帧率预设")
+    p_ext_manim.add_argument("--transparent", action="store_true", help="输出透明通道 MOV 叠层素材")
+    p_ext_manim.set_defaults(func=cmd_ext)
+
+    p_hub = sub.add_parser("hub", help="可生长统一组件资产库与全池融合检索引擎（内置65套 + 自建库 + FredTalk + 实拍素材 + 开源配方）")
+    hub_sub = p_hub.add_subparsers(dest="hub_action", required=True)
+
+    p_hub_list = hub_sub.add_parser("list", help="盘点五大资产池实时库存与自建沉淀组件列表")
+    p_hub_list.add_argument("--project-dir", default=None, help="可选：附带统计某项目的 assets/own 自有素材")
+    p_hub_list.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    p_hub_list.set_defaults(func=cmd_hub)
+
+    p_hub_search = hub_sub.add_parser("search", help="按一句文案或画面描写，一次检索五大资产池并均衡排序")
+    p_hub_search.add_argument("query", nargs="?", default="", help="文案或画面描写，如 '三个工具价格对比'")
+    p_hub_search.add_argument("--source", default="all", help=f"筛选资产池（逗号分隔），可选 all 或 {','.join(ALL_SOURCES)}")
+    p_hub_search.add_argument("--aspect", default="16:9", choices=["16:9", "9:16"], help="目标画幅，默认 16:9")
+    p_hub_search.add_argument("--motion-boost", default="standard", choices=["standard", "engaging", "high"], help="动效吸睛档位")
+    p_hub_search.add_argument("--top-k", type=int, default=8, help="综合榜返回条数，默认 8")
+    p_hub_search.add_argument("--per-source-k", type=int, default=3, help="各资产池分桶展示条数，默认 3")
+    p_hub_search.add_argument("--project", default=None, help="当前项目名（用于跨片防撞脸与素材冷却排除自身）")
+    p_hub_search.add_argument("--project-dir", default=None, help="可选：纳入指定项目的 assets/own 自有素材优先检索")
+    p_hub_search.add_argument("--exclude", default=None, help="按逗号分隔排除已选组件 ID / uid")
+    p_hub_search.add_argument("--fredtalk-access", default="installed", choices=["installed", "public", "all"], help="FredTalk 检索范围，默认 installed")
+    p_hub_search.add_argument("--include-cooling", action="store_true", help="包含冷却期内的共享实拍素材（默认自动过滤）")
+    p_hub_search.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    p_hub_search.set_defaults(func=cmd_hub)
+
+    p_hub_plan = hub_sub.add_parser("plan", help="整篇纯文案/字幕自动分幕 + 跨幕去重全池配料")
+    p_hub_plan.add_argument("script", nargs="?", default=None, help="文案文件路径（.txt / .md / .srt / subtitles.json）")
+    p_hub_plan.add_argument("--text", default=None, help="直接通过命令行传入一段完整文案")
+    p_hub_plan.add_argument("--mode", default="pure_copy", choices=["pure_copy", "talking_head"], help="创作模式：pure_copy（纯文案成片，默认）或 talking_head（口播混合制）")
+    p_hub_plan.add_argument("--source", default="all", help=f"筛选资产池（逗号分隔），可选 all 或 {','.join(ALL_SOURCES)}")
+    p_hub_plan.add_argument("--aspect", default="16:9", choices=["16:9", "9:16"], help="目标画幅，默认 16:9")
+    p_hub_plan.add_argument("--motion-boost", default="standard", choices=["standard", "engaging", "high"], help="动效吸睛档位")
+    p_hub_plan.add_argument("--top-k", type=int, default=3, help="每幕返回候选数（1 首选 + 备选），默认 3")
+    p_hub_plan.add_argument("--project", default=None, help="当前项目名（用于防撞脸账本）")
+    p_hub_plan.add_argument("--project-dir", default=None, help="可选：纳入该项目的 assets/own 自有素材")
+    p_hub_plan.add_argument("--fredtalk-access", default="installed", choices=["installed", "public", "all"], help="FredTalk 检索范围")
+    p_hub_plan.add_argument("--out", default=None, help="可选：将结构化配料方案保存为 JSON 文件")
+    p_hub_plan.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    p_hub_plan.set_defaults(func=cmd_hub)
+
+    p_hub_add = hub_sub.add_parser("add", help="将新生成的组件沉淀入库到 assets/component_library/ 并立即可搜")
+    p_hub_add.add_argument("--id", required=True, help="组件唯一 ID（小写字母/数字/下划线，如 price_drop_card）")
+    p_hub_add.add_argument("--kind", required=True, choices=list(CUSTOM_COMPONENT_KINDS), help="组件形态")
+    p_hub_add.add_argument("--title", required=True, help="组件中文标题")
+    p_hub_add.add_argument("--entry", required=True, help="组件主文件（stage_plugin=.js / html_clip=.html / lottie=.json / manim_scene=.py / remotion_ref=文件或目录）")
+    p_hub_add.add_argument("--css", default=None, help="可选：stage_plugin 配套 CSS 文件")
+    p_hub_add.add_argument("--desc", default="", help="组件视觉效果与适用场景描述")
+    p_hub_add.add_argument("--tags", default=None, help="关键词标签（逗号分隔）")
+    p_hub_add.add_argument("--concepts", default=None, help="可选：手动指定概念标签（逗号分隔，默认自动推导）")
+    p_hub_add.add_argument("--uses", default=None, help="可选：手动指定用途标签（逗号分隔，默认自动推导）")
+    p_hub_add.add_argument("--aspect", default="both", choices=["both", "16:9", "9:16"], help="适配画幅，默认 both")
+    p_hub_add.add_argument("--energy", default="mid", choices=["low", "mid", "high"], help="动效能量档位，默认 mid")
+    p_hub_add.add_argument("--duration", type=float, default=None, help="可选：建议原生时长（秒）")
+    p_hub_add.add_argument("--template-id", default=None, help="可选：stage_plugin 注册的模板名（默认自动从 registerRenderer 提取）")
+    p_hub_add.add_argument("--scene-name", default=None, help="可选：manim_scene 的场景类名")
+    p_hub_add.add_argument("--preview", default=None, help="可选：组件预览图路径")
+    p_hub_add.add_argument("--sample-data", default=None, help="可选：示例 data JSON 字符串或 JSON 文件路径")
+    p_hub_add.add_argument("--adaptation", default="", help="可选：自定义使用说明")
+    p_hub_add.add_argument("--origin", default="custom", help="可选：来源标记（如 custom / adapted_from_fredtalk）")
+    p_hub_add.add_argument("--overwrite", action="store_true", help="若 ID 已存在则覆盖更新")
+    p_hub_add.add_argument("--json", action="store_true", help="输出入库后的 manifest JSON")
+    p_hub_add.set_defaults(func=cmd_hub)
+
+    p_hub_promote = hub_sub.add_parser("promote", help="从已有项目的 custom_stage.js 一键沉淀为全局直出舞台组件")
+    p_hub_promote.add_argument("project", help="项目目录路径，如 projects/demo_video")
+    p_hub_promote.add_argument("--id", default=None, help="可选：指定入库组件 ID（默认自动提取 registerRenderer 名称）")
+    p_hub_promote.add_argument("--template-id", default=None, help="可选：指定模板名")
+    p_hub_promote.add_argument("--title", default="", help="组件中文标题")
+    p_hub_promote.add_argument("--desc", default="", help="组件效果与场景说明")
+    p_hub_promote.add_argument("--tags", default=None, help="关键词标签（逗号分隔）")
+    p_hub_promote.add_argument("--aspect", default="both", choices=["both", "16:9", "9:16"], help="适配画幅")
+    p_hub_promote.add_argument("--energy", default="mid", choices=["low", "mid", "high"], help="动效能量档位")
+    p_hub_promote.add_argument("--overwrite", action="store_true", help="覆盖已存在同名组件")
+    p_hub_promote.add_argument("--json", action="store_true", help="输出入库后的 manifest JSON")
+    p_hub_promote.set_defaults(func=cmd_hub)
+
+    p_hub_inspect = hub_sub.add_parser("inspect", help="查看统一资产池中任意组件的完整元数据、源码路径与用法")
+    p_hub_inspect.add_argument("key", help="组件 uid（如 custom:xxx / builtin:compare）或短 ID（如 107-03）")
+    p_hub_inspect.add_argument("--project-dir", default=None, help="可选：附带检查某项目自有素材")
+    p_hub_inspect.set_defaults(func=cmd_hub)
+
+    p_hub_render = hub_sub.add_parser("render", help="按组件 ID 渲染自建库中的 html_clip 或 manim_scene，导出 MP4 或透明底 MOV")
+    p_hub_render.add_argument("id", help="自建组件 ID")
+    p_hub_render.add_argument("--out", required=True, help="输出视频路径（.mp4 或透明 .mov）")
+    p_hub_render.add_argument("--start", type=float, default=0.0, help="html_clip 起始秒数，默认 0.0")
+    p_hub_render.add_argument("--end", type=float, default=None, help="html_clip 结束秒数（默认按组件原生时长）")
+    p_hub_render.add_argument("--fps", type=int, default=30, help="帧率，默认 30")
+    p_hub_render.add_argument("--width", type=int, default=1920, help="画幅宽，默认 1920")
+    p_hub_render.add_argument("--height", type=int, default=1080, help="画幅高，默认 1080")
+    p_hub_render.add_argument("--quality", default="1080p30", choices=["480p15", "720p30", "1080p30", "1080p60", "1080x1920p30", "4k60"], help="manim_scene 清晰度预设")
+    p_hub_render.add_argument("--transparent", action="store_true", help="manim_scene 输出透明通道 MOV")
+    p_hub_render.add_argument("--scene-name", default=None, help="覆盖 manim_scene 的场景类名")
+    p_hub_render.add_argument("--time-expr", default=None, help="覆盖 html_clip 的 JS 时间推进表达式")
+    p_hub_render.add_argument("--query", default="", help="附加给 html_clip 的 URL 查询参数")
+    p_hub_render.add_argument("--json", action="store_true", help="输出渲染结果 JSON")
+    p_hub_render.set_defaults(func=cmd_hub)
+
+    p_hub_rm = hub_sub.add_parser("remove", help="从自建组件库中移除指定组件")
+    p_hub_rm.add_argument("id", help="自建组件 ID")
+    p_hub_rm.set_defaults(func=cmd_hub)
 
     return parser
 

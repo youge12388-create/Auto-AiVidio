@@ -24,29 +24,40 @@ from typing import Any
 from .compose import _resolve_stage_html, export_stills, render_final_video
 from .config import TEMPLATES_DIR, TOP_BAR_HEIGHT, resolve_canvas_size
 from .face import load_project_face
-from .graphics import resolve_stage_plugins
+from .graphics import prepare_storyboard_payload, resolve_stage_plugins
 from .jianying import export_jianying_draft
-from .lookdev import STYLE_PRESETS
-from .matcher import SFX_CATALOG, STAGE_EFFECT_CATALOG
+from .matcher import SFX_CATALOG
 from .planner import build_storyboard_plan
 from .probe import probe_video
 from .qa import generate_contact_sheet, run_qa_audit
 
 STUDIO_HTML_PATH = TEMPLATES_DIR / "studio.html"
-_BGM_STYLES = ["clean_minimal", "tech_groove", "business_pulse", "warm_story", "cinematic_epic"]
+_BGM_STYLES = [
+    "clean_minimal",
+    "tech_groove",
+    "business_pulse",
+    "warm_story",
+    "cinematic_epic",
+    "indie_vibe",
+    "phonk_showreel",
+    "nudisco_ui",
+]
 _RANGE_RE = re.compile(r"bytes=(\d*)-(\d*)")
 
 
 def _default_storyboard(proj: Path, duration: float) -> dict[str, Any]:
     return {
         "meta": {
+            "mode": "free_canvas",
             "width": 1920,
             "height": 1080,
             "aspect": "16:9",
             "fps": 30,
-            "aesthetic": "saas_violet",
+            "topbar_height": 0,
             "brand": proj.name.upper(),
-            "subtitle": {"style": "pill", "font_size": 41, "bottom_margin": 42, "y_offset": 0, "hidden": False},
+            "art_direction": "自由原创画布",
+            "palette": {},
+            "subtitle": {"style": "capsule_dark", "font_size": 41, "bottom_margin": 42, "y_offset": 0, "hidden": False},
         },
         "chapters": [{"name": "开场", "start": 0.0}],
         "audio": {
@@ -61,14 +72,14 @@ def _default_storyboard(proj: Path, duration: float) -> dict[str, Any]:
         "media_clips": [],
         "scenes": [
             {
+                "id": "s01",
+                "renderer": "s01",
                 "start": 0.0,
                 "end": round(max(3.0, duration), 2),
-                "template": "person_callout",
-                "theme": "light",
                 "scale": 1.0,
                 "offset_x": 0,
                 "offset_y": 0,
-                "data": {"badge": "工作台初始分镜", "title": proj.name, "cards": []},
+                "data": {"headline": proj.name},
             }
         ],
         "subtitle_overrides": {},
@@ -126,10 +137,20 @@ class _StudioState:
 
         meta = storyboard.get("meta") or {}
         cw, ch, is_portrait = resolve_canvas_size(meta)
-        aesthetic = str(meta.get("aesthetic", "saas_violet")).strip().lower()
-        default_tb = 0 if (aesthetic == "cinema_atelier" or meta.get("chrome") == "none") else TOP_BAR_HEIGHT
-        topbar_h = int(meta.get("topbar_height", default_tb))
+        topbar_h = int(meta.get("topbar_height", TOP_BAR_HEIGHT) or 0)
         face = load_project_face(proj, storyboard)
+        aesthetics_catalog: dict[str, Any] = {
+            "free_canvas": {"label": "自由原创画布", "tagline": "按文案与素材自由设计", "accent": "#E4E4E7"}
+        }
+        try:
+            stage_payload, _ = prepare_storyboard_payload(
+                storyboard,
+                base_dir=proj,
+                extract_stage_videos=True,
+            )
+            stage_payload.setdefault("meta", {})["base_uri"] = "/media/"
+        except Exception:
+            stage_payload = storyboard
 
         return {
             "project": proj.name,
@@ -146,11 +167,12 @@ class _StudioState:
             },
             "face": face,
             "storyboard": storyboard,
+            "stage_payload": stage_payload,
             "subtitles": subtitles,
             "catalog": {
-                "effects": STAGE_EFFECT_CATALOG,
+                "effects": [],
                 "sfx": SFX_CATALOG,
-                "aesthetics": STYLE_PRESETS,
+                "aesthetics": aesthetics_catalog,
                 "bgm_styles": _BGM_STYLES,
             },
             "render_job": dict(self.render_job),

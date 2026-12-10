@@ -47,6 +47,68 @@ from koubo.segment import PersonSegmenter
 VIBE_DIR = ROOT / "vibe"
 STAGE_HTML = VIBE_DIR / "stage.html"
 SAMPLE_RATE = 48000
+_AUDIO_EXTS = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac"}
+
+
+def _is_audio_file(path: Path) -> bool:
+    return path.suffix.lower() in _AUDIO_EXTS
+
+
+def _probe_audio_duration(path: Path) -> float:
+    """Probe duration (sec) for standalone audio or video files via ffprobe."""
+    _, ffprobe_bin = resolve_ffmpeg_binaries()
+    cmd = [
+        ffprobe_bin, "-v", "quiet", "-print_format", "json",
+        "-show_format", "-show_streams", str(path),
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", check=True)
+    data = json.loads(res.stdout)
+    fmt = data.get("format") or {}
+    if fmt.get("duration"):
+        return float(fmt["duration"])
+    for st in data.get("streams") or []:
+        if st.get("duration"):
+            return float(st["duration"])
+    return 0.0
+
+
+def _resolve_vibe_duration(proj: Path, inp: Path, film_meta: dict[str, Any] | None = None) -> float:
+    """Resolve project duration seamlessly for both video+AR and pure-BGM (no input.mp4) projects."""
+    if inp.is_file():
+        return float(probe_video(inp)["duration"])
+    meta = (film_meta or {}).get("meta") if isinstance(film_meta, dict) else None
+    if isinstance(meta, dict):
+        if meta.get("duration") and float(meta["duration"]) > 0.1:
+            return float(meta["duration"])
+        bgm_rel = str(meta.get("bgmFile") or "").strip()
+        if bgm_rel:
+            cand = (proj / bgm_rel).resolve()
+            if cand.is_file():
+                d = _probe_audio_duration(cand)
+                if d > 0.1:
+                    return d
+    tl_path = proj / "timeline.json"
+    if tl_path.is_file():
+        try:
+            tl = json.loads(tl_path.read_text(encoding="utf-8"))
+            if tl.get("duration") and float(tl["duration"]) > 0.1:
+                return float(tl["duration"])
+            bgm_rel = str(tl.get("bgm_file") or "").strip()
+            if bgm_rel and (proj / bgm_rel).is_file():
+                d = _probe_audio_duration(proj / bgm_rel)
+                if d > 0.1:
+                    return d
+        except Exception:
+            pass
+    for ext in (".wav", ".mp3", ".m4a", ".flac", ".ogg"):
+        for cand in sorted(proj.glob(f"*{ext}")):
+            if cand.is_file():
+                d = _probe_audio_duration(cand)
+                if d > 0.1:
+                    return d
+    raise FileNotFoundError(
+        f"找不到 {inp}，且无法从 film.js (meta.duration / meta.bgmFile) 或 timeline.json 确定纯音乐时长。"
+    )
 
 
 def _ensure_project(proj_arg: str) -> Path:
@@ -274,10 +336,17 @@ def _build_matte_and_motion(
     }
 
 
+def _safe_rel_or_uri(target: Path, base: Path) -> str:
+    try:
+        return os.path.relpath(target, base).replace("\\", "/")
+    except ValueError:
+        return _file_uri(target)
+
+
 def _write_preview_launcher(proj: Path, *, width: int | None = None, height: int | None = None) -> Path:
-    rel_stage = os.path.relpath(STAGE_HTML, proj).replace("\\", "/")
-    film_rel = os.path.relpath(proj / "film.js", VIBE_DIR).replace("\\", "/")
-    video_rel = os.path.relpath(proj / "input.mp4", VIBE_DIR).replace("\\", "/")
+    rel_stage = _safe_rel_or_uri(STAGE_HTML, proj)
+    film_rel = _safe_rel_or_uri(proj / "film.js", VIBE_DIR)
+    video_rel = _safe_rel_or_uri(proj / "input.mp4", VIBE_DIR)
     dim_q = f"&w={int(width)}&h={int(height)}" if (width and height) else ""
     target = f"{rel_stage}?mode=preview&film={quote(film_rel)}&video={quote(video_rel)}{dim_q}"
     html = f"""<!DOCTYPE html>
@@ -295,14 +364,62 @@ def _write_preview_launcher(proj: Path, *, width: int | None = None, height: int
 def cmd_analyze(args: argparse.Namespace) -> None:
     proj = _ensure_project(args.project)
     inp = proj / "input.mp4"
+    audio_src: Path | None = None
     if args.input:
         src = Path(args.input).resolve()
         if not src.is_file():
-            raise FileNotFoundError(f"Input video not found: {src}")
-        if src != inp.resolve():
-            shutil.copy2(src, inp)
+            raise FileNotFoundError(f"Input media not found: {src}")
+        if _is_audio_file(src):
+            dst_audio = proj / src.name
+            if src != dst_audio.resolve():
+                shutil.copy2(src, dst_audio)
+            audio_src = dst_audio
+        else:
+            if src != inp.resolve():
+                shutil.copy2(src, inp)
+
+    if audio_src is None and not inp.is_file():
+        for ext in (".wav", ".mp3", ".m4a", ".flac", ".ogg"):
+            found = sorted(proj.glob(f"*{ext}"))
+            if found:
+                audio_src = found[0]
+                break
+
+    if audio_src is not None and not inp.is_file():
+        t0 = time.perf_counter()
+        dur = _probe_audio_duration(audio_src)
+        print(f"[analyze] Pure-BGM beat-grid analysis (no video required): {audio_src.name} ({dur:.2f}s) ...")
+        peaks = _compute_audio_peaks(audio_src, dur)
+        timeline = {
+            "project": proj.name,
+            "audio_mode": "bgm_direct",
+            "bgm_file": audio_src.name,
+            "input": str(audio_src),
+            "width": 1920,
+            "height": 1080,
+            "fps": 60.0,
+            "duration": round(dur, 3),
+            "bpm": getattr(peaks, "bpm", 120.0),
+            "phase_s": getattr(peaks, "phase_s", 0.0),
+            "beats": getattr(peaks, "beats", []),
+            "downbeats": getattr(peaks, "downbeats", []),
+            "bgm_sections": getattr(peaks, "sections", []),
+            "audio_peaks": list(peaks),
+            "motion_windows": [],
+            "segments": [],
+        }
+        tl_path = proj / "timeline.json"
+        tl_path.write_text(json.dumps(timeline, ensure_ascii=False, indent=2), encoding="utf-8")
+        preview_launcher = _write_preview_launcher(proj)
+        dt = time.perf_counter() - t0
+        print(f"[analyze] Pure-BGM analysis done in {dt:.1f}s!")
+        print(f"  timeline : {tl_path}")
+        print(f"  bgm      : {audio_src.name} ({dur:.2f}s | {timeline['bpm']:.1f} BPM | {len(timeline['beats'])} beats | {len(timeline['downbeats'])} downbeats)")
+        print(f"  preview  : {preview_launcher}")
+        return
+
     if not inp.is_file():
-        raise FileNotFoundError(f"No input.mp4 in {proj}; pass --input <video.mp4>")
+        raise FileNotFoundError(f"No input.mp4 or BGM audio in {proj}; pass --input <video.mp4|bgm.mp3|bgm.wav>")
 
     t0 = time.perf_counter()
     print(f"[analyze] Probing & transcribing {inp} ...")
@@ -478,7 +595,7 @@ def _overlay_cached_subtitle(comp_bgr: np.ndarray, t: float, sub_cache: list[dic
 
 
 def _compose_ar_frame(
-    presenter_bgr: np.ndarray,
+    presenter_bgr: np.ndarray | None,
     matte_gray: np.ndarray | None,
     *,
     out_w: int,
@@ -492,11 +609,13 @@ def _compose_ar_frame(
     sub_cache: list[dict[str, Any]] | None = None,
 ) -> np.ndarray:
     pass_mode = plan.get("passMode", "sandwich")
-    if pass_mode == "full" and full_bgr is not None:
+    if (pass_mode == "full" or presenter_bgr is None) and full_bgr is not None:
         comp = full_bgr.copy()
         if sub_cache:
             comp = _overlay_cached_subtitle(comp, t, sub_cache)
         return comp
+    if presenter_bgr is None:
+        presenter_bgr = np.zeros((out_h, out_w, 3), dtype=np.uint8)
 
     cam = plan.get("camera") or {}
     scale = float(cam.get("scale", 1.0))
@@ -583,7 +702,10 @@ def _open_stage_page(pw, proj: Path, out_w: int, out_h: int, *, external_sub: bo
     if not film_path.is_file():
         raise FileNotFoundError(f"Missing film script: {film_path}")
     video_frames_map = _prepare_vibe_video_frames(proj, film_path, fps=fps)
-    browser = pw.chromium.launch(headless=True, args=_gpu_chrome_args())
+    try:
+        browser = pw.chromium.launch(channel="chrome", headless=True, args=_gpu_chrome_args())
+    except Exception:
+        browser = pw.chromium.launch(headless=True, args=_gpu_chrome_args())
     context = browser.new_context(viewport={"width": out_w, "height": out_h}, device_scale_factor=1)
     init_js = (
         f"window.__VIBE_VIEWPORT = {{ w: {int(out_w)}, h: {int(out_h)} }};"
@@ -597,10 +719,18 @@ def _open_stage_page(pw, proj: Path, out_w: int, out_h: int, *, external_sub: bo
     page.on("pageerror", lambda exc: errors.append(str(exc)))
     page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
 
-    film_rel = os.path.relpath(film_path, VIBE_DIR).replace("\\", "/")
+    film_rel = _safe_rel_or_uri(film_path, VIBE_DIR)
     sub_flag = "&nosub=1" if external_sub else ""
-    url = f"{_file_uri(STAGE_HTML)}?mode=render&film={quote(film_rel)}{sub_flag}&w={int(out_w)}&h={int(out_h)}"
-    page.goto(url, wait_until="load")
+    if film_rel.startswith("file:"):
+        film_dir_uri = _file_uri(film_path.parent)
+        if not film_dir_uri.endswith("/"):
+            film_dir_uri += "/"
+        url = f"{_file_uri(STAGE_HTML)}?mode=render&filmDir={quote(film_dir_uri)}{sub_flag}&w={int(out_w)}&h={int(out_h)}"
+        page.goto(url, wait_until="load")
+        page.add_script_tag(path=str(film_path.resolve()))
+    else:
+        url = f"{_file_uri(STAGE_HTML)}?mode=render&film={quote(film_rel)}{sub_flag}&w={int(out_w)}&h={int(out_h)}"
+        page.goto(url, wait_until="load")
     page.wait_for_function("() => window.__vibeReady === true", timeout=15000)
     if errors:
         print("[stage warnings/errors]:", errors[:5])
@@ -636,15 +766,10 @@ def cmd_preview(args: argparse.Namespace) -> None:
     matte_path = proj / "cache" / "matte.mp4"
     out_w, out_h = args.width, args.height
 
-    cap = cv2.VideoCapture(str(inp))
-    src_fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
-    duration = float(cap.get(cv2.CAP_PROP_FRAME_COUNT)) / src_fps
-    mcap = cv2.VideoCapture(str(matte_path)) if matte_path.is_file() else None
-
-    if args.times:
-        times = [float(x.strip()) for x in args.times.split(",") if x.strip()]
-    else:
-        times = [round(duration * (i + 0.5) / 12.0, 2) for i in range(12)]
+    has_video = inp.is_file()
+    cap = cv2.VideoCapture(str(inp)) if has_video else None
+    src_fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0) if cap is not None else 60.0
+    mcap = cv2.VideoCapture(str(matte_path)) if (has_video and matte_path.is_file()) else None
 
     stills_dir = proj / "output" / "stills"
     stills_dir.mkdir(parents=True, exist_ok=True)
@@ -655,22 +780,31 @@ def cmd_preview(args: argparse.Namespace) -> None:
     with sync_playwright() as pw:
         browser, page, cdp, meta = _open_stage_page(pw, proj, out_w, out_h, external_sub=True)
         try:
+            duration = _resolve_vibe_duration(proj, inp, meta)
+            if args.times:
+                times = [float(x.strip()) for x in args.times.split(",") if x.strip()]
+            else:
+                times = [round(duration * (i + 0.5) / 12.0, 2) for i in range(12)]
             sub_cache = _build_subtitle_cache(page, meta.get("subtitles") or [], out_w, out_h)
             for t in times:
-                f_idx = max(0, int(round(t * src_fps)))
-                cap.set(cv2.CAP_PROP_POS_FRAMES, f_idx)
-                ok, pres_bgr = cap.read()
-                if not ok:
-                    continue
+                pres_bgr = None
                 matte_gray = None
-                if mcap is not None:
-                    mcap.set(cv2.CAP_PROP_POS_FRAMES, f_idx)
-                    mok, mbgr = mcap.read()
-                    if mok:
-                        matte_gray = cv2.cvtColor(mbgr, cv2.COLOR_BGR2GRAY)
+                if cap is not None:
+                    f_idx = max(0, int(round(t * src_fps)))
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, f_idx)
+                    ok, pres_bgr = cap.read()
+                    if not ok:
+                        pres_bgr = None
+                    if mcap is not None and pres_bgr is not None:
+                        mcap.set(cv2.CAP_PROP_POS_FRAMES, f_idx)
+                        mok, mbgr = mcap.read()
+                        if mok:
+                            matte_gray = cv2.cvtColor(mbgr, cv2.COLOR_BGR2GRAY)
 
                 plan = page.evaluate("(t) => window.__vibeFramePlan(t)", float(t))
-                pm = plan.get("passMode", "sandwich")
+                pm = plan.get("passMode", "full" if pres_bgr is None else "sandwich")
+                if pres_bgr is None:
+                    pm = "full"
                 back_bgra, front_bgra, full_bgr = _capture_passes(page, cdp, float(t), pm)
 
                 comp = _compose_ar_frame(
@@ -685,7 +819,8 @@ def cmd_preview(args: argparse.Namespace) -> None:
         finally:
             browser.close()
 
-    cap.release()
+    if cap is not None:
+        cap.release()
     if mcap is not None:
         mcap.release()
 
@@ -903,16 +1038,31 @@ def _render_audio_master(
     voice_activity: np.ndarray | None = None
     beat_grid_beats: list[float] = []
 
-    if audio_mode == "bgm_direct":
+    if audio_mode == "bgm_direct" or not inp.is_file():
         # Direct full-fidelity stereo BGM mode (zero voice denoising, zero extra BGM overlay)
         bgm_rel = str((meta or {}).get("bgmFile") or "").strip()
         bgm_src = (proj / bgm_rel) if (proj is not None and bgm_rel) else inp
-        if not bgm_src.is_file():
+        if not bgm_src.is_file() and proj is not None:
+            tl_p = proj / "timeline.json"
+            if tl_p.is_file():
+                try:
+                    tl_bgm = str(json.loads(tl_p.read_text(encoding="utf-8")).get("bgm_file") or "").strip()
+                    if tl_bgm and (proj / tl_bgm).is_file():
+                        bgm_src = proj / tl_bgm
+                except Exception:
+                    pass
+        if not bgm_src.is_file() and inp.is_file():
             bgm_src = inp
-        bgm_gain = float((meta or {}).get("bgmGain", 0.96))
-        mix = _extract_stereo_audio(bgm_src, n_samples) * bgm_gain
-        bgm_name = bgm_src.name
-        if bool((meta or {}).get("snapSfxToBeats", False)):
+        if not bgm_src.is_file():
+            # 无音频源时兜底静音轨，保证纯画面动效片仍可顺利输出
+            mix = np.zeros((n_samples, 2), dtype=np.float32)
+            bgm_name = "silent"
+        else:
+            bgm_gain = float((meta or {}).get("bgmGain", 0.96))
+            mix = _extract_stereo_audio(bgm_src, n_samples) * bgm_gain
+            bgm_name = bgm_src.name
+        audio_mode = "bgm_direct"
+        if bool((meta or {}).get("snapSfxToBeats", False)) and np.any(mix):
             bg = analyze_beat_grid(mix, sr=SAMPLE_RATE)
             beat_grid_beats = list(bg.get("beats") or [])
     else:
@@ -1072,12 +1222,13 @@ def _render_frame_shard(
     shard_tag: str = "",
     meta_out: Path | None = None,
 ) -> dict[str, Any]:
-    cap = cv2.VideoCapture(str(inp))
-    src_fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
-    mcap = cv2.VideoCapture(str(matte_path)) if matte_path.is_file() else None
+    has_video = inp.is_file()
+    cap = cv2.VideoCapture(str(inp)) if has_video else None
+    src_fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0) if cap is not None else out_fps
+    mcap = cv2.VideoCapture(str(matte_path)) if (has_video and matte_path.is_file()) else None
 
     start_src_idx = max(0, int(math.floor((start_frame / out_fps) * src_fps + 1e-6)))
-    if start_src_idx > 0:
+    if cap is not None and start_src_idx > 0:
         cap.set(cv2.CAP_PROP_POS_FRAMES, start_src_idx)
         if mcap is not None:
             mcap.set(cv2.CAP_PROP_POS_FRAMES, start_src_idx)
@@ -1085,10 +1236,10 @@ def _render_frame_shard(
     cur_pres_bgr = None
     cur_matte_gray = None
 
-    # Skip decoding video frames on pure-3D virtual avatar frames ("full") for max speed!
+    # Skip decoding video frames on pure-3D virtual avatar frames ("full") or pure-BGM mode for max speed!
     def get_source_pair(t_sec: float, pm: str) -> tuple[np.ndarray | None, np.ndarray | None]:
         nonlocal cur_src_idx, cur_pres_bgr, cur_matte_gray
-        if pm == "full":
+        if pm == "full" or cap is None:
             return None, None
         target_idx = max(0, int(math.floor(t_sec * src_fps + 1e-6)))
         while cur_src_idx < target_idx:
@@ -1143,7 +1294,7 @@ def _render_frame_shard(
 
             for local_i, t in enumerate(times):
                 plan = plans[local_i]
-                pm = plan.get("passMode", "sandwich")
+                pm = "full" if not has_video else plan.get("passMode", "sandwich")
                 pres_bgr, matte_gray = get_source_pair(t, pm)
                 back_bgra, front_bgra, full_bgr = _capture_passes(page, cdp, t, pm)
 
@@ -1164,7 +1315,8 @@ def _render_frame_shard(
         finally:
             browser.close()
 
-    cap.release()
+    if cap is not None:
+        cap.release()
     if mcap is not None:
         mcap.release()
     if ff_proc.stdin:
@@ -1206,10 +1358,20 @@ def cmd_render(args: argparse.Namespace) -> None:
             )
             sys.exit(2)
 
-    probe = probe_video(inp)
-    duration = float(probe["duration"])
     out_fps = float(args.fps)
     out_w, out_h = args.width, args.height
+    if inp.is_file():
+        duration = float(probe_video(inp)["duration"])
+    else:
+        # 纯音乐无原片模式：优先从 timeline.json 或一次性探测 film.js 获取时长
+        pre_meta: dict[str, Any] | None = None
+        try:
+            duration = _resolve_vibe_duration(proj, inp, None)
+        except FileNotFoundError:
+            with sync_playwright() as pw:
+                b, _, _, pre_meta = _open_stage_page(pw, proj, out_w, out_h, external_sub=True, fps=int(round(out_fps)))
+                b.close()
+            duration = _resolve_vibe_duration(proj, inp, pre_meta)
     total_frames = int(round(duration * out_fps))
 
     # Worker shard mode (invoked internally by parent parallel orchestrator)

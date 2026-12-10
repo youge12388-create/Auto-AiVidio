@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 TEMPLATES_DIR = ROOT_DIR / "templates"
-STAGE_HTML_PATH = TEMPLATES_DIR / "stage.html"
+STAGE_HTML_PATH = TEMPLATES_DIR / "canvas_stage.html"
 TOOLS_FFMPEG_DIR = ROOT_DIR / "tools" / "ffmpeg"
 ASSETS_DIR = ROOT_DIR / "assets"
 ASSETS_AUDIO_DIR = ASSETS_DIR / "audio"
@@ -18,11 +18,7 @@ ASSETS_AUDIO_CUSTOM_DIR = ASSETS_AUDIO_DIR / "custom"
 ASSETS_AUDIO_PIXABAY_DIR = ASSETS_AUDIO_DIR / "pixabay"
 ASSETS_AUDIO_SFX_CONFIG_PATH = ASSETS_AUDIO_DIR / "sfx_sources.json"
 ASSETS_BROLL_LIBRARY_DIR = ASSETS_DIR / "broll_library"
-ASSETS_VISUAL_LIBRARY_DIR = ASSETS_DIR / "visual_library"
-CUSTOM_STYLES_DIR = ASSETS_VISUAL_LIBRARY_DIR / "custom_styles"
-CREATOR_PROFILES_DIR = ASSETS_VISUAL_LIBRARY_DIR / "profiles"
-MOTION_PROMPT_CATALOG_PATH = ASSETS_VISUAL_LIBRARY_DIR / "motion_prompt_catalog.json"
-FILM_HISTORY_STYLES_PATH = ASSETS_VISUAL_LIBRARY_DIR / "film_history_styles.json"
+ASSETS_COMPONENT_LIBRARY_DIR = ASSETS_DIR / "component_library"
 SELFIE_SEG_MODEL_PATH = ASSETS_DIR / "models" / "selfie_segmentation.onnx"
 
 DEFAULT_WIDTH = 1920
@@ -30,7 +26,7 @@ DEFAULT_HEIGHT = 1080
 PORTRAIT_WIDTH = 1080
 PORTRAIT_HEIGHT = 1920
 DEFAULT_FPS = 30
-TOP_BAR_HEIGHT = 72
+TOP_BAR_HEIGHT = 0
 
 
 def resolve_canvas_size(meta: dict | None) -> tuple[int, int, bool]:

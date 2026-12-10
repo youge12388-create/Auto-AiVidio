@@ -572,6 +572,11 @@ def remap_storyboard_timings(
                     remap_time_anchors_recursive(fz, map_t)
                     if isinstance(fz.get("cut_at"), (int, float)) and not isinstance(fz.get("cut_at"), bool):
                         fz["cut_at"] = map_t(float(fz["cut_at"]))
+        lovs = sc.get("lottie_overlays")
+        if isinstance(lovs, list):
+            for lov in lovs:
+                if isinstance(lov, dict):
+                    _remap_span(lov)
         # 末场原本贴片尾时自动贴齐新片尾
         if idx == len(scenes) - 1 and idx < len(orig_scenes):
             if float(orig_scenes[idx].get("end", 0.0)) >= float(old_duration) - 0.15:

@@ -106,37 +106,37 @@ _LAYOUT_SPECS: dict[str, dict[str, Any]] = {
     "right_panel": {"area": 0.36, "band": (0.22, 0.48), "anchor": (0.63, 0.50), "max_w": 0.68, "max_h": 0.78},
 }
 
-# themes.py 未就绪时的内置 saas_violet 兜底令牌
+# 中性无色偏默认画框色板（无任何固定主题色；支持通过 meta.palette / clip.palette 自由定制）
 _FALLBACK_TOKENS: dict[str, dict[str, Any]] = {
     "light": {
         "bg": "#FFFFFF",
-        "bg_2": "#F6F5FA",
-        "ink": "#18171A",
-        "muted": "#6E6B7A",
+        "bg_2": "#F4F4F5",
+        "ink": "#141416",
+        "muted": "#6B6B73",
         "card": "#FFFFFF",
-        "rim": "rgba(24,23,26,0.12)",
-        "accent": "#8554E8",
-        "accent_2": "#6B46C1",
-        "accent_tint": "#F2EBFE",
-        "neg": "#E5464C",
-        "shadow": "0 24px 60px rgba(24,23,26,0.12)",
+        "rim": "rgba(20,20,22,0.12)",
+        "accent": "#2563EB",
+        "accent_2": "#1D4ED8",
+        "accent_tint": "#EFF6FF",
+        "neg": "#DC2626",
+        "shadow": "0 24px 60px rgba(0,0,0,0.12)",
         "scrim_rgb": "255,255,255",
-        "radius": {"card": 18, "frame": 16, "pill": 999},
+        "radius": {"card": 16, "frame": 14, "pill": 999},
     },
     "dark": {
-        "bg": "#18171A",
-        "bg_2": "#100F13",
-        "ink": "#F6F5FA",
-        "muted": "#A39EB2",
-        "card": "rgba(32,30,38,0.88)",
+        "bg": "#111114",
+        "bg_2": "#09090B",
+        "ink": "#F8FAFC",
+        "muted": "#A1A1AA",
+        "card": "rgba(24,24,27,0.88)",
         "rim": "rgba(255,255,255,0.16)",
-        "accent": "#D6C2FF",
-        "accent_2": "#9F7AEA",
-        "accent_tint": "rgba(214,194,255,0.16)",
-        "neg": "#FF6B6B",
+        "accent": "#F4F4F5",
+        "accent_2": "#D4D4D8",
+        "accent_tint": "rgba(255,255,255,0.12)",
+        "neg": "#F87171",
         "shadow": "0 32px 84px rgba(0,0,0,0.58)",
-        "scrim_rgb": "24,23,26",
-        "radius": {"card": 18, "frame": 16, "pill": 999},
+        "scrim_rgb": "17,17,20",
+        "radius": {"card": 16, "frame": 14, "pill": 999},
     },
 }
 
@@ -168,22 +168,24 @@ def eval_easing(name: str, u: float) -> float:
 
 
 def _get_theme_tokens(
-    aesthetic: str = "saas_violet",
+    aesthetic: str = "free",
     polarity: str = "dark",
     overrides: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    """解析自由画框与字幕的中性配色（已彻底去除固定主题包，完全尊重 meta.palette / overrides）。"""
     pol = "light" if str(polarity).strip().lower() == "light" else "dark"
-    try:
-        from .themes import get_tokens  # type: ignore[import-not-found]
-
-        return dict(get_tokens(aesthetic, pol, overrides))
-    except Exception:
-        base = dict(_FALLBACK_TOKENS[pol])
-        if isinstance(overrides, dict):
-            pol_ov = overrides.get(pol)
-            if isinstance(pol_ov, dict):
-                base.update(pol_ov)
-        return base
+    base = dict(_FALLBACK_TOKENS[pol])
+    if isinstance(overrides, dict):
+        # 既支持扁平自由调色盘 {bg, ink, card, accent, rim, ...}，也支持 {light: {...}, dark: {...}}
+        for k, v in overrides.items():
+            if k in ("light", "dark"):
+                continue
+            if v is not None:
+                base[k] = v
+        pol_ov = overrides.get(pol)
+        if isinstance(pol_ov, dict):
+            base.update(pol_ov)
+    return base
 
 
 def _parse_rgb_color(raw: Any, default: tuple[int, int, int] = (24, 23, 26)) -> tuple[int, int, int]:
@@ -732,14 +734,28 @@ def resolve_adaptive_frame(
 
 def _probe_media_dimensions(path: Path) -> tuple[int, int, float]:
     """探测图片或视频的 (width, height, duration_sec)。"""
+    w, h, dur, _ = _probe_media_info(path)
+    return w, h, dur
+
+
+def _probe_media_info(path: Path) -> tuple[int, int, float, bool]:
+    """探测图片或视频的 (width, height, duration_sec, has_alpha)。"""
     if not path.is_file():
-        return 1920, 1080, 0.0
+        return 1920, 1080, 0.0, False
     if is_video_path(path):
         info = probe_video(path)
-        return int(info["width"]), int(info["height"]), float(info["duration"])
+        return int(info["width"]), int(info["height"]), float(info["duration"]), bool(info.get("has_alpha", False))
     with Image.open(path) as im:
         w, h = im.size
-    return int(w), int(h), 0.0
+        has_alpha = False
+        if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+            try:
+                rgba = im.convert("RGBA")
+                lo, _ = rgba.getchannel("A").getextrema()
+                has_alpha = int(lo) < 250
+            except Exception:
+                has_alpha = False
+    return int(w), int(h), 0.0, has_alpha
 
 
 def _convert_user_box_to_xyxy(raw_box: Any, canvas_w: int, canvas_h: int) -> list[float] | None:
@@ -780,8 +796,12 @@ def normalize_media_clips(
         return []
 
     meta = storyboard.get("meta") or {}
-    aesthetic = str(meta.get("aesthetic", "saas_violet")).strip().lower()
-    theme_overrides = meta.get("theme_overrides") if isinstance(meta.get("theme_overrides"), dict) else None
+    aesthetic = str(meta.get("aesthetic", "free")).strip().lower()
+    raw_palette = meta.get("palette") if isinstance(meta.get("palette"), dict) else None
+    raw_ov = meta.get("theme_overrides") if isinstance(meta.get("theme_overrides"), dict) else None
+    theme_overrides: dict[str, Any] | None = None
+    if raw_palette or raw_ov:
+        theme_overrides = {**(raw_ov or {}), **(raw_palette or {})}
     face_cfg = face or meta.get("face") or {"cx": 0.5, "cy": 0.4, "size": 0.55}
     default_side = _resolve_default_overlay_side(storyboard, face_cfg)
     is_portrait_canvas = canvas_h > canvas_w
@@ -818,13 +838,15 @@ def normalize_media_clips(
             else:
                 raw_source = "stock"
 
-        # 优先探测真实文件像素；若文件不存在且 item 显式给了 src_width/src_height（用于无盘单元测试）则采用
+        # 优先探测真实文件像素与透明通道；若文件不存在且 item 显式给了 src_width/src_height（用于无盘单元测试）则采用
         if src_path.is_file():
-            src_w, src_h, src_dur = _probe_media_dimensions(src_path)
+            src_w, src_h, src_dur, detected_alpha = _probe_media_info(src_path)
         else:
             src_w = int(item.get("src_width") or 1920)
             src_h = int(item.get("src_height") or 1080)
             src_dur = float(item.get("src_duration") or 0.0)
+            detected_alpha = bool(item.get("has_alpha", False))
+        preserve_alpha = bool(item.get("preserve_alpha", detected_alpha))
 
         crop_pct = _parse_crop_pct(item.get("crop_pct"))
         polarity = str(item.get("polarity") or _scene_polarity_at(storyboard, (eff_start + eff_end) * 0.5)).lower()
@@ -838,6 +860,8 @@ def normalize_media_clips(
         req_frame = str(item.get("frame", "auto")).strip().lower()
         if req_frame not in VALID_FRAMES:
             req_frame = "auto"
+        if preserve_alpha and req_frame == "auto":
+            req_frame = "none"
 
         overlay_side = str(item.get("overlay_side", "auto")).strip().lower()
         if overlay_side not in ("left", "right"):
@@ -1037,7 +1061,9 @@ def normalize_media_clips(
         )
 
         # 规则 6：ambient_bg / bg_dim 强制 blur >= 10 与暗场 brightness <= 0.42 / 亮场 light_frost
-        tokens = _get_theme_tokens(aesthetic, polarity, theme_overrides)
+        clip_pal = item.get("palette") if isinstance(item.get("palette"), dict) else None
+        merged_tok_ov = {**(theme_overrides or {}), **(clip_pal or {})} if (theme_overrides or clip_pal) else None
+        tokens = _get_theme_tokens(aesthetic, polarity, merged_tok_ov)
         fade_in = min(float(item.get("fade_in", 0.18)), clip_dur * 0.4)
         fade_out = min(float(item.get("fade_out", 0.18)), clip_dur * 0.4)
 
@@ -1094,6 +1120,21 @@ def normalize_media_clips(
         radius = max(0, int(item.get("radius", default_radius)))
         tilt_deg = float(item.get("tilt_deg", (-1.5 if idx % 2 == 0 else 1.5) if layout == "editorial_float" else 0.0))
 
+        source_note = str(item.get("source_note", "")).strip()
+        # 若同一时段存在 framed_media_callout 舞台场景且舞台层已画 source_note，则避免媒体层重复叠字
+        stage_draws_source_note = False
+        if source_note:
+            for sc in storyboard.get("scenes") or []:
+                if not isinstance(sc, dict):
+                    continue
+                if str(sc.get("template", "")).strip() == "framed_media_callout":
+                    s_st = float(sc.get("start", 0.0))
+                    s_ed = float(sc.get("end", 0.0))
+                    s_data = sc.get("data") if isinstance(sc.get("data"), dict) else {}
+                    if min(eff_end, s_ed) - max(eff_start, s_st) >= 0.2 and str(s_data.get("source_note") or "").strip():
+                        stage_draws_source_note = True
+                        break
+
         entry: dict[str, Any] = {
             **item,
             "id": str(item.get("id") or f"clip_{idx + 1:02d}"),
@@ -1103,6 +1144,8 @@ def normalize_media_clips(
             "source_origin": raw_source,
             "actual_kind": actual_kind,
             "declared_media_type": declared_type or media_type,
+            "has_alpha": bool(preserve_alpha),
+            "preserve_alpha": bool(preserve_alpha),
             "layout": layout,
             "requested_layout": req_layout,
             "z_layer": z_layer,
@@ -1139,6 +1182,8 @@ def normalize_media_clips(
             "enter": enter_cfg,
             "exit": exit_cfg,
             "caption": str(item.get("caption", "")).strip(),
+            "source_note": source_note,
+            "render_source_note": bool(source_note and not stage_draws_source_note),
             "src_width": src_w,
             "src_height": src_h,
             "src_duration": round(src_dur, 3),
@@ -1295,14 +1340,47 @@ def render_photo_subpixel(
     fit: str = "contain",
     bg_rgb: tuple[int, int, int] = (18, 20, 26),
     pan_vec: tuple[float, float] = (0.0, 0.0),
+    preserve_alpha: bool = False,
 ) -> np.ndarray:
-    """使用浮点亚像素缓慢推镜渲染（零整数像素抖动，带单次预缩放与 OpenCV LANCZOS4 加速），返回 BGR 数组。"""
+    """使用浮点亚像素缓慢推镜渲染（零整数像素抖动，支持透明 PNG 输出 4 通道 BGRA）。"""
     src_w, src_h = pil_img.size
     tw = max(2, int(target_w))
     th = max(2, int(target_h))
     rate = _clamp(rate_per_sec, 0.0, MAX_KEN_BURNS_RATE)
     zoom = 1.0 + rate * max(0.0, elapsed_sec)
     pvx, pvy = pan_vec
+
+    if preserve_alpha and pil_img.mode in ("RGBA", "LA"):
+        rgba_src = pil_img if pil_img.mode == "RGBA" else pil_img.convert("RGBA")
+        scale = min(tw / max(1, src_w), th / max(1, src_h)) if fit == "contain" else max(tw / max(1, src_w), th / max(1, src_h))
+        nw = max(2, int(round(src_w * scale)))
+        nh = max(2, int(round(src_h * scale)))
+        fitted = rgba_src.resize((nw, nh), Image.Resampling.LANCZOS)
+        canvas_rgba = Image.new("RGBA", (tw, th), (0, 0, 0, 0))
+        canvas_rgba.paste(fitted, ((tw - nw) // 2, (th - nh) // 2), fitted)
+        arr = np.array(canvas_rgba, dtype=np.uint8)
+        base_bgra = np.ascontiguousarray(arr[:, :, [2, 1, 0, 3]])
+        if zoom <= 1.0001 and abs(pvx) < 1e-4 and abs(pvy) < 1e-4:
+            return base_bgra
+        cw = tw / zoom
+        ch = th / zoom
+        fx, fy = focus
+        x0 = _clamp(fx * tw - cw * 0.5 + pvx * elapsed_sec, 0.0, max(0.0, tw - cw))
+        y0 = _clamp(fy * th - ch * 0.5 + pvy * elapsed_sec, 0.0, max(0.0, th - ch))
+        sx_step = cw / tw
+        sy_step = ch / th
+        M_inv = np.array(
+            [[sx_step, 0.0, x0 + 0.5 * sx_step - 0.5], [0.0, sy_step, y0 + 0.5 * sy_step - 0.5]],
+            dtype=np.float32,
+        )
+        return cv2.warpAffine(
+            base_bgra,
+            M_inv,
+            (tw, th),
+            flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+            borderMode=cv2.BORDER_CONSTANT,
+            borderValue=(0, 0, 0, 0),
+        )
 
     if fit == "contain":
         scale = min(tw / max(1, src_w), th / max(1, src_h))
@@ -1416,6 +1494,7 @@ def _clip_cache_signature(clip: dict[str, Any], fps: int) -> str:
         "fit": clip.get("fit", "contain"),
         "crop_pct": clip.get("crop_pct", (0.0, 0.0, 0.0, 0.0)),
         "frame": clip.get("frame", "none"),
+        "preserve_alpha": bool(clip.get("preserve_alpha", False)),
         "fps": fps,
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
@@ -1669,12 +1748,13 @@ def prepare_broll_video_clip(
 
     out_dir.mkdir(parents=True, exist_ok=True)
     safe_id = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in clip["id"])
-    out_mp4 = out_dir / f"{safe_id}.mp4"
+    keep_alpha = bool(clip.get("preserve_alpha", False))
+    out_vid = out_dir / (f"{safe_id}_alpha.mov" if keep_alpha else f"{safe_id}.mp4")
     sig_file = out_dir / f"{safe_id}.sig"
     sig = _clip_cache_signature(clip, fps)
 
-    if out_mp4.is_file() and sig_file.is_file() and sig_file.read_text(encoding="utf-8").strip() == sig:
-        return out_mp4
+    if out_vid.is_file() and sig_file.is_file() and sig_file.read_text(encoding="utf-8").strip() == sig:
+        return out_vid
 
     ffmpeg_bin, _ = resolve_ffmpeg_binaries()
     # 若存在 box_keys，取全部关键帧中的最大内框尺寸进行编码，避免变位放大时发糊
@@ -1701,16 +1781,18 @@ def prepare_broll_video_clip(
         h_ratio = max(0.1, 1.0 - ct - cb)
         crop_prefix = f"crop=iw*{w_ratio:.4f}:ih*{h_ratio:.4f}:iw*{cl:.4f}:ih*{ct:.4f},"
 
+    pad_color = "0x00000000" if keep_alpha else "black"
+    fmt_prefix = "format=rgba," if keep_alpha else ""
     if clip.get("fit", "contain") == "contain":
         vf = (
-            f"fps={fps},"
+            f"fps={fps},{fmt_prefix}"
             f"{crop_prefix}"
             f"scale={enc_w}:{enc_h}:force_original_aspect_ratio=decrease:flags=lanczos,"
-            f"pad={enc_w}:{enc_h}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1"
+            f"pad={enc_w}:{enc_h}:(ow-iw)/2:(oh-ih)/2:color={pad_color},setsar=1"
         )
     else:
         vf = (
-            f"fps={fps},"
+            f"fps={fps},{fmt_prefix}"
             f"{crop_prefix}"
             f"scale={enc_w}:{enc_h}:force_original_aspect_ratio=increase:flags=lanczos,"
             f"crop={enc_w}:{enc_h},setsar=1"
@@ -1721,27 +1803,43 @@ def prepare_broll_video_clip(
         cmd += ["-stream_loop", "-1"]
     if trim_start > 0.001 and (src_dur <= 0.1 or trim_start < src_dur - 0.1):
         cmd += ["-ss", f"{trim_start:.3f}"]
-    cmd += [
-        "-i",
-        str(src_path),
-        "-t",
-        f"{dur:.3f}",
-        "-an",
-        "-vf",
-        vf,
-        "-c:v",
-        "libx264",
-        "-preset",
-        "veryfast",
-        "-crf",
-        "19",
-        "-pix_fmt",
-        "yuv420p",
-        str(out_mp4),
-    ]
+    if keep_alpha:
+        cmd += [
+            "-i",
+            str(src_path),
+            "-t",
+            f"{dur:.3f}",
+            "-an",
+            "-vf",
+            vf,
+            "-c:v",
+            "png",
+            "-pix_fmt",
+            "rgba",
+            str(out_vid),
+        ]
+    else:
+        cmd += [
+            "-i",
+            str(src_path),
+            "-t",
+            f"{dur:.3f}",
+            "-an",
+            "-vf",
+            vf,
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "19",
+            "-pix_fmt",
+            "yuv420p",
+            str(out_vid),
+        ]
     subprocess.run(cmd, check=True)
     sig_file.write_text(sig, encoding="utf-8")
-    return out_mp4
+    return out_vid
 
 
 _VIGNETTE_U8_CACHE: dict[tuple[int, int, bool], np.ndarray] = {}
@@ -1835,7 +1933,14 @@ def _apply_dim_and_vignette(
     return work
 
 
-def _draw_caption_badge(frame_bgr: np.ndarray, caption: str, font_path: str = DEFAULT_FONT_PATH) -> np.ndarray:
+def _draw_caption_badge(
+    frame_bgr: np.ndarray,
+    caption: str,
+    font_path: str = DEFAULT_FONT_PATH,
+    *,
+    corner: str = "bottom_right",
+    bottom_offset: int = 16,
+) -> np.ndarray:
     if not caption:
         return frame_bgr
     h, w = frame_bgr.shape[:2]
@@ -1865,8 +1970,11 @@ def _draw_caption_badge(frame_bgr: np.ndarray, caption: str, font_path: str = DE
         bgr_u8, w1, w2 = cached
 
     bh, bw = bgr_u8.shape[:2]
-    x0 = max(12, w - bw - 18)
-    y0 = max(12, h - bh - 16)
+    if corner == "bottom_left":
+        x0 = max(12, 24 if w >= 900 else 14)
+    else:
+        x0 = max(12, w - bw - 18)
+    y0 = max(12, h - bh - max(12, int(bottom_offset)))
     x1 = min(w, x0 + bw)
     y1 = min(h, y0 + bh)
     pw, ph = x1 - x0, y1 - y0
@@ -2043,6 +2151,39 @@ def composite_media_clip(
             max(4, int(round(ixy[3] - ixy[1]))),
         )
 
+    # 透明通道媒体直通合成路径（ProRes 4444 / 透明 MOV / 透明 PNG 贴片：零黑底、保留逐像素 Alpha）
+    is_bgra = clip_bgr.ndim == 3 and clip_bgr.shape[2] == 4
+    frame_name = str(clip.get("frame", "none")).strip().lower()
+    if is_bgra and frame_name == "none":
+        bgra = clip_bgr
+        if bgra.shape[1] != tw or bgra.shape[0] != th:
+            interp = cv2.INTER_AREA if (tw < bgra.shape[1] and th < bgra.shape[0]) else cv2.INTER_LINEAR
+            bgra = cv2.resize(bgra, (tw, th), interpolation=interp)
+        x0, y0 = max(0, x), max(0, y)
+        x1, y1 = min(cw, x + tw), min(ch, y + th)
+        if clip_reveal < 0.999:
+            vis_h = max(2, int(round(th * _clamp(clip_reveal, 0.02, 1.0))))
+            y1 = min(y1, y + vis_h)
+        pw, ph = x1 - x0, y1 - y0
+        if pw <= 0 or ph <= 0:
+            return
+        patch = bgra[y0 - y : y0 - y + ph, x0 - x : x0 - x + pw]
+        a_f = (patch[:, :, 3:4].astype(np.float32) / 255.0) * float(alpha_w)
+        roi = canvas[y0:y1, x0:x1].astype(np.float32)
+        out_f = roi * (1.0 - a_f) + patch[:, :, :3].astype(np.float32) * a_f
+        canvas[y0:y1, x0:x1] = np.clip(out_f, 0, 255).astype(np.uint8)
+        if clip.get("render_source_note") and clip.get("source_note"):
+            sn_off = 138 if (ch >= 900 and (y + th) >= ch - 80) else 18
+            canvas[:] = _draw_caption_badge(canvas, str(clip["source_note"]), corner="bottom_left", bottom_offset=sn_off)
+        return
+
+    if is_bgra:
+        # 显式套了实体画框时，将透明通道预合成到主题卡片底色上再套框
+        tok_bg = _rgb_to_bgr(_parse_rgb_color((clip.get("theme_tokens") or _FALLBACK_TOKENS["dark"]).get("bg_2"), (20, 22, 28)))
+        a_ch = clip_bgr[:, :, 3:4].astype(np.float32) / 255.0
+        bg_fill = np.full((clip_bgr.shape[0], clip_bgr.shape[1], 3), tok_bg, dtype=np.float32)
+        clip_bgr = np.clip(bg_fill * (1.0 - a_ch) + clip_bgr[:, :, :3].astype(np.float32) * a_ch, 0, 255).astype(np.uint8)
+
     framed = _apply_frame_chrome(clip_bgr, tw, th, inner_rel, clip)
 
     tokens = clip.get("theme_tokens") or _FALLBACK_TOKENS["dark"]
@@ -2059,6 +2200,11 @@ def composite_media_clip(
     )
     if clip.get("caption") and str(clip.get("frame", "")) != "polaroid":
         img = _draw_caption_badge(img, clip["caption"])
+    if clip.get("render_source_note") and clip.get("source_note"):
+        # 全屏实拍主动抬高角标避开底部字幕胶囊，画框媒体落在框体左下角
+        is_full_bottom = (y + th) >= ch - 80
+        sn_off = (260 if ch > cw else 138) if is_full_bottom else 16
+        img = _draw_caption_badge(img, str(clip["source_note"]), corner="bottom_left", bottom_offset=sn_off)
 
     radius = int(clip.get("radius", 0))
     is_full_unframed = (radius <= 1) and (clip["layout"] in ("full", "bg_dim", "ambient_bg"))
@@ -2236,6 +2382,8 @@ class MediaClipTrack:
         self._pil_cache: dict[tuple[str, tuple[float, float, float, float]], Image.Image] = {}
         self._caps: dict[str, cv2.VideoCapture] = {}
         self._cap_next_idx: dict[str, int] = {}
+        self._alpha_procs: dict[str, tuple[subprocess.Popen[bytes], int, int]] = {}
+        self._alpha_dims: dict[str, tuple[int, int]] = {}
         self._last_frames: dict[str, np.ndarray] = {}
 
         if prepare_videos:
@@ -2269,15 +2417,17 @@ class MediaClipTrack:
 
     def _get_pil(self, clip: dict[str, Any]) -> Image.Image:
         cp = tuple(clip.get("crop_pct", (0.0, 0.0, 0.0, 0.0)))
-        key = (str(clip["src_path"]), (float(cp[0]), float(cp[1]), float(cp[2]), float(cp[3])))
+        want_rgba = bool(clip.get("preserve_alpha", False))
+        mode_tag = "RGBA" if want_rgba else "RGB"
+        key = (f"{clip['src_path']}|{mode_tag}", (float(cp[0]), float(cp[1]), float(cp[2]), float(cp[3])))
         cached = self._pil_cache.get(key)
         if cached is not None:
             return cached
-        raw_key = (str(clip["src_path"]), (0.0, 0.0, 0.0, 0.0))
+        raw_key = (f"{clip['src_path']}|{mode_tag}", (0.0, 0.0, 0.0, 0.0))
         base_im = self._pil_cache.get(raw_key)
         if base_im is None:
             with Image.open(clip["src_path"]) as im:
-                base_im = im.convert("RGB")
+                base_im = im.convert("RGBA" if want_rgba else "RGB")
             self._pil_cache[raw_key] = base_im
         ct, cb, cl, cr = key[1]
         if ct > 0.001 or cb > 0.001 or cl > 0.001 or cr > 0.001:
@@ -2292,7 +2442,87 @@ class MediaClipTrack:
             return cropped
         return base_im
 
+    def _close_alpha_proc(self, cid: str) -> None:
+        entry = self._alpha_procs.pop(cid, None)
+        if entry is not None:
+            proc, _, _ = entry
+            try:
+                if proc.stdout:
+                    proc.stdout.close()
+                proc.terminate()
+                proc.wait(timeout=2.0)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+    def _read_alpha_video_frame(self, clip: dict[str, Any], elapsed_sec: float, sequential: bool) -> np.ndarray:
+        """通过 FFmpeg 解码带 Alpha 通道的视频帧，完整输出 4 通道 BGRA。"""
+        cid = clip["id"]
+        vpath = Path(clip.get("prepared_path") or clip["src_path"])
+        dims = self._alpha_dims.get(cid)
+        if dims is None:
+            info = probe_video(vpath)
+            dims = (int(info["width"]), int(info["height"]))
+            self._alpha_dims[cid] = dims
+        vw, vh = dims
+        frame_bytes = vw * vh * 4
+        frame_idx = max(0, int(round(elapsed_sec * self.fps)))
+        ffmpeg_bin, _ = resolve_ffmpeg_binaries()
+
+        if not sequential:
+            t_pos = max(0.0, frame_idx / max(1.0, float(self.fps)))
+            res = subprocess.run(
+                [
+                    ffmpeg_bin, "-v", "error", "-ss", f"{t_pos:.3f}",
+                    "-i", str(vpath), "-frames:v", "1",
+                    "-f", "rawvideo", "-pix_fmt", "bgra", "-",
+                ],
+                capture_output=True,
+                check=False,
+            )
+            if len(res.stdout) >= frame_bytes:
+                frame = np.frombuffer(res.stdout[:frame_bytes], dtype=np.uint8).reshape((vh, vw, 4)).copy()
+                self._last_frames[cid] = frame
+                return frame
+            if cid in self._last_frames:
+                return self._last_frames[cid]
+            return np.zeros((vh, vw, 4), dtype=np.uint8)
+
+        expected_next = self._cap_next_idx.get(cid, 0)
+        if cid not in self._alpha_procs or frame_idx < expected_next or (frame_idx - expected_next) > 8:
+            self._close_alpha_proc(cid)
+            t_seek = max(0.0, frame_idx / max(1.0, float(self.fps)))
+            cmd = [ffmpeg_bin, "-v", "error"]
+            if frame_idx > 0:
+                cmd += ["-ss", f"{t_seek:.3f}"]
+            cmd += ["-i", str(vpath), "-f", "rawvideo", "-pix_fmt", "bgra", "-"]
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            self._alpha_procs[cid] = (proc, vw, vh)
+            expected_next = frame_idx
+
+        proc, _, _ = self._alpha_procs[cid]
+        assert proc.stdout is not None
+        frame: np.ndarray | None = None
+        while expected_next <= frame_idx:
+            buf = proc.stdout.read(frame_bytes)
+            if len(buf) < frame_bytes:
+                break
+            frame = np.frombuffer(buf, dtype=np.uint8).reshape((vh, vw, 4)).copy()
+            expected_next += 1
+        self._cap_next_idx[cid] = expected_next
+
+        if frame is not None:
+            self._last_frames[cid] = frame
+            return frame
+        if cid in self._last_frames:
+            return self._last_frames[cid]
+        return np.zeros((vh, vw, 4), dtype=np.uint8)
+
     def _read_video_frame(self, clip: dict[str, Any], elapsed_sec: float, sequential: bool) -> np.ndarray:
+        if bool(clip.get("preserve_alpha", False)):
+            return self._read_alpha_video_frame(clip, elapsed_sec, sequential=sequential)
         cid = clip["id"]
         vpath = Path(clip.get("prepared_path") or clip["src_path"])
         frame_idx = max(0, int(round(elapsed_sec * self.fps)))
@@ -2330,11 +2560,16 @@ class MediaClipTrack:
     def _release_expired_caps(self, t: float) -> None:
         for c in self.clips:
             cid = c["id"]
-            if cid in self._caps and t > c["end"] + 0.1:
-                self._caps[cid].release()
-                del self._caps[cid]
-                self._cap_next_idx.pop(cid, None)
-                self._last_frames.pop(cid, None)
+            if t > c["end"] + 0.1:
+                if cid in self._caps:
+                    self._caps[cid].release()
+                    del self._caps[cid]
+                    self._cap_next_idx.pop(cid, None)
+                    self._last_frames.pop(cid, None)
+                if cid in self._alpha_procs:
+                    self._close_alpha_proc(cid)
+                    self._cap_next_idx.pop(cid, None)
+                    self._last_frames.pop(cid, None)
 
     def render_layer(self, canvas: np.ndarray, t: float, z_layer: str, sequential: bool = True) -> bool:
         """在指定层级（under_stage / over_stage / over_person）渲染全部激活的 media_clips。"""
@@ -2381,6 +2616,7 @@ class MediaClipTrack:
                     fit=clip["fit"],
                     bg_rgb=bg_rgb,
                     pan_vec=clip.get("pan_vec", (0.0, 0.0)),
+                    preserve_alpha=bool(clip.get("preserve_alpha", False)),
                 )
 
             composite_media_clip(
@@ -2403,6 +2639,9 @@ class MediaClipTrack:
         for cap in self._caps.values():
             cap.release()
         self._caps.clear()
+        for cid in list(self._alpha_procs.keys()):
+            self._close_alpha_proc(cid)
+        self._alpha_dims.clear()
         self._cap_next_idx.clear()
         self._last_frames.clear()
         self._pil_cache.clear()

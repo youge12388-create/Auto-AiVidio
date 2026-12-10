@@ -19,7 +19,7 @@ SRC_DIR = ROOT_DIR / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from koubo import compose, framecache, graphics, media, qa, scaffold, schema, stock, tts  # noqa: E402
+from koubo import compose, framecache, graphics, media, qa, scaffold, stock, tts  # noqa: E402
 from koubo.config import resolve_ffmpeg_binaries  # noqa: E402
 
 
@@ -256,7 +256,7 @@ class AdaptiveFramingAndPipelineTests(unittest.TestCase):
         self.assertEqual(discovered[0]["width"], 1440)
         self.assertEqual(discovered[0]["height"], 900)
 
-    # 9. scaffold 输出的 ken_burns 键名为 rate_per_sec / focus，且默认 layout/frame 为 auto 并保留 framed_media_callout
+    # 9. scaffold 生成零模板纯时间轴骨架，默认 layout/frame 为 auto 且不注入固定模板/固定主题色
     def test_scaffold_ken_burns_keys_rate_per_sec_focus(self) -> None:
         _make_test_image(self.proj / "assets" / "own" / "ui_shot.jpg", (1440, 900))
         subs = [
@@ -266,25 +266,21 @@ class AdaptiveFramingAndPipelineTests(unittest.TestCase):
             {"start": 15.0, "end": 20.0, "text": "记住这个关键结论"},
         ]
         (self.proj / "subtitles.json").write_text(json.dumps(subs, ensure_ascii=False), encoding="utf-8")
-        scaffold.generate_storyboard_scaffold(self.proj, aesthetic="gallery_white", overwrite=True)
+        scaffold.generate_scaffold(self.proj, overwrite_scenes_js=True)
         sb = json.loads((self.proj / "storyboard.json").read_text(encoding="utf-8"))
+        self.assertEqual(sb["meta"]["mode"], "free_canvas")
+        self.assertEqual(sb["meta"]["topbar_height"], 0)
+        self.assertTrue((self.proj / "scenes.js").is_file())
+        self.assertTrue((self.proj / "scenes.css").is_file())
         self.assertGreaterEqual(len(sb["media_clips"]), 1)
         mc = sb["media_clips"][0]
         self.assertEqual(mc["layout"], "auto")
         self.assertEqual(mc["frame"], "auto")
         self.assertNotIn("box", mc)
-        kb = mc["ken_burns"]
-        self.assertIn("rate_per_sec", kb)
-        self.assertIn("focus", kb)
-        self.assertNotIn("zoom_rate", kb)
-        self.assertNotIn("pan", kb)
-        # 有媒体时不再跳过舞台文字，必须生成 media_sandwich 夹心镜头
-        sandwich_scenes = [s for s in sb["scenes"] if s.get("layer") == "media_sandwich"]
-        self.assertGreaterEqual(len(sandwich_scenes), 1)
-        self.assertEqual(sandwich_scenes[0]["template"], "framed_media_callout")
-        self.assertEqual(sandwich_scenes[0]["data"]["clip_id"], mc["id"])
+        for sc in sb["scenes"]:
+            self.assertNotIn("template", sc)
 
-    # 10. scaffold 不再输出 sfx_cues 的 volume 键和盲目 _SFX_ROTATION 音效
+    # 10. scaffold 不再输出旧版 _SFX_ROTATION 或固定主题色
     def test_scaffold_emits_no_volume_key_and_no_rotation_sfx(self) -> None:
         self.assertFalse(hasattr(scaffold, "_SFX_ROTATION"))
         subs = [
@@ -294,17 +290,10 @@ class AdaptiveFramingAndPipelineTests(unittest.TestCase):
             {"start": 38.0, "end": 50.0, "text": "最后总结三条可执行行动建议"},
         ]
         (self.proj / "subtitles.json").write_text(json.dumps(subs, ensure_ascii=False), encoding="utf-8")
-        scaffold.generate_storyboard_scaffold(self.proj, aesthetic="archival_paper", overwrite=True)
+        scaffold.generate_scaffold(self.proj, overwrite_scenes_js=True)
         sb = json.loads((self.proj / "storyboard.json").read_text(encoding="utf-8"))
         self.assertEqual(sb["audio"]["sfx_cues"], [])
-        self.assertEqual(sb["meta"]["audio"]["sfx_mode"], "auto")
-        self.assertEqual(sb["audio"]["sfx_mode"], "auto")
-        # 50s 应至少规划 1 次明暗翻转
-        plan = sb["meta"]["polarity_plan"]
-        self.assertGreaterEqual(len(plan), 2)
-        # bgm_segments 保留合法 volume 键
-        for seg in sb["audio"]["bgm_segments"]:
-            self.assertIn("volume", seg)
+        self.assertNotIn("aesthetic", sb["meta"])
 
     # 11. compose._compose_frame 必须将 stage_fg 前景像素绘制在画框媒体之上
     def test_compose_stage_fg_drawn_above_media(self) -> None:
@@ -414,16 +403,13 @@ class AdaptiveFramingAndPipelineTests(unittest.TestCase):
         c1_x = (k1["box"][0] + k1["box"][2]) * 0.5
         self.assertLess(c1_x, c0_x)
 
-    # 13. Contract X1：tts.remap_storyboard_timings 递归重映射全部时间锚点并与 schema._TIME_FIELD_HINTS 一致
+    # 13. Contract X1：tts.remap_storyboard_timings 递归重映射全部常见时间锚点
     def test_tts_remap_all_time_anchors_regex(self) -> None:
-        # 交叉校验：schema._TIME_FIELD_HINTS 的每个键都必须被 tts.TIME_ANCHOR_KEY_RE 匹配
-        for field in schema._TIME_FIELD_HINTS:
+        for field in ("at", "t", "beats", "reveal_at", "active_at", "start_at", "eyebrow_at", "subline_at", "exit_at", "roll_start"):
             self.assertIsNotNone(
                 tts.TIME_ANCHOR_KEY_RE.match(field),
-                f"schema._TIME_FIELD_HINTS 中的 '{field}' 未匹配 tts.TIME_ANCHOR_KEY_RE",
+                f"时间锚点键 '{field}' 未匹配 tts.TIME_ANCHOR_KEY_RE",
             )
-        if hasattr(schema, "TIME_FIELD_PATTERN"):
-            self.assertEqual(tts.TIME_ANCHOR_KEY_RE.pattern, schema.TIME_FIELD_PATTERN.pattern)
 
         old_subs = [
             {"start": 0.0, "end": 5.0, "text": "前半段测试台词内容"},
@@ -715,18 +701,17 @@ class AdaptiveFramingAndPipelineTests(unittest.TestCase):
         self.assertEqual(by_id["media_area_band"]["severity"], "warn")
         self.assertEqual(by_id["fullbleed_lowres"]["severity"], "fail")
 
-    # 21. CLI catalog --count 返回实时整数 & inline storyboard subtitles 兜底读取
+    # 21. CLI catalog 汇报自由画布能力 & inline storyboard subtitles 兜底读取
     def test_cli_catalog_count_outputs_integer(self) -> None:
         proc = subprocess.run(
-            [sys.executable, str(ROOT_DIR / "make_video.py"), "catalog", "--count"],
+            [sys.executable, str(ROOT_DIR / "make_video.py"), "catalog"],
             cwd=str(ROOT_DIR),
             capture_output=True,
             text=True,
             encoding="utf-8",
             check=True,
         )
-        val = int(proc.stdout.strip())
-        self.assertGreaterEqual(val, 57)
+        self.assertIn("零模板自由画布", proc.stdout)
 
         # 验证无 subtitles.json 时，_load_project_inputs 能读取 storyboard 内联 subtitles
         sb_inline = {

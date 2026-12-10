@@ -40,443 +40,22 @@
     return vp;
   }
 
-  /* @@VIBE_THEME_TOKENS_BEGIN@@ */
-  // AUTO-GENERATED from src/koubo/themes.py — DO NOT EDIT BY HAND. Run scripts/gen_theme_tokens.py
-  const TOKENS = {
-    "saas_violet": {
-      "id": "saas_violet",
-      "label": "白紫 SaaS 高定风",
-      "light": {
-        "bg": "#FFFFFF",
-        "bg_2": "#F6F5FB",
-        "ink": "#14131A",
-        "muted": "#666375",
-        "card": "#FFFFFF",
-        "rim": "rgba(20, 19, 26, 0.11)",
-        "accent": "#8554E8",
-        "accent_2": "#6D28D9",
-        "accent_tint": "#F5F1FF",
-        "neg": "#DC2626",
-        "shadow": "0 24px 68px rgba(20, 19, 26, 0.08), 0 4px 16px rgba(20, 19, 26, 0.03)",
-        "scrim_rgb": "255, 255, 255"
-      },
-      "dark": {
-        "bg": "#18171A",
-        "bg_2": "#100F13",
-        "ink": "#F8F7FC",
-        "muted": "#A39EB5",
-        "card": "rgba(31, 29, 38, 0.88)",
-        "rim": "rgba(248, 247, 252, 0.14)",
-        "accent": "#D6C2FF",
-        "accent_2": "#9F7AEA",
-        "accent_tint": "rgba(214, 194, 255, 0.15)",
-        "neg": "#F87171",
-        "shadow": "0 32px 84px rgba(0, 0, 0, 0.58)",
-        "scrim_rgb": "24, 23, 26"
-      },
-      "surface": {
-        "light": "clean",
-        "dark": "soft_glow"
-      },
-      "type": {
-        "display": "sans_cn",
-        "body": "sans_cn",
-        "numeric": "condensed",
-        "mono": "mono"
-      },
-      "motion_feel": "snappy",
-      "motion": {
-        "dur_scale": 0.85,
-        "overshoot": 1.07,
-        "stagger_ms": 62.0
-      },
-      "radius": {
-        "card": 18,
-        "frame": 16,
-        "pill": 999
-      },
-      "subtitle": "capsule_dark"
+  // 极简中性默认色板（已彻底拆除固定模板皮肤，由 AI 在每个项目 film.js 中按文案与素材自由定制色彩/材质/光影）
+  const NEUTRAL_PALETTE = {
+    light: {
+      bg: '#FAFAFA', bg_2: '#F1F1F3', ink: '#121215', muted: '#64646D',
+      card: '#FFFFFF', rim: 'rgba(18, 18, 21, 0.12)',
+      accent: '#18181B', accent_2: '#3F3F46', accent_tint: 'rgba(24, 24, 27, 0.08)',
+      neg: '#DC2626', shadow: '0 24px 60px rgba(0, 0, 0, 0.10)', scrim_rgb: '250, 250, 250'
     },
-    "editorial_mono": {
-      "id": "editorial_mono",
-      "label": "社论朱砂极简风",
-      "light": {
-        "bg": "#FAFAF7",
-        "bg_2": "#F0EFE9",
-        "ink": "#151514",
-        "muted": "#696760",
-        "card": "#FFFFFF",
-        "rim": "rgba(21, 21, 20, 0.13)",
-        "accent": "#CC2E36",
-        "accent_2": "#E5464C",
-        "accent_tint": "#FDF0F0",
-        "neg": "#B91C1C",
-        "shadow": "0 22px 58px rgba(21, 21, 20, 0.075), 0 3px 12px rgba(21, 21, 20, 0.04)",
-        "scrim_rgb": "250, 250, 247"
-      },
-      "dark": {
-        "bg": "#111111",
-        "bg_2": "#080808",
-        "ink": "#F6F5F0",
-        "muted": "#A2A09A",
-        "card": "rgba(26, 26, 26, 0.90)",
-        "rim": "rgba(246, 245, 240, 0.15)",
-        "accent": "#FF6B6B",
-        "accent_2": "#E5464C",
-        "accent_tint": "rgba(255, 107, 107, 0.16)",
-        "neg": "#FF8080",
-        "shadow": "0 30px 80px rgba(0, 0, 0, 0.65)",
-        "scrim_rgb": "17, 17, 17"
-      },
-      "surface": {
-        "light": "editorial_lines",
-        "dark": "editorial_lines"
-      },
-      "type": {
-        "display": "serif_cn",
-        "body": "sans_cn",
-        "numeric": "condensed",
-        "mono": "mono"
-      },
-      "motion_feel": "editorial",
-      "motion": {
-        "dur_scale": 1.15,
-        "overshoot": 1.04,
-        "stagger_ms": 80.0
-      },
-      "radius": {
-        "card": 12,
-        "frame": 10,
-        "pill": 999
-      },
-      "subtitle": "minimal_low"
-    },
-    "wallstreet_gold": {
-      "id": "wallstreet_gold",
-      "label": "黑金华尔街财经风",
-      "light": {
-        "bg": "#FAF8F4",
-        "bg_2": "#F1ECE2",
-        "ink": "#151417",
-        "muted": "#6E685F",
-        "card": "#FFFFFF",
-        "rim": "rgba(21, 20, 23, 0.12)",
-        "accent": "#946109",
-        "accent_2": "#C88A1E",
-        "accent_tint": "#FBF4E4",
-        "neg": "#C83E2B",
-        "shadow": "0 28px 76px rgba(20, 16, 10, 0.09), 0 4px 16px rgba(20, 16, 10, 0.04)",
-        "scrim_rgb": "250, 248, 244"
-      },
-      "dark": {
-        "bg": "#141316",
-        "bg_2": "#0B0A0D",
-        "ink": "#FAF8F5",
-        "muted": "#A39C92",
-        "card": "rgba(26, 24, 29, 0.88)",
-        "rim": "rgba(250, 248, 245, 0.15)",
-        "accent": "#E8B95B",
-        "accent_2": "#C88A1E",
-        "accent_tint": "rgba(232, 185, 91, 0.17)",
-        "neg": "#F26B52",
-        "shadow": "0 32px 86px rgba(0, 0, 0, 0.64)",
-        "scrim_rgb": "20, 19, 22"
-      },
-      "surface": {
-        "light": "clean",
-        "dark": "vignette_warm"
-      },
-      "type": {
-        "display": "sans_cn",
-        "body": "sans_cn",
-        "numeric": "condensed",
-        "mono": "mono"
-      },
-      "motion_feel": "editorial",
-      "motion": {
-        "dur_scale": 1.15,
-        "overshoot": 1.04,
-        "stagger_ms": 80.0
-      },
-      "radius": {
-        "card": 14,
-        "frame": 12,
-        "pill": 999
-      },
-      "subtitle": "capsule_dark"
-    },
-    "cyber_prism": {
-      "id": "cyber_prism",
-      "label": "深海棱镜极客风",
-      "light": {
-        "bg": "#EFF4FB",
-        "bg_2": "#E3ECF7",
-        "ink": "#0C1424",
-        "muted": "#52637C",
-        "card": "#FFFFFF",
-        "rim": "rgba(12, 20, 36, 0.12)",
-        "accent": "#2563EB",
-        "accent_2": "#0284C7",
-        "accent_tint": "#E6F0FF",
-        "neg": "#E11D48",
-        "shadow": "0 26px 72px rgba(12, 20, 36, 0.085)",
-        "scrim_rgb": "239, 244, 251"
-      },
-      "dark": {
-        "bg": "#030917",
-        "bg_2": "#01050E",
-        "ink": "#F0F6FF",
-        "muted": "#8FA6C7",
-        "card": "rgba(11, 22, 44, 0.86)",
-        "rim": "rgba(125, 211, 252, 0.20)",
-        "accent": "#38BDF8",
-        "accent_2": "#60A5FA",
-        "accent_tint": "rgba(56, 189, 248, 0.16)",
-        "neg": "#FB7185",
-        "shadow": "0 32px 88px rgba(0, 4, 16, 0.72)",
-        "scrim_rgb": "3, 9, 23"
-      },
-      "surface": {
-        "light": "fine_grid",
-        "dark": "deep_glow_grid"
-      },
-      "type": {
-        "display": "sans_cn",
-        "body": "sans_cn",
-        "numeric": "condensed",
-        "mono": "mono"
-      },
-      "motion_feel": "snappy",
-      "motion": {
-        "dur_scale": 0.85,
-        "overshoot": 1.07,
-        "stagger_ms": 62.0
-      },
-      "radius": {
-        "card": 16,
-        "frame": 14,
-        "pill": 999
-      },
-      "subtitle": "capsule_dark"
-    },
-    "gallery_white": {
-      "id": "gallery_white",
-      "label": "瑞士画廊白蓝风",
-      "light": {
-        "bg": "#FFFFFF",
-        "bg_2": "#F4F6FA",
-        "ink": "#12151F",
-        "muted": "#5D6475",
-        "card": "#FFFFFF",
-        "rim": "rgba(18, 21, 31, 0.11)",
-        "accent": "#2155E7",
-        "accent_2": "#1A42B8",
-        "accent_tint": "#EDF2FF",
-        "neg": "#DC2626",
-        "shadow": "0 20px 56px rgba(18, 21, 31, 0.07), 0 2px 10px rgba(18, 21, 31, 0.03)",
-        "scrim_rgb": "255, 255, 255"
-      },
-      "dark": {
-        "bg": "#16171E",
-        "bg_2": "#0E0F14",
-        "ink": "#F5F7FC",
-        "muted": "#9CA3B8",
-        "card": "rgba(30, 32, 43, 0.90)",
-        "rim": "rgba(245, 247, 252, 0.14)",
-        "accent": "#7FA2FF",
-        "accent_2": "#4D7CFE",
-        "accent_tint": "rgba(127, 162, 255, 0.16)",
-        "neg": "#F87171",
-        "shadow": "0 30px 80px rgba(0, 0, 0, 0.62)",
-        "scrim_rgb": "22, 23, 30"
-      },
-      "surface": {
-        "light": "clean_hairline",
-        "dark": "clean_hairline"
-      },
-      "type": {
-        "display": "sans_cn",
-        "body": "sans_cn",
-        "numeric": "mono",
-        "mono": "mono"
-      },
-      "motion_feel": "snappy",
-      "motion": {
-        "dur_scale": 0.85,
-        "overshoot": 1.07,
-        "stagger_ms": 62.0
-      },
-      "radius": {
-        "card": 14,
-        "frame": 12,
-        "pill": 999
-      },
-      "subtitle": "capsule_light"
-    },
-    "archival_paper": {
-      "id": "archival_paper",
-      "label": "档案纸 / 浓缩咖啡馆",
-      "light": {
-        "bg": "#ECE6DA",
-        "bg_2": "#E0D6C4",
-        "ink": "#1F1D1A",
-        "muted": "#665B4F",
-        "card": "#F8F4EC",
-        "rim": "rgba(58, 44, 30, 0.18)",
-        "accent": "#B63319",
-        "accent_2": "#DE4A2B",
-        "accent_tint": "#F4DFD5",
-        "neg": "#A83B1F",
-        "shadow": "0 20px 52px rgba(48, 34, 18, 0.14)",
-        "scrim_rgb": "236, 230, 218"
-      },
-      "dark": {
-        "bg": "#1B1613",
-        "bg_2": "#060405",
-        "ink": "#ECE4D9",
-        "muted": "#A69886",
-        "card": "rgba(38, 31, 27, 0.88)",
-        "rim": "rgba(236, 228, 217, 0.16)",
-        "accent": "#C29445",
-        "accent_2": "#D4503A",
-        "accent_tint": "rgba(194, 148, 69, 0.17)",
-        "neg": "#E0634D",
-        "shadow": "0 32px 84px rgba(0, 0, 0, 0.64)",
-        "scrim_rgb": "27, 22, 19"
-      },
-      "surface": {
-        "light": "paper_grain",
-        "dark": "vignette_warm"
-      },
-      "type": {
-        "display": "serif_cn",
-        "body": "sans_cn",
-        "numeric": "condensed",
-        "mono": "mono"
-      },
-      "motion_feel": "editorial",
-      "motion": {
-        "dur_scale": 1.15,
-        "overshoot": 1.04,
-        "stagger_ms": 80.0
-      },
-      "radius": {
-        "card": 10,
-        "frame": 8,
-        "pill": 999
-      },
-      "subtitle": "minimal_low"
-    },
-    "midnight_blueprint": {
-      "id": "midnight_blueprint",
-      "label": "午夜蓝图工程风",
-      "light": {
-        "bg": "#E4EDF8",
-        "bg_2": "#D5E2F4",
-        "ink": "#0C1833",
-        "muted": "#44587A",
-        "card": "#F5F9FF",
-        "rim": "rgba(29, 78, 216, 0.28)",
-        "accent": "#1D4ED8",
-        "accent_2": "#1846C7",
-        "accent_tint": "#DBE8FF",
-        "neg": "#D92D20",
-        "shadow": "0 14px 36px rgba(12, 28, 72, 0.12)",
-        "scrim_rgb": "228, 237, 248"
-      },
-      "dark": {
-        "bg": "#00030E",
-        "bg_2": "#050B1E",
-        "ink": "#F2F5FF",
-        "muted": "#8D9AB8",
-        "card": "rgba(12, 19, 38, 0.88)",
-        "rim": "rgba(130, 165, 255, 0.26)",
-        "accent": "#F5C45A",
-        "accent_2": "#4C82FF",
-        "accent_tint": "rgba(245, 196, 90, 0.16)",
-        "neg": "#FB7185",
-        "shadow": "0 34px 92px rgba(0, 0, 0, 0.78)",
-        "scrim_rgb": "0, 3, 14"
-      },
-      "surface": {
-        "light": "blueprint_grid",
-        "dark": "deep_glow_grid"
-      },
-      "type": {
-        "display": "mono",
-        "body": "sans_cn",
-        "numeric": "mono",
-        "mono": "mono"
-      },
-      "motion_feel": "snappy",
-      "motion": {
-        "dur_scale": 0.85,
-        "overshoot": 1.07,
-        "stagger_ms": 62.0
-      },
-      "radius": {
-        "card": 4,
-        "frame": 4,
-        "pill": 6
-      },
-      "subtitle": "capsule_dark"
-    },
-    "warm_studio": {
-      "id": "warm_studio",
-      "label": "暖纸手账工作室",
-      "light": {
-        "bg": "#F3ECDF",
-        "bg_2": "#E8DEC9",
-        "ink": "#241D16",
-        "muted": "#726456",
-        "card": "#FBF7F0",
-        "rim": "rgba(36, 29, 22, 0.12)",
-        "accent": "#8A5605",
-        "accent_2": "#B27717",
-        "accent_tint": "#F5E7CF",
-        "neg": "#BE3E2A",
-        "shadow": "0 22px 58px rgba(52, 36, 18, 0.10)",
-        "scrim_rgb": "243, 236, 223"
-      },
-      "dark": {
-        "bg": "#1E1A16",
-        "bg_2": "#13100D",
-        "ink": "#F6EFE4",
-        "muted": "#ABA091",
-        "card": "rgba(41, 35, 29, 0.90)",
-        "rim": "rgba(246, 239, 228, 0.15)",
-        "accent": "#E3B25A",
-        "accent_2": "#C98D2B",
-        "accent_tint": "rgba(227, 178, 90, 0.17)",
-        "neg": "#EC705B",
-        "shadow": "0 30px 82px rgba(0, 0, 0, 0.64)",
-        "scrim_rgb": "30, 26, 22"
-      },
-      "surface": {
-        "light": "paper_soft",
-        "dark": "paper_soft"
-      },
-      "type": {
-        "display": "rounded_cn",
-        "body": "sans_cn",
-        "numeric": "condensed",
-        "mono": "mono"
-      },
-      "motion_feel": "playful",
-      "motion": {
-        "dur_scale": 1.0,
-        "overshoot": 1.09,
-        "stagger_ms": 72.0
-      },
-      "radius": {
-        "card": 20,
-        "frame": 16,
-        "pill": 999
-      },
-      "subtitle": "capsule_light"
+    dark: {
+      bg: '#09090B', bg_2: '#050507', ink: '#F8FAFC', muted: '#A1A1AA',
+      card: 'rgba(24, 24, 27, 0.86)', rim: 'rgba(255, 255, 255, 0.16)',
+      accent: '#F4F4F5', accent_2: '#D4D4D8', accent_tint: 'rgba(255, 255, 255, 0.12)',
+      neg: '#F87171', shadow: '0 32px 84px rgba(0, 0, 0, 0.58)', scrim_rgb: '9, 9, 11'
     }
   };
-  /* @@VIBE_THEME_TOKENS_END@@ */
+  const TOKENS = {};
 
   // ---------------------------------------------------------------------------
   // 1. Deterministic Math, Springs & Path Interpolation
@@ -1392,36 +971,38 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 4.5 Theme Tokens Runtime, Framecache Video Resolver & New 3D Building Blocks (C-10)
+  // 4.5 Free Palette Runtime, Framecache Video Resolver & 3D Building Blocks
   // ---------------------------------------------------------------------------
-  let _activeTheme = { id: "saas_violet", polarity: "dark" };
+  let _activeTheme = { id: "free", polarity: "dark" };
 
-  function applyTheme(themeId, polarity, overrides) {
-    const isCustomObj = themeId && typeof themeId === "object";
-    const tid = isCustomObj ? String(themeId.id || "custom") : ((themeId && TOKENS[themeId]) ? themeId : "saas_violet");
+  function applyTheme(paletteOrId, polarity, overrides) {
+    const isObj = paletteOrId && typeof paletteOrId === "object";
+    const tid = isObj ? String(paletteOrId.id || "free") : String(paletteOrId || "free");
     const pol = String(polarity || "dark").toLowerCase() === "light" ? "light" : "dark";
-    const th = isCustomObj ? themeId : (TOKENS[tid] || TOKENS.saas_violet);
-    const basePal = (th[pol] || th.dark || TOKENS.saas_violet[pol]);
+    const neutral = NEUTRAL_PALETTE[pol] || NEUTRAL_PALETTE.dark;
+    const objPal = isObj ? (paletteOrId[pol] && typeof paletteOrId[pol] === "object" ? paletteOrId[pol] : paletteOrId) : {};
     const ov = overrides && typeof overrides === "object" ? overrides : {};
-    const pal = Object.assign({}, basePal, (ov[pol] && typeof ov[pol] === "object") ? ov[pol] : {});
-    _activeTheme = {
-      id: tid,
-      polarity: pol,
-      label: th.label || tid,
-      surface: (ov.surface && ov.surface[pol]) || (th.surface && th.surface[pol]) || "clean",
-      type: Object.assign({}, th.type || {}, ov.type || {}),
-      motion_feel: ov.motion_feel || th.motion_feel || "snappy",
-      motion: Object.assign({ dur_scale: 1.0, overshoot: 1.06, stagger_ms: 70 }, th.motion || {}),
-      radius: Object.assign({ card: 16, frame: 14, pill: 999 }, th.radius || {}, ov.radius || {}),
-      subtitle: ov.subtitle || th.subtitle || "capsule_dark",
-      ...pal,
-    };
+    const ovPol = (ov[pol] && typeof ov[pol] === "object") ? ov[pol] : ov;
+    const pal = Object.assign({}, neutral, objPal, ovPol);
+    _activeTheme = Object.assign(
+      {
+        id: tid,
+        polarity: pol,
+        label: (isObj && paletteOrId.label) || tid,
+        motion: Object.assign({ dur_scale: 1.0, overshoot: 1.06, stagger_ms: 70 }, (isObj && paletteOrId.motion) || {}),
+        radius: Object.assign({ card: 16, frame: 14, pill: 999 }, (isObj && paletteOrId.radius) || {}, ov.radius || {}),
+        subtitle: ov.subtitle || (isObj && paletteOrId.subtitle) || "capsule_dark",
+      },
+      pal
+    );
     if (typeof document !== "undefined" && document.documentElement) {
       const rs = document.documentElement.style;
       document.documentElement.setAttribute("data-vibe-theme", tid);
       document.documentElement.setAttribute("data-vibe-polarity", pol);
       Object.keys(pal).forEach((k) => {
-        rs.setProperty("--t-" + k.replace(/_/g, "-"), String(pal[k]));
+        if (typeof pal[k] === "string" || typeof pal[k] === "number") {
+          rs.setProperty("--t-" + k.replace(/_/g, "-"), String(pal[k]));
+        }
       });
     }
     return Object.assign({}, _activeTheme);
@@ -1595,7 +1176,7 @@
   }
 
   function getActiveTheme() {
-    if (!_activeTheme.bg) return applyTheme("saas_violet", "dark");
+    if (!_activeTheme.bg) return applyTheme("free", "dark");
     return Object.assign({}, _activeTheme);
   }
 

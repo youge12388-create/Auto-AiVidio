@@ -214,6 +214,30 @@ BGM_STYLE_MAP: dict[str, str] = {
     "phonk_showreel": "bgm_phonk_showreel",
     "nudisco_ui_demo": "bgm_nudisco_ui",
     "nudisco_ui": "bgm_nudisco_ui",
+    "lofi_editorial": "bgm_lofi_editorial",
+    "lofi": "bgm_lofi_editorial",
+    "lofi_study": "bgm_lofi_editorial",
+    "felt_piano": "bgm_felt_piano",
+    "felt_piano_essay": "bgm_felt_piano",
+    "modern_piano": "bgm_felt_piano",
+    "silicon_minimal": "bgm_silicon_minimal",
+    "silicon_minimal_tech": "bgm_silicon_minimal",
+    "minimal_tech": "bgm_silicon_minimal",
+    "science_pulse": "bgm_science_pulse",
+    "science_explainer_pulse": "bgm_science_pulse",
+    "chill_jazz": "bgm_chill_jazz",
+    "coffeehouse_chill_jazz": "bgm_chill_jazz",
+    "smooth_jazz": "bgm_chill_jazz",
+    "investigative_doc": "bgm_investigative_doc",
+    "investigative_doc_tension": "bgm_investigative_doc",
+    "documentary_tension": "bgm_investigative_doc",
+    "humanist_hope": "bgm_humanist_hope",
+    "humanist_cinematic_hope": "bgm_humanist_hope",
+    "deep_house_design": "bgm_deep_house_design",
+    "deep_house_design_reel": "bgm_deep_house_design",
+    "design_showreel": "bgm_deep_house_design",
+    "deep_ambient": "bgm_deep_ambient",
+    "deep_ambient_space": "bgm_deep_ambient",
 }
 
 # BGM 段落能量映射（intro / body / breakdown / climax / showreel）
@@ -2729,9 +2753,9 @@ def _mood_at_time(bgm_plan: list[dict[str, Any]], t: float) -> str:
 
 def _adapt_sfx_to_mood(name: str, mood: str, scene_tpl: str = "") -> str | None:
     """将泛用音效按当前情绪氛围与场景题材路由到真正契合的材质音色（必要时留白返回 None）。"""
-    is_warm = mood == "warm_story" or scene_tpl == "letter_ui"
-    is_epic = mood == "cinematic_epic"
-    is_minimal = mood == "clean_minimal"
+    is_warm = mood in ("warm_story", "felt_piano", "humanist_hope") or scene_tpl == "letter_ui"
+    is_epic = mood in ("cinematic_epic", "investigative_doc")
+    is_minimal = mood in ("clean_minimal", "lofi_editorial", "silicon_minimal", "science_pulse", "chill_jazz", "deep_ambient")
 
     if is_warm:
         # 温情走心段落禁用塑料电子 pop/tick/scan，改用自然纸张、暖弦或留白

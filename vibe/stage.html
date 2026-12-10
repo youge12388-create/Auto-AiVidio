@@ -168,6 +168,7 @@
     const params = new URLSearchParams(window.location.search);
     const mode = params.get("mode") || "preview";
     const filmSrc = params.get("film") || "";
+    const filmDirParam = params.get("filmDir") || "";
     const videoSrc = params.get("video") || "";
     const externalSub = params.get("nosub") === "1";
 
@@ -185,7 +186,7 @@
     const fgDom = document.getElementById("vibe-fg-dom");
     const subPill = document.getElementById("sub-pill");
 
-    const filmDir = filmSrc ? filmSrc.slice(0, filmSrc.lastIndexOf("/") + 1) : "./";
+    const filmDir = filmDirParam || (filmSrc ? filmSrc.slice(0, filmSrc.lastIndexOf("/") + 1) : "./");
     const studio = VibeKit.createStudio3D(glCanvas, { width: W, height: H });
     const ctx = {
       W,

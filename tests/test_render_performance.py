@@ -153,8 +153,40 @@ class RenderPerformanceTest(unittest.TestCase):
     def test_dom_cache_and_stage_fg_consistency(self) -> None:
         with tempfile.TemporaryDirectory(prefix="koubo_perf_dom_") as td:
             proj = Path(td)
+            (proj / "scenes.js").write_text(
+                """
+                window.KouboCanvas.defineScene("free_sandwich_demo", function (ctx) {
+                  const p = ctx.math.easeOutCubic(ctx.math.clamp(ctx.localT / 0.5, 0, 1));
+                  if (ctx.pass === "stage_fg") {
+                    const mb = ctx.mediaBox || { x1: 340, y0: 60 };
+                    return ctx.el("div", {
+                      style: {
+                        position: "absolute", left: (mb.x1 + 20) + "px", top: mb.y0 + "px",
+                        padding: "14px 20px", borderRadius: "12px", background: "#111827",
+                        color: "#F8FAFC", fontSize: "24px", fontWeight: "700",
+                        opacity: p.toFixed(3),
+                      },
+                      text: ctx.data.title || "稳定展示期一致",
+                    });
+                  }
+                  const dx = ((1 - p) * 160).toFixed(1);
+                  return ctx.el("div", {
+                    style: {
+                      position: "absolute", inset: "0", background: "#F5F2EB",
+                    }
+                  }, ctx.el("div", {
+                    style: {
+                      position: "absolute", left: "380px", top: "90px", width: "200px", height: "160px",
+                      background: "#1E293B", borderRadius: "16px",
+                      transform: `translateX(${dx}px)`,
+                    }
+                  }));
+                });
+                """,
+                encoding="utf-8",
+            )
             sb = {
-                "meta": {"width": 640, "height": 360, "fps": 30, "aesthetic": "saas_violet", "chrome": "none"},
+                "meta": {"width": 640, "height": 360, "fps": 30},
                 "chapters": [{"name": "测试", "start": 0.0}],
                 "_media_layout": {
                     "c1": {
@@ -168,17 +200,12 @@ class RenderPerformanceTest(unittest.TestCase):
                 },
                 "scenes": [
                     {
+                        "id": "s1",
+                        "renderer": "free_sandwich_demo",
                         "start": 0.0,
                         "end": 3.0,
-                        "theme": "light",
                         "layer": "media_sandwich",
-                        "template": "framed_media_callout",
-                        "data": {
-                            "clip_id": "c1",
-                            "variant": "outer_editorial",
-                            "pills": [{"text": "核心胶囊", "at": 0.1}],
-                            "outer": {"side": "right", "title_parts": [{"t": "稳定展示期一致"}]},
-                        },
+                        "data": {"title": "稳定展示期一致"},
                     }
                 ],
             }

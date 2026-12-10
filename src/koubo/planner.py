@@ -14,9 +14,7 @@ from typing import Any
 
 from .compose import _apply_subtitle_overrides
 from .config import resolve_canvas_size
-from .matcher import STAGE_EFFECT_CATALOG, analyze_content_slots
-
-_EFFECT_TITLE_MAP: dict[str, str] = {item["id"]: item["title"] for item in STAGE_EFFECT_CATALOG}
+from .matcher import analyze_content_slots
 
 
 def _fmt_tc(sec: float) -> str:
@@ -132,6 +130,7 @@ def build_storyboard_plan(
     sb_path = proj / "storyboard.json"
     sub_path = proj / "subtitles.json"
     match_path = proj / "content_match_plan.json"
+    resolved_ep_path = proj / "edit_plan.resolved.json"
 
     subtitles: list[dict[str, Any]] = []
     if sub_path.is_file():
@@ -141,7 +140,7 @@ def build_storyboard_plan(
     source_mode = "draft_from_transcript"
     meta_summary: dict[str, Any] = {
         "aspect": aspect or "16:9",
-        "aesthetic": aesthetic or "saas_violet",
+        "art_direction": aesthetic or "自由原创画布（按文案与素材现场设计）",
         "pacing": pacing,
         "no_presenter": False,
     }
@@ -156,12 +155,12 @@ def build_storyboard_plan(
         meta_summary = {
             "aspect": "9:16" if is_portrait else "16:9",
             "resolution": f"{cw}x{ch}",
-            "aesthetic": str(meta.get("aesthetic", "saas_violet")),
+            "art_direction": str(meta.get("art_direction") or meta.get("visual_direction") or "自由原创画布"),
             "editing_style": str(meta.get("editing_style") or ""),
             "pacing": str(audio_cfg.get("sfx_policy", pacing)),
             "no_presenter": bool(meta.get("no_presenter", False)),
             "brand": str(meta.get("brand", "")),
-            "subtitle_style": str((meta.get("subtitle") or {}).get("style") or meta.get("subtitle_style") or "pill"),
+            "subtitle_style": str((meta.get("subtitle") or {}).get("style") or meta.get("subtitle_style") or "capsule_dark"),
         }
         no_edit_notes = meta.get("no_edit") if isinstance(meta.get("no_edit"), list) else []
         person_kfs = sorted(sb.get("person") or [], key=lambda x: float(x.get("t", 0.0)))
@@ -173,9 +172,16 @@ def build_storyboard_plan(
             st = float(sc.get("start", 0.0))
             ed = float(sc.get("end", st))
             mid = (st + ed) * 0.5
-            tpl = str(sc.get("template", "scene"))
-            tpl_title = _EFFECT_TITLE_MAP.get(tpl, tpl)
-            theme = str(sc.get("theme", "light"))
+            scene_key = str(
+                sc.get("renderer")
+                or sc.get("scene")
+                or sc.get("id")
+                or sc.get("html")
+                or sc.get("html_src")
+                or sc.get("template")
+                or f"scene_{idx:02d}"
+            ).strip()
+            scene_desc = str(sc.get("visual_brief") or sc.get("title") or scene_key).strip()
             person_desc = "纯混剪无出镜" if meta_summary["no_presenter"] else _person_mode_at(person_kfs, mid)
             clip_tags = _clips_in_range(media_clips, st, ed)
             sfx_tags = _sfx_in_range(sfx_cues, st, ed)
@@ -195,13 +201,6 @@ def build_storyboard_plan(
             if editorial_bits:
                 editorial_str = " · ".join(editorial_bits)
                 visual_note = f"{visual_note} | {editorial_str}" if visual_note else editorial_str
-            alts = sc.get("alternatives") if isinstance(sc.get("alternatives"), list) else []
-            alt_labels = [
-                str(a.get("title") or a.get("template") or a) if isinstance(a, dict) else str(a)
-                for a in alts[:2]
-            ]
-            if alt_labels:
-                visual_note = (f"{visual_note} | " if visual_note else "") + f"备选：{' / '.join(alt_labels)}"
 
             rows.append(
                 {
@@ -213,12 +212,10 @@ def build_storyboard_plan(
                     "anchor_word": anchor_word,
                     "sentence_type": sentence_type,
                     "why": why_note,
-                    "alternatives": alts[:2],
                     "person": person_desc,
                     "media": clip_tags,
-                    "template": tpl,
-                    "template_title": tpl_title,
-                    "theme": theme,
+                    "scene": scene_key,
+                    "scene_title": scene_desc,
                     "visual_note": visual_note,
                     "sfx": sfx_tags,
                 }
@@ -226,7 +223,63 @@ def build_storyboard_plan(
     else:
         no_edit_notes = []
         slots: list[dict[str, Any]] = []
-        if match_path.is_file():
+        if resolved_ep_path.is_file():
+            source_mode = "edit_plan_resolved"
+            ep_data = json.loads(resolved_ep_path.read_text(encoding="utf-8"))
+            ep_style = str(ep_data.get("style") or "").strip()
+            if ep_style:
+                meta_summary["editing_style"] = ep_style
+            no_edit_notes = ep_data.get("no_edit") if isinstance(ep_data.get("no_edit"), list) else []
+            ep_dur = float(ep_data.get("duration") or 0.0)
+            ep_events = [
+                e for e in (ep_data.get("events") or [])
+                if isinstance(e, dict) and str(e.get("layer") or "base") != "sound"
+            ]
+            base_events = [e for e in ep_events if str(e.get("layer") or "base") == "base"] or ep_events
+            base_events.sort(key=lambda x: float(x.get("t", 0.0)))
+            for idx, ev in enumerate(base_events, start=1):
+                st = float(ev.get("t", 0.0))
+                if ev.get("end") is not None:
+                    ed = float(ev["end"])
+                elif idx < len(base_events):
+                    ed = float(base_events[idx].get("t", st + 3.0))
+                else:
+                    ed = max(st + 2.0, ep_dur)
+                scene_key = f"s{idx:02d}"
+                anchor_word = str(ev.get("at") or "").strip()
+                said_txt = str(ev.get("sentence_text") or _said_in_range(subtitles, st, ed)).strip()
+                if anchor_word and anchor_word in said_txt:
+                    said_txt = said_txt.replace(anchor_word, f"**{anchor_word}**", 1)
+                elif anchor_word:
+                    said_txt = f"{said_txt}（挂词：**{anchor_word}**）" if said_txt else f"挂词：**{anchor_word}**"
+                why_note = str(ev.get("why") or "").strip()
+                show_note = str(ev.get("show") or "").strip()
+                note_bits = [x for x in (show_note, why_note) if x]
+                sfx_hits = [
+                    str(se.get("show") or se.get("prim") or "sfx")
+                    for se in (ep_data.get("events") or [])
+                    if isinstance(se, dict)
+                    and str(se.get("layer") or "") == "sound"
+                    and st - 0.2 <= float(se.get("t", -9.0)) <= ed + 0.2
+                ]
+                rows.append(
+                    {
+                        "shot": idx,
+                        "start": round(st, 2),
+                        "end": round(max(st + 0.4, ed), 2),
+                        "duration": round(max(0.4, ed - st), 2),
+                        "said": said_txt,
+                        "anchor_word": anchor_word,
+                        "why": why_note,
+                        "person": "按剪辑计划切换",
+                        "media": [],
+                        "scene": scene_key,
+                        "scene_title": show_note or "待 AI 原创画面设计",
+                        "visual_note": " | ".join(note_bits) if note_bits else str(ev.get("prim") or "editplan"),
+                        "sfx": sfx_hits,
+                    }
+                )
+        elif match_path.is_file():
             source_mode = "content_match_plan"
             mdata = json.loads(match_path.read_text(encoding="utf-8"))
             slots = mdata.get("slots") or []
@@ -235,15 +288,15 @@ def build_storyboard_plan(
             slots = analyze_content_slots(subtitles, pacing=pacing)
         else:
             raise FileNotFoundError(
-                f"未找到 storyboard.json、content_match_plan.json 或 subtitles.json（项目: {proj}），请先运行 prep。"
+                f"未找到 storyboard.json、edit_plan.resolved.json、content_match_plan.json 或 subtitles.json（项目: {proj}），请先运行 prep。"
             )
 
         for idx, sl in enumerate(slots, start=1):
             st = float(sl.get("start", 0.0))
             ed = float(sl.get("end", st))
-            eff = sl.get("recommended_effect") or {}
-            tpl = str(eff.get("template", "saas_hero_metric"))
-            tpl_title = str(eff.get("title") or _EFFECT_TITLE_MAP.get(tpl, tpl))
+            intent = sl.get("visual_intent") or sl.get("recommended_effect") or {}
+            intent_id = str(intent.get("intent") or f"s{idx:02d}")
+            intent_brief = str(intent.get("brief") or "按本句语义自由原创构图")
             cands = sl.get("matched_candidates") or {}
             media_tags: list[str] = []
             for oh in cands.get("own_hits") or []:
@@ -256,15 +309,8 @@ def build_storyboard_plan(
             if cands.get("receipt"):
                 media_tags.append(f"网页证据: {Path(str(cands['receipt'])).name}")
 
-            person_desc = "真人立卡" if idx in (1, len(slots)) else ("侧边主讲舱" if media_tags else "真人/图文交替")
-            sfx_name = str(sl.get("recommended_sfx") or eff.get("sfx") or "")
-            eff_why = str(eff.get("why") or "").strip()
-            eff_alts = eff.get("alternatives") if isinstance(eff.get("alternatives"), list) else []
-            alt_labels = [
-                str(a.get("title") or a.get("template") or a) if isinstance(a, dict) else str(a)
-                for a in eff_alts[:2]
-            ]
-            note_bits = [x for x in (eff_why, f"备选：{' / '.join(alt_labels)}" if alt_labels else "") if x]
+            person_desc = "真人出镜" if idx in (1, len(slots)) else ("真人伴讲/侧边" if media_tags else "真人/自由画面交替")
+            sfx_name = str(sl.get("recommended_sfx") or intent.get("sfx") or "")
             rows.append(
                 {
                     "shot": idx,
@@ -274,25 +320,23 @@ def build_storyboard_plan(
                     "said": str(sl.get("text") or _said_in_range(subtitles, st, ed)),
                     "person": person_desc,
                     "media": media_tags,
-                    "template": tpl,
-                    "template_title": tpl_title,
-                    "theme": "dark" if idx % 3 == 0 else "light",
-                    "visual_note": " | ".join(note_bits) if note_bits else f"语义簇: {sl.get('cluster', 'general')}",
-                    "alternatives": eff_alts[:2],
+                    "scene": f"s{idx:02d}_{intent_id}",
+                    "scene_title": intent_brief,
+                    "visual_note": f"语义方向: {', '.join(sl.get('semantic_clusters') or ['通用'])}",
                     "sfx": [sfx_name] if sfx_name else [],
                 }
             )
 
     total_dur = round(max((r["end"] for r in rows), default=0.0), 2)
-    distinct_tpls = len({r["template"] for r in rows})
+    distinct_scenes = len({r["scene"] for r in rows})
 
     style_tag = f" | **剪辑节奏预设**：`{meta_summary['editing_style']}`" if meta_summary.get("editing_style") else ""
     md_lines = [
-        f"# 分镜确认表 · {proj.name}",
+        f"# 分镜策划表 · {proj.name}",
         "",
-        f"> **数据来源**：`{source_mode}` | **画幅**：`{meta_summary['aspect']}` | **美学母版**：`{meta_summary['aesthetic']}`{style_tag} | **节奏档位**：`{meta_summary['pacing']}` | **总镜数**：{len(rows)} 镜（使用 {distinct_tpls} 种动效组件，总时长 {total_dur:.1f}s）",
+        f"> **数据来源**：`{source_mode}` | **画幅**：`{meta_summary['aspect']}` | **美术方向**：{meta_summary['art_direction']}{style_tag} | **节奏档位**：`{meta_summary['pacing']}` | **总镜数**：{len(rows)} 镜（{distinct_scenes} 幕独立构图，总时长 {total_dur:.1f}s）",
         "",
-        "| 镜号 | 时间段 (时长) | 对应口播原话 | 人像 & 实拍素材层 | 动效组件与视觉说明 | 音效点 |",
+        "| 镜号 | 时间段 (时长) | 对应口播原话 | 人像 & 实拍素材层 | 自由画面构图与动态设想 | 音效点 |",
         "| :---: | :---: | :--- | :--- | :--- | :--- |",
     ]
     for r in rows:
@@ -301,7 +345,7 @@ def build_storyboard_plan(
         if r["media"]:
             layer_parts.append("<br>".join(_esc_md(m) for m in r["media"]))
         layer_cell = "<br>".join(layer_parts)
-        fx_cell = f"`{r['template']}` ({r['theme']})<br>{_esc_md(r['template_title'])}"
+        fx_cell = f"**{_esc_md(r['scene_title'])}** (`{r['scene']}`)"
         if r["visual_note"]:
             fx_cell += f"<br>_{_esc_md(r['visual_note'])}_"
         sfx_cell = ", ".join(f"`{s}`" for s in r["sfx"]) if r["sfx"] else "留白"
@@ -336,7 +380,7 @@ def build_storyboard_plan(
         "meta": meta_summary,
         "total_duration": total_dur,
         "shots_count": len(rows),
-        "distinct_templates": distinct_tpls,
+        "distinct_scenes": distinct_scenes,
         "shots": rows,
         "plan_md_path": str(plan_md),
         "plan_json_path": str(plan_json),

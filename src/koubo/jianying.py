@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from PIL import Image
+import cv2
 
 from pyJianYingDraft import (
     AudioMaterial,
@@ -28,6 +29,7 @@ from pyJianYingDraft import (
 )
 
 from .audio import build_sfx_events, ensure_default_audio_assets, extract_mastered_voice, resolve_bgm_plan
+from .camera import normalize_camera_track
 from .compose import _apply_subtitle_overrides, _resolve_slot_center, _resolve_stage_html, export_clean_stage_video
 from .config import (
     ASSETS_AUDIO_V3_DIR,
@@ -39,8 +41,8 @@ from .config import (
     resolve_jianying_draft_dir,
 )
 from .face import load_project_face
-from .graphics import render_graphics_frames
-from .media import normalize_media_clips, prepare_broll_video_clip
+from .graphics import collect_overlay_scene_intervals, render_graphics_frames, render_stage_fg_frames
+from .media import _apply_frame_chrome, normalize_media_clips, prepare_broll_video_clip, render_photo_subpixel
 from .probe import probe_video
 
 US_PER_SEC = 1_000_000
@@ -93,8 +95,9 @@ def _export_scene_card_pngs(
     )
     try:
         for idx, (sc, frame) in enumerate(zip(scenes, gfx_iter)):
-            tpl = str(sc.get("template", "card"))
-            out_png = cards_dir / f"scene_{idx:02d}_{tpl}.png"
+            raw_lbl = str(sc.get("renderer") or sc.get("scene") or sc.get("id") or sc.get("template") or "scene").strip()
+            safe_lbl = "".join(ch if (ch.isalnum() or ch in ("_", "-")) else "_" for ch in raw_lbl)[:40] or "scene"
+            out_png = cards_dir / f"scene_{idx:02d}_{safe_lbl}.png"
             cv2.imwrite(str(out_png), frame)
             saved.append(out_png)
     finally:
@@ -370,8 +373,47 @@ def _make_broll_clip_and_mask(
     return ClipSettings(alpha=alpha, scale_x=base_scale, scale_y=base_scale, transform_x=tx, transform_y=ty), mask_cfg, base_scale
 
 
-def _ensure_jianying_compatible_image(src_path: Path, cache_dir: Path) -> Path:
-    """确保静态 B-roll 图片格式与扩展名匹配（兼容 Openverse 返回 WebP 伪装 .jpg 导致 MediaInfo 宽高为空）。"""
+def _ensure_jianying_compatible_image(
+    src_path: Path,
+    cache_dir: Path,
+    clip: dict[str, Any] | None = None,
+) -> Path:
+    """确保静态 B-roll 图片格式与扩展名匹配，并在带画框样式时预烘焙画框 PNG 供剪映高保真还原。"""
+    if clip is not None and not clip.get("preserve_alpha"):
+        fs = str(clip.get("frame", "none")).strip().lower()
+        if fs not in ("none", "auto", "glass"):
+            bx, by, bw, bh = [int(round(v)) for v in clip["box"]]
+            ix0, iy0, ix1, iy1 = [int(round(v)) for v in (clip.get("inner_xyxy") or [bx, by, bx + bw, by + bh])]
+            in_w = max(16, ix1 - ix0)
+            in_h = max(16, iy1 - iy0)
+            inner_rel = (max(0, ix0 - bx), max(0, iy0 - by), in_w, in_h)
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            sig_src = f"{src_path.resolve()}|{src_path.stat().st_mtime_ns}|{fs}|{bw}x{bh}|{inner_rel}|{clip.get('window_title','')}|{clip.get('status_badge','')}"
+            digest = hashlib.sha1(sig_src.encode("utf-8")).hexdigest()[:10]
+            out_framed = cache_dir / f"{src_path.stem}_{fs}_{digest}_framed.png"
+            if not out_framed.is_file():
+                with Image.open(src_path) as im:
+                    pil_rgb = im.convert("RGB")
+                    cp = clip.get("crop_pct") or (0.0, 0.0, 0.0, 0.0)
+                    if any(float(v) > 0.001 for v in cp):
+                        pw, ph = pil_rgb.size
+                        ct, cb, cl, cr = [max(0.0, min(0.4, float(v))) for v in cp]
+                        pil_rgb = pil_rgb.crop(
+                            (int(round(pw * cl)), int(round(ph * ct)), int(round(pw * (1.0 - cr))), int(round(ph * (1.0 - cb))))
+                        )
+                body_bgr = render_photo_subpixel(
+                    pil_rgb,
+                    in_w,
+                    in_h,
+                    elapsed_sec=0.0,
+                    rate_per_sec=0.0,
+                    focus=clip.get("kb_focus", (0.5, 0.45)),
+                    fit=str(clip.get("fit", "cover")),
+                )
+                framed_bgr = _apply_frame_chrome(body_bgr, max(16, bw), max(16, bh), inner_rel, clip)
+                cv2.imwrite(str(out_framed), framed_bgr)
+            return out_framed
+
     ext = src_path.suffix.lower()
     with Image.open(src_path) as im:
         fmt = (im.format or "").upper()
@@ -417,7 +459,7 @@ def _append_broll_layer_tracks(
         if clip["actual_kind"] == "video":
             mat_path = prepare_broll_video_clip(clip, broll_cache_dir, fps=fps)
         else:
-            mat_path = _ensure_jianying_compatible_image(src_path, broll_cache_dir)
+            mat_path = _ensure_jianying_compatible_image(src_path, broll_cache_dir, clip=clip)
 
         key = str(mat_path.resolve())
         if key not in broll_mats:
@@ -608,6 +650,31 @@ def export_jianying_draft(
         source_timerange=Timerange(0, total_us),
         volume=0.0,
     )
+    camera_cues = normalize_camera_track(storyboard)
+    for cue in camera_cues:
+        t_s = max(0.0, float(cue.get("start", 0.0)))
+        t_e = min(total_sec, float(cue.get("end", t_s)))
+        if t_e - t_s < 0.15:
+            continue
+        zoom_v = max(1.0, min(2.4, float(cue.get("zoom", 1.0))))
+        if zoom_v <= 1.01:
+            continue
+        fx, fy = cue.get("focus") or (0.5, 0.5)
+        tx = max(-(zoom_v - 1.0), min(zoom_v - 1.0, (0.5 - float(fx)) * (zoom_v - 1.0) * 2.0))
+        ty = max(-(zoom_v - 1.0), min(zoom_v - 1.0, (float(fy) - 0.5) * (zoom_v - 1.0) * 2.0))
+        in_d = min(float(cue.get("in_s", 0.28)), (t_e - t_s) * 0.4)
+        out_d = min(float(cue.get("out_s", 0.30)), (t_e - t_s) * 0.4)
+        k_points = [
+            (_sec_to_us(t_s), 1.0, 0.0, 0.0),
+            (_sec_to_us(t_s + in_d), zoom_v, tx, ty),
+            (_sec_to_us(max(t_s + in_d, t_e - out_d)), zoom_v, tx, ty),
+            (_sec_to_us(t_e), 1.0, 0.0, 0.0),
+        ]
+        for k_us, k_sc, k_x, k_y in k_points:
+            k_us = max(0, min(total_us, k_us))
+            stage_seg.add_keyframe(KeyframeProperty.uniform_scale, k_us, round(k_sc, 4))
+            stage_seg.add_keyframe(KeyframeProperty.position_x, k_us, round(k_x, 4))
+            stage_seg.add_keyframe(KeyframeProperty.position_y, k_us, round(k_y, 4))
     script.add_segment(stage_seg, t_stage)
 
     if over_stage_clips:
@@ -644,6 +711,58 @@ def export_jianying_draft(
         broll_added += _append_broll_layer_tracks(
             script, over_person_clips, "B-roll前景媒体轨", broll_cache_dir, broll_mats, cw, ch, fps, total_us
         )
+
+    # 1.5 前景透明排版轨（将 media_sandwich 夹心镜头的前景标注胶囊与外侧文案还原到 B-roll 之上）
+    _, _, media_sandwich_iv = collect_overlay_scene_intervals(storyboard, include_media_sandwich=True)
+    stage_fg_added = 0
+    if media_sandwich_iv:
+        fg_dir = assets_dir / "stage_fg"
+        fg_dir.mkdir(parents=True, exist_ok=True)
+        rep_times: list[float] = []
+        valid_ivs: list[tuple[float, float, float]] = []
+        for s_iv, e_iv in media_sandwich_iv:
+            st_c = max(0.0, float(s_iv))
+            ed_c = min(total_sec, float(e_iv))
+            if ed_c - st_c < 0.1:
+                continue
+            rep_t = round(min(ed_c - 0.08, st_c + min(1.4, (ed_c - st_c) * 0.55)), 4)
+            rep_times.append(rep_t)
+            valid_ivs.append((st_c, ed_c, rep_t))
+        if rep_times:
+            fg_map = render_stage_fg_frames(
+                storyboard,
+                rep_times,
+                media_sandwich_iv,
+                stage_html_path=stage_html_path,
+                base_dir=proj,
+            )
+            t_fg = None
+            last_fg_end_us = 0
+            for idx_fg, (st_c, ed_c, rep_t) in enumerate(valid_ivs, start=1):
+                bgra = fg_map.get(round(float(rep_t), 4))
+                if bgra is None or bgra.ndim != 3 or bgra.shape[2] != 4:
+                    continue
+                if int(bgra[:, :, 3].max()) < 4:
+                    continue
+                fg_png = fg_dir / f"fg_{idx_fg:02d}_{rep_t:.2f}s.png"
+                cv2.imwrite(str(fg_png), bgra)
+                st_us = max(last_fg_end_us, _sec_to_us(st_c))
+                ed_us = min(total_us, _sec_to_us(ed_c))
+                dur_us = ed_us - st_us
+                if dur_us < 40_000:
+                    continue
+                if t_fg is None:
+                    t_fg = script.append_track(TrackSpec(TrackType.video, name="前景排版叠层轨", mute=True))
+                fg_mat = VideoMaterial(str(fg_png), material_name=fg_png.name)
+                fg_seg = VideoSegment(
+                    fg_mat,
+                    Timerange(st_us, dur_us),
+                    source_timerange=Timerange(0, dur_us),
+                    volume=0.0,
+                )
+                script.add_segment(fg_seg, t_fg)
+                last_fg_end_us = ed_us
+                stage_fg_added += 1
 
     # 2. 文本字幕轨
     t_text = script.append_track(TrackSpec(TrackType.text, name="可编辑字幕轨"))
@@ -746,7 +865,9 @@ def export_jianying_draft(
             sfx_mats[p] = AudioMaterial(p, material_name=Path(p).name)
         mat = sfx_mats[p]
         st_us = _sec_to_us(float(ev["time"]))
-        dur_us = min(mat.duration, total_us - st_us)
+        trim_us = _sec_to_us(float(ev.get("trim_start_sec") or 0.0))
+        avail_us = max(0, mat.duration - trim_us)
+        dur_us = min(avail_us, total_us - st_us)
         if dur_us < 40_000:
             continue
 
@@ -762,7 +883,7 @@ def export_jianying_draft(
         sseg = AudioSegment(
             mat,
             Timerange(st_us, dur_us),
-            source_timerange=Timerange(0, dur_us),
+            source_timerange=Timerange(trim_us, dur_us),
             volume=round(min(0.32, float(ev["gain"])), 4),
         )
         script.add_segment(sseg, target_track)
@@ -790,6 +911,7 @@ def export_jianying_draft(
         "cards_count": len(card_pngs),
         "person_segments": len(person_segs),
         "broll_segments": broll_added,
+        "stage_fg_segments": stage_fg_added,
         "subtitle_segments": sub_count,
         "bgm_segments": bgm_segs_count,
         "sfx_segments": sfx_added,

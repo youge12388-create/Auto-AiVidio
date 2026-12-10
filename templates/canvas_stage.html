@@ -1,0 +1,529 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Koubo Free Canvas Stage</title>
+<style>
+  @font-face {
+    font-family: "KouboSans";
+    src: local("PingFang SC Semibold"), local("Microsoft YaHei Bold"), local("Noto Sans CJK SC Bold"), local("Microsoft YaHei"), url("file:///C:/Windows/Fonts/msyhbd.ttc");
+    font-weight: 700;
+  }
+  @font-face {
+    font-family: "KouboSans";
+    src: local("PingFang SC"), local("Microsoft YaHei"), local("Noto Sans CJK SC"), url("file:///C:/Windows/Fonts/msyh.ttc");
+    font-weight: 400;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html, body {
+    width: 1920px;
+    height: 1080px;
+    overflow: hidden;
+    background: transparent;
+    font-family: "KouboSans", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  #stage {
+    position: relative;
+    width: 1920px;
+    height: 1080px;
+    overflow: hidden;
+    background: transparent;
+  }
+
+  #backdrop-layer,
+  #scenes-layer,
+  #html-scenes-layer,
+  #overlay-layer {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+  }
+
+  #backdrop-layer    { z-index: 1; }
+  #scenes-layer      { z-index: 10; }
+  #html-scenes-layer { z-index: 12; pointer-events: none; }
+  #overlay-layer     { z-index: 30; pointer-events: none; }
+
+  .koubo-html-host {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    display: none;
+  }
+
+  .koubo-free-scene {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+  }
+
+  .koubo-html-frame {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    border: 0;
+    background: transparent;
+    display: block;
+    pointer-events: none;
+  }
+
+  html.koubo-bg-transparent,
+  html.koubo-bg-transparent body,
+  html.koubo-bg-transparent #stage {
+    background: transparent !important;
+  }
+</style>
+<script src="./vendor/three.min.js"></script>
+<script src="./vendor/lottie.min.js"></script>
+<script src="./canvas_kit.js"></script>
+<script src="./lottie_plugin.js"></script>
+</head>
+<body>
+<div id="stage">
+  <div id="backdrop-layer"></div>
+  <main id="scenes-layer"></main>
+  <div id="html-scenes-layer"></div>
+  <div id="overlay-layer"></div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  const KC = window.KouboCanvas;
+  const M = KC.math;
+  const _iframeCache = new Map();
+  let SB = { meta: {}, chapters: [], scenes: [] };
+
+  window.__kouboErrors = [];
+  function recordError(tag, err) {
+    const msg = `${tag}: ${err && err.stack ? err.stack : String(err)}`;
+    window.__kouboErrors.push(msg);
+    if (window.__kouboErrors.length > 50) window.__kouboErrors.shift();
+    try { console.error(msg); } catch (_) {}
+  }
+
+  function applyViewportSize(w, h) {
+    const width = Math.max(1, Number(w) || 1920);
+    const height = Math.max(1, Number(h) || 1080);
+    KC.setStageSize(width, height);
+    document.documentElement.style.width = width + "px";
+    document.documentElement.style.height = height + "px";
+    document.body.style.width = width + "px";
+    document.body.style.height = height + "px";
+    const stage = document.getElementById("stage");
+    if (stage) {
+      stage.style.width = width + "px";
+      stage.style.height = height + "px";
+    }
+    document.documentElement.dataset.aspect = height > width ? "9:16" : "16:9";
+  }
+
+  function resolveSceneRenderer(sc) {
+    if (!sc || typeof sc !== "object") return { key: "", fn: null };
+    const candidates = [sc.renderer, sc.scene, sc.template, sc.id];
+    for (let i = 0; i < candidates.length; i++) {
+      const k = String(candidates[i] || "").trim();
+      if (!k) continue;
+      const fn = KC.getSceneRenderer(k);
+      if (fn) return { key: k, fn };
+    }
+    return { key: String(sc.renderer || sc.scene || sc.id || sc.template || "").trim(), fn: null };
+  }
+
+  function makeContext(sc, t, extra) {
+    const sz = KC.getStageSize();
+    const start = Number(sc ? sc.start : 0) || 0;
+    const end = Number(sc ? sc.end : start + 1) || (start + 1);
+    const duration = Math.max(0.001, end - start);
+    const localT = t - start;
+    const progress = M.clamp(localT / duration, 0, 1);
+    const pass = KC.getDepthPass();
+    const isTransparent =
+      document.documentElement.classList.contains("koubo-bg-transparent") ||
+      pass === "stage_fg" ||
+      pass === "back" ||
+      pass === "front";
+    const mediaBox = sc && sc.media_clip_id
+      ? KC.getMediaBox(t, sc.media_clip_id)
+      : KC.getMediaBox(t);
+
+    return Object.assign(
+      {
+        t,
+        localT,
+        start,
+        end,
+        duration,
+        progress,
+        fps: Number((SB.meta && SB.meta.fps) || 30),
+        width: sz.w,
+        height: sz.h,
+        isPortrait: sz.isPortrait,
+        scene: sc || null,
+        data: (sc && sc.data) || {},
+        meta: SB.meta || {},
+        storyboard: SB,
+        pass,
+        isTransparent,
+        mediaBox,
+        safeArea: KC.getSafeArea(),
+        math: M,
+        el: KC.el,
+        svg: KC.svg,
+        resolveAsset: KC.resolveAsset,
+        getVideoFrame: KC.getStageVideoFrame,
+        lottie: KC.lottie,
+      },
+      extra || {}
+    );
+  }
+
+  function _getOrCreateHtmlIframe(key, htmlSrc, htmlCode) {
+    const hit = _iframeCache.get(key);
+    if (hit && hit.src === htmlSrc && hit.code === htmlCode) return hit;
+    if (hit && hit.host && hit.host.parentNode) {
+      hit.host.parentNode.removeChild(hit.host);
+    }
+    const host = document.createElement("div");
+    host.className = "koubo-html-host";
+    const iframe = document.createElement("iframe");
+    iframe.className = "koubo-html-frame";
+    iframe.setAttribute("allowtransparency", "true");
+    host.appendChild(iframe);
+    const entry = {
+      src: htmlSrc,
+      code: htmlCode,
+      host,
+      iframe,
+      loaded: false,
+      readyPromise: null,
+    };
+    entry.readyPromise = new Promise((resolve) => {
+      iframe.addEventListener("load", () => {
+        entry.loaded = true;
+        resolve();
+      }, { once: true });
+    });
+    const htmlLayer = document.getElementById("html-scenes-layer");
+    if (htmlLayer) htmlLayer.appendChild(host);
+    if (htmlCode) {
+      iframe.srcdoc = htmlCode;
+    } else if (htmlSrc) {
+      iframe.src = KC.resolveAsset(htmlSrc);
+    }
+    _iframeCache.set(key, entry);
+    return entry;
+  }
+
+  function _stepIframeEntry(entry, ctx) {
+    if (!entry || !entry.iframe || !entry.loaded) return;
+    try {
+      const cw = entry.iframe.contentWindow;
+      if (!cw) return;
+      if (typeof cw.renderScene === "function") {
+        cw.renderScene(ctx);
+      } else if (typeof cw.renderAt === "function") {
+        cw.renderAt(ctx.localT, ctx.t, ctx.scene, ctx);
+      } else if (typeof cw.seekTo === "function") {
+        cw.seekTo(ctx.localT);
+      } else if (typeof cw.setTime === "function") {
+        cw.setTime(ctx.localT);
+      }
+    } catch (err) {
+      recordError("iframe.render", err);
+    }
+  }
+
+  function _htmlSceneCode(sc) {
+    if (typeof sc._inlined_html === "string" && sc._inlined_html.trim()) return sc._inlined_html;
+    if (typeof sc.html_code === "string" && sc.html_code.trim()) return sc.html_code;
+    return "";
+  }
+
+  function renderSingleScene(sc, t, index) {
+    const ctx = makeContext(sc, t, { index });
+
+    // 1. 单幕独立 HTML 文件或内联 HTML（原地留在 #html-scenes-layer 绝不搬运 DOM，防止 iframe 重载）
+    const htmlSrc = String(sc.html || sc.html_src || "").trim();
+    const htmlCode = _htmlSceneCode(sc);
+    if (htmlSrc || htmlCode) {
+      const fKey = `html:${sc.id || index}:${htmlSrc || "inline"}`;
+      const entry = _getOrCreateHtmlIframe(fKey, htmlSrc, htmlCode);
+      entry.host.style.display = "block";
+      _stepIframeEntry(entry, ctx);
+      return null;
+    }
+
+    // 2. 项目 scenes.js / custom_stage.js 注册的自由渲染器
+    const resolved = resolveSceneRenderer(sc);
+    const key = resolved.key;
+    const fn = resolved.fn;
+    if (!fn) return null;
+
+    const host = document.createElement("div");
+    host.className = "koubo-free-scene";
+    host.dataset.sceneKey = key;
+    try {
+      // 兼容两种函数签名：新版 fn(ctx) 或旧版扩展 fn(scene, t, ctx)
+      const out = fn.length >= 2 ? fn(sc, t, ctx) : fn(Object.assign(ctx, { root: host }));
+      if (out instanceof Node) {
+        if (out !== host) host.appendChild(out);
+      } else if (typeof out === "string" && out.trim()) {
+        host.innerHTML = out;
+      }
+      return host;
+    } catch (err) {
+      recordError(`scene[${key}]`, err);
+      return host;
+    }
+  }
+
+  function applyCameraMotion(sc, node, t) {
+    const cmRaw = sc.camera_motion;
+    if (!cmRaw || cmRaw === "none") return node;
+    const cmObj = typeof cmRaw === "object" ? cmRaw : { kind: String(cmRaw) };
+    const cmKind = String(cmObj.kind || "none").trim().toLowerCase();
+    if (!cmKind || cmKind === "none") return node;
+
+    const sStart = Number(sc.start || 0);
+    const sDur = Math.max(0.2, Number(sc.end || sStart + 1) - sStart);
+    const u = M.clamp((t - sStart) / sDur, 0, 1);
+    const outCubic = M.easeOutCubic(u);
+    const inOutCubic = M.easeInOutCubic(u);
+    let camSc = 1.0;
+
+    if (cmKind === "push_in") {
+      const f = Number.isFinite(Number(cmObj.from)) ? Number(cmObj.from) : 0.96;
+      const to = Number.isFinite(Number(cmObj.to)) ? Number(cmObj.to) : 1.06;
+      camSc = M.lerp(f, to, outCubic);
+    } else if (cmKind === "pull_out") {
+      const f = Number.isFinite(Number(cmObj.from)) ? Number(cmObj.from) : 1.08;
+      const to = Number.isFinite(Number(cmObj.to)) ? Number(cmObj.to) : 0.99;
+      camSc = M.lerp(f, to, inOutCubic);
+    } else if (cmKind === "settle_push") {
+      const uSettle = M.clamp(u / 0.24, 0, 1);
+      const drop = 1.0 + 0.10 * (1 - M.easeOutQuart(uSettle));
+      const creep = 1.0 + 0.08 * inOutCubic;
+      camSc = drop * creep;
+    } else if (cmKind === "macro_focus") {
+      const f = Number.isFinite(Number(cmObj.from)) ? Number(cmObj.from) : 0.98;
+      const to = Number.isFinite(Number(cmObj.to)) ? Number(cmObj.to) : 1.13;
+      camSc = M.lerp(f, to, inOutCubic);
+    }
+
+    if (Math.abs(camSc - 1.0) <= 0.0005) return node;
+    const camWrap = document.createElement("div");
+    camWrap.className = "koubo-scene-cam";
+    const orig = Array.isArray(cmObj.origin) && cmObj.origin.length === 2
+      ? `${(Number(cmObj.origin[0]) * 100).toFixed(1)}% ${(Number(cmObj.origin[1]) * 100).toFixed(1)}%`
+      : "50% 50%";
+    camWrap.style.cssText = `position:absolute;inset:0;transform-origin:${orig};overflow:hidden;transform:scale(${camSc.toFixed(4)});`;
+    camWrap.appendChild(node);
+    return camWrap;
+  }
+
+  function applyEnterTransition(sc, node, t) {
+    const tr = sc.enter_transition;
+    if (!tr || typeof tr !== "object" || !tr.kind) return node;
+    const kind = String(tr.kind).trim().toLowerCase();
+    const durSec = Math.max(0.05, (Number(tr.dur_ms) || 380) / 1000);
+    if (t < sc.start || t >= sc.start + durSec) return node;
+
+    const u = M.clamp((t - sc.start) / durSec, 0, 1);
+    const sz = KC.getStageSize();
+    const host = document.createElement("div");
+    host.className = `koubo-tr-host koubo-tr-${kind}`;
+    host.style.cssText = "position:absolute;inset:0;overflow:hidden;";
+    host.appendChild(node);
+
+    if (kind === "fade") {
+      host.style.opacity = M.easeOutCubic(u).toFixed(3);
+    } else if (kind === "radial_wipe") {
+      const p = M.cubicBezier(0.4, 0, 0.2, 1, u);
+      const ox = (Array.isArray(tr.origin) && tr.origin.length >= 1 ? Number(tr.origin[0]) : 0.5) * 100;
+      const oy = (Array.isArray(tr.origin) && tr.origin.length >= 2 ? Number(tr.origin[1]) : 0.5) * 100;
+      host.style.clipPath = `circle(${(p * 150).toFixed(2)}% at ${ox.toFixed(2)}% ${oy.toFixed(2)}%)`;
+    } else if (kind === "curtain_up") {
+      const p = M.easeInOutCubic(u);
+      host.style.clipPath = `inset(${((1 - p) * 100).toFixed(2)}% 0 0 0)`;
+    } else if (kind === "camera_pan") {
+      const p = M.easeInOutCubic(u);
+      const dir = String(tr.dir || "left").toLowerCase();
+      const dx = dir === "right" ? -sz.w * (1 - p) : (dir === "left" ? sz.w * (1 - p) : 0);
+      const dy = dir === "down" ? -sz.h * (1 - p) : (dir === "up" ? sz.h * (1 - p) : 0);
+      host.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0)`;
+    } else if (kind === "shared_zoom" || kind === "shared_morph") {
+      const p = M.easeInOutCubic(u);
+      host.style.opacity = p.toFixed(3);
+      host.style.transform = `scale(${(0.92 + 0.08 * p).toFixed(4)})`;
+    }
+    return host;
+  }
+
+  window.loadStoryboard = function (sb) {
+    SB = sb && typeof sb === "object" ? sb : { meta: {}, chapters: [], scenes: [] };
+    KC._setStoryboard(SB);
+    const meta = SB.meta || {};
+    applyViewportSize(meta.width || 1920, meta.height || 1080);
+
+    // 预加载单幕独立 HTML iframe，避免首帧白屏
+    const scenes = Array.isArray(SB.scenes) ? SB.scenes : [];
+    for (let i = 0; i < scenes.length; i++) {
+      const sc = scenes[i];
+      if (!sc || typeof sc !== "object") continue;
+      const htmlSrc = String(sc.html || sc.html_src || "").trim();
+      const htmlCode = _htmlSceneCode(sc);
+      if (htmlSrc || htmlCode) {
+        _getOrCreateHtmlIframe(`html:${sc.id || i}:${htmlSrc || "inline"}`, htmlSrc, htmlCode);
+      }
+    }
+  };
+
+  window.__kouboWaitReady = async function () {
+    const waiters = [];
+    for (const entry of _iframeCache.values()) {
+      if (entry && entry.readyPromise && !entry.loaded) {
+        waiters.push(entry.readyPromise);
+      }
+    }
+    if (waiters.length) {
+      await Promise.all(waiters);
+    }
+  };
+
+  window.renderAt = function (t) {
+    const backdropLayer = document.getElementById("backdrop-layer");
+    const scenesLayer = document.getElementById("scenes-layer");
+    const overlayLayer = document.getElementById("overlay-layer");
+    const pass = KC.getDepthPass();
+    const isTransparent =
+      document.documentElement.classList.contains("koubo-bg-transparent") ||
+      pass === "stage_fg" ||
+      pass === "back" ||
+      pass === "front";
+
+    // 若 AI 使用全局接管渲染器，直接交由其掌控整个画布
+    const fullFrameFn = KC.getFrameRenderer();
+    if (fullFrameFn) {
+      const ctx = makeContext(null, t, {
+        backdropLayer,
+        scenesLayer,
+        overlayLayer,
+        root: scenesLayer,
+      });
+      try {
+        const res = fullFrameFn(t, ctx);
+        if (res instanceof Node && res !== scenesLayer) {
+          scenesLayer.replaceChildren(res);
+        }
+      } catch (err) {
+        recordError("frameRenderer", err);
+      }
+      return;
+    }
+
+    // 1. 可选自由全局动态背景（透明通道自动跳过，除非项目显式自控）
+    const bgFn = KC.getBackdropRenderer();
+    if (backdropLayer) {
+      if (bgFn && !isTransparent) {
+        try {
+          const bgCtx = makeContext(null, t, { root: backdropLayer });
+          const bgOut = bgFn(bgCtx);
+          if (bgOut instanceof Node && bgOut !== backdropLayer) {
+            backdropLayer.replaceChildren(bgOut);
+          } else if (bgOut === null) {
+            backdropLayer.replaceChildren();
+          }
+        } catch (err) {
+          recordError("backdrop", err);
+        }
+      } else {
+        backdropLayer.replaceChildren();
+      }
+    }
+
+    // 2. 逐幕自由画面渲染
+    const allScenes = Array.isArray(SB.scenes) ? SB.scenes : [];
+    const activeScenes = allScenes.filter((s) => s && t >= Number(s.start || 0) && t <= Number(s.end || 0));
+    const activeNodes = [];
+
+    // 先隐藏所有独立 HTML 场景宿主（原地保留 DOM，绝不搬运卸载）
+    for (const entry of _iframeCache.values()) {
+      if (entry && entry.host) {
+        entry.host.style.display = "none";
+      }
+    }
+
+    for (let i = 0; i < activeScenes.length; i++) {
+      const sc = activeScenes[i];
+      const node = renderSingleScene(sc, t, i);
+      if (!node) continue;
+
+      if (Array.isArray(sc.lottie_overlays) && sc.lottie_overlays.length && window.KouboLottie) {
+        for (let li = 0; li < sc.lottie_overlays.length; li++) {
+          const ov = sc.lottie_overlays[li];
+          const ovKey = `ov:${sc.id || i}:${li}:${(ov && (ov.id || ov.src)) || "inline"}`;
+          const ovEl = window.KouboLottie.buildOverlayElement(ov, sc.start, t, ovKey);
+          if (ovEl) node.appendChild(ovEl);
+        }
+      }
+
+      const withCam = applyCameraMotion(sc, node, t);
+      const withTr = applyEnterTransition(sc, withCam, t);
+      activeNodes.push(withTr);
+    }
+
+    if (scenesLayer) {
+      scenesLayer.replaceChildren(...activeNodes);
+    }
+
+    // 3. 可选自由全局前景层（由 AI 自由决定是否绘制）
+    const ovFn = KC.getOverlayRenderer();
+    if (overlayLayer) {
+      if (ovFn) {
+        try {
+          const ovCtx = makeContext(activeScenes[activeScenes.length - 1] || null, t, {
+            activeScenes,
+            root: overlayLayer,
+          });
+          const ovOut = ovFn(ovCtx);
+          if (ovOut instanceof Node && ovOut !== overlayLayer) {
+            overlayLayer.replaceChildren(ovOut);
+          } else if (ovOut === null) {
+            overlayLayer.replaceChildren();
+          }
+        } catch (err) {
+          recordError("overlay", err);
+        }
+      } else {
+        overlayLayer.replaceChildren();
+      }
+    }
+  };
+
+  window.addEventListener("message", function (ev) {
+    const msg = ev && ev.data;
+    if (!msg || typeof msg !== "object") return;
+    if (msg.type === "koubo:load" && msg.storyboard) {
+      window.loadStoryboard(msg.storyboard);
+    } else if (msg.type === "koubo:renderAt" && typeof msg.t === "number") {
+      window.renderAt(msg.t);
+    } else if (msg.type === "koubo:transparent") {
+      document.documentElement.classList.toggle("koubo-bg-transparent", Boolean(msg.enabled));
+    }
+  });
+})();
+</script>
+</body>
+</html>

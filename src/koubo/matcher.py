@@ -1,4 +1,4 @@
-"""按口播视频内容语义自动拆解、自有素材优先匹配与全量可组合动效原语/音效智能适配模块。"""
+"""按口播视频内容语义自动拆解、自有素材优先匹配与自由画面视觉意图/音效建议模块。"""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ from typing import Any
 
 from .audio import get_custom_audio_summary
 from .media import IMAGE_EXTS, VIDEO_EXTS
-from .primitives import load_primitive_usage_history, rank_primitives_for_slot
 from .receipts import capture_topic_receipt
 from .sfx import get_sfx_sources_status, resolve_motion_cue_query
 from .stock import (
@@ -22,84 +21,10 @@ from .stock import (
     seed_local_library_from_workspace,
 )
 
-# 开箱即用动态舞台特效原语全景目录（含语义分类与适用场景；按品类与配方加权，不锁死单一母版）
-STAGE_EFFECT_CATALOG: list[dict[str, Any]] = [
-    # --- 0. 5 轴可组合核心语法原语（7 套 · 全令牌驱动，亮暗双极性自适应） ---
-    {"id": "kinetic_stamp_pop", "category": "grammar", "title": "语素分组盖章弹簧动效字与数字滚动", "fit": ["hook", "emphasis", "statement", "number"]},
-    {"id": "card_stack_3d", "category": "grammar", "title": "3D 轴测磨砂玻璃叠层与浮动图例", "fit": ["architecture", "layers", "workflow", "stack"]},
-    {"id": "card_flip_reveal", "category": "grammar", "title": "真 3D 双面翻牌揭示（文字→画面与角标）", "fit": ["myth", "reversal", "compare", "reveal"]},
-    {"id": "framed_media_callout", "category": "grammar", "title": "自适应画框媒体伴讲与内外多级排版", "fit": ["evidence", "media", "showcase", "demo"]},
-    {"id": "parallax_wall_hero", "category": "grammar", "title": "斜向视差卡片墙钩子与倾斜 KPI 看板", "fit": ["hook", "gallery", "multi_media", "growth"]},
-    {"id": "timeline_graph_flow", "category": "grammar", "title": "时间轴/刻度图谱/节点树/流向弧与路径对比", "fit": ["history", "framework", "workflow", "roadmap"]},
-    {"id": "asymmetric_focus_morph", "category": "grammar", "title": "双卡/三卡不对称焦点宽幅形变对比", "fit": ["compare", "tradeoff", "options", "ranking"]},
-    # --- S. 极简 SaaS 组件（6 套 · 与其他品类平等竞争） ---
-    {"id": "saas_hero_metric", "category": "saas_premium", "title": "白紫 SaaS 极致留白巨物数字宣言页", "fit": ["hook", "number", "brand", "statement"]},
-    {"id": "saas_compare_flow", "category": "saas_premium", "title": "白紫 SaaS 左右范式演进对比流转卡", "fit": ["compare", "before_after", "upgrade", "myth"]},
-    {"id": "saas_receipt_verdict", "category": "saas_premium", "title": "白紫 SaaS 实测清单一览小票与巨字定论", "fit": ["summary", "verdict", "list", "roi"]},
-    {"id": "saas_sidebar_showcase", "category": "saas_premium", "title": "暗场侧边高对比互动目录与实拍双卡展陈", "fit": ["multi_entity", "showcase", "workflow", "cases"]},
-    {"id": "saas_curve_flow", "category": "saas_premium", "title": "纯白贝塞尔曲线悬浮节点自动化工作流", "fit": ["workflow", "automation", "steps", "agent"]},
-    {"id": "saas_window_stage", "category": "saas_premium", "title": "左文巨字 + 右侧高定 macOS 实时执行窗口", "fit": ["software", "agent", "web", "plugin"]},
-    # --- A. 人物伴讲与开场/章节仪式（5 套） ---
-    {"id": "person_callout", "category": "presenter", "title": "真人立卡大字呼出", "fit": ["hook", "cta", "question"]},
-    {"id": "floating_wing_badges", "category": "presenter", "title": "真人伴讲侧翼毛玻璃胶囊群", "fit": ["talking", "points", "hook"]},
-    {"id": "chapter_bumper", "category": "transition", "title": "全屏撞色章节扉页", "fit": ["chapter"]},
-    {"id": "kinetic_hero", "category": "typography", "title": "暗场高冲击动态宣言海报", "fit": ["statement", "summary"]},
-    {"id": "kinetic_typo_stomp", "category": "typography", "title": "节拍重音巨字弹簧砸屏", "fit": ["emphasis", "hook", "fast"]},
-    # --- B. 3D 空间与粒子/光束/纸面物理（10 套） ---
-    {"id": "orbit_3d_ring", "category": "spatial_3d", "title": "3D 环形轨道实景卡片旋转", "fit": ["multi_entity", "showcase"]},
-    {"id": "scroll_converge", "category": "spatial_3d", "title": "多路信息流向心汇聚核心", "fit": ["converge", "summary"]},
-    {"id": "stage_wall_3d", "category": "spatial_3d", "title": "3D 纵深多屏曲面展陈墙", "fit": ["gallery", "multi_entity"]},
-    {"id": "particle_converge", "category": "spatial_3d", "title": "星云粒子聚合成巨型数字", "fit": ["number", "scale"]},
-    {"id": "deck_shuffle_3d", "category": "spatial_3d", "title": "3D 扑克扇形展开与王牌翻转", "fit": ["options", "trump_card"]},
-    {"id": "beam_hub_matrix", "category": "spatial_3d", "title": "中枢全息光束连接矩阵", "fit": ["architecture", "ecosystem"]},
-    {"id": "paper_balance_scale", "category": "spatial_3d", "title": "纸面透视阻尼天平摇摆对比", "fit": ["compare", "tradeoff"]},
-    {"id": "sticker_relay_handoff", "category": "spatial_3d", "title": "鲜色贴纸抛物线接力传递", "fit": ["workflow", "handoff"]},
-    {"id": "masonry_media_collage", "category": "spatial_3d", "title": "多素材瀑布流立体拼贴快切墙", "fit": ["multi_media", "evidence"]},
-    {"id": "spotlight_x_ray", "category": "spatial_3d", "title": "暗场聚光灯探照寻踪揭秘", "fit": ["reveal", "secret"]},
-    # --- C. 拟真软件界面、终端、手机与文档实操（8 套） ---
-    {"id": "browser_agent", "category": "ui_sim", "title": "外置浏览器光标自动接管看板", "fit": ["web", "agent", "software"]},
-    {"id": "social_feed_sim", "category": "ui_sim", "title": "社媒图文帖与评论私信秒回模拟", "fit": ["social", "operation"]},
-    {"id": "radar_to_sheet", "category": "ui_sim", "title": "雷达扫描采集并自动入库填表", "fit": ["data_collect", "spreadsheet"]},
-    {"id": "console_hud_telemetry", "category": "ui_sim", "title": "深色科技仪器台示波遥测面板", "fit": ["tech", "monitoring", "hardware"]},
-    {"id": "terminal_code_matrix", "category": "ui_sim", "title": "黑客终端实时敲代码与执行通过", "fit": ["code", "cli", "automation"]},
-    {"id": "highlighter_doc_extract", "category": "ui_sim", "title": "拟真报告荧光笔横扫划重点提取", "fit": ["document", "policy", "paper"]},
-    {"id": "phone_mockup_reels", "category": "ui_sim", "title": "立体微倾手机壳短视频交互框", "fit": ["mobile", "app", "video"]},
-    {"id": "danmaku_barrage_storm", "category": "ui_sim", "title": "高密度痛点弹幕风暴与破屏反转", "fit": ["pain_points", "crowd", "myth"]},
-    # --- D. 破立反转、警示盖章与前后对比（6 套） ---
-    {"id": "myth_buster", "category": "contrast", "title": "破立三段式红线划除与霓虹定论", "fit": ["myth", "reversal"]},
-    {"id": "speed_race", "category": "contrast", "title": "人工慢速与 AI 极速双轨进度碾压", "fit": ["efficiency", "speed", "compare"]},
-    {"id": "before_after_wipe", "category": "contrast", "title": "前后状态发光分割线动态横扫", "fit": ["before_after", "compare"]},
-    {"id": "glitch_cyber_alert", "category": "contrast", "title": "赛博色差故障抖动红灯风险警报", "fit": ["warning", "risk", "pain_points"]},
-    {"id": "stamp_verdict_seal", "category": "contrast", "title": "重磅结论巨型印章砸屏盖章定性", "fit": ["verdict", "conclusion"]},
-    {"id": "compare", "category": "contrast", "title": "旧模式与新模式双栏对决卡", "fit": ["compare"]},
-    # --- E. 数据推演、图表增长与结构模型（8 套） ---
-    {"id": "counter_equation", "category": "data_viz", "title": "巨型数字滚动跳字与公式拆解", "fit": ["number", "roi"]},
-    {"id": "funnel_conversion", "category": "data_viz", "title": "多层流光转化漏斗与留存跳字", "fit": ["funnel", "business", "conversion"]},
-    {"id": "radar_pentagon_chart", "category": "data_viz", "title": "五维能力雷达多边形弹性撑开", "fit": ["capability", "evaluation"]},
-    {"id": "bar_race_leaderboard", "category": "data_viz", "title": "动态条形图变速超车排位榜", "fit": ["ranking", "growth", "number"]},
-    {"id": "timeline_evolution", "category": "data_viz", "title": "流光轨道时间轴里程碑演进", "fit": ["history", "steps", "roadmap"]},
-    {"id": "mindmap_burst", "category": "data_viz", "title": "中心核脉冲放射思维导图生长", "fit": ["framework", "taxonomy"]},
-    {"id": "pipeline", "category": "data_viz", "title": "多节点流光串联自动化流水线", "fit": ["workflow", "steps"]},
-    {"id": "metrics", "category": "data_viz", "title": "三联核心量化指标仪表矩阵", "fit": ["metrics", "number"]},
-    # --- F. 画报排版、高定电影叙事与金句卡片（8 套） ---
-    {"id": "editorial_stat_sheet", "category": "editorial", "title": "白金研报巨物数字算账与弥散实证卡", "fit": ["number", "roi", "evidence"]},
-    {"id": "cinema_stage_chart", "category": "editorial", "title": "实拍透底烟熏磨砂黑金数据柱与倍增弧线", "fit": ["number", "compare", "growth"]},
-    {"id": "atelier_title_plate", "category": "editorial", "title": "曜石微雕饰线电影扉页与破立金句镜", "fit": ["chapter", "reversal", "statement"]},
-    {"id": "magazine_editorial_split", "category": "editorial", "title": "杂志画报刊头分屏与视窗裁切", "fit": ["story", "editorial", "entity"]},
-    {"id": "split_showcase", "category": "editorial", "title": "多标签规则风控切换陈列柜", "fit": ["rules", "list"]},
-    {"id": "bullets", "category": "editorial", "title": "序号高亮逐行生长清单卡", "fit": ["list", "steps"]},
-    {"id": "quote", "category": "editorial", "title": "高对比核心金句沉淀卡", "fit": ["quote", "summary"]},
-    {"id": "title_card", "category": "editorial", "title": "极简主题聚焦标牌", "fit": ["title"]},
-    # --- G. 真 3D WebGL PBR 与 GLSL Shader 旗舰引擎（6 套） ---
-    {"id": "ar_spatial_orbit_3d", "category": "webgl_3d", "title": "真人深度夹层 3D 环绕相片云与 AR 胶囊", "fit": ["hook", "gallery", "skill", "multi_media"]},
-    {"id": "vision_curved_terminal_3d", "category": "webgl_3d", "title": "VisionOS 空间曲面磨砂玻璃 3D 终端", "fit": ["code", "cli", "agent", "skill", "workflow"]},
-    {"id": "shader_tyndall_reveal", "category": "webgl_3d", "title": "GLSL 丁达尔旋焦流光显影与原理预览画廊", "fit": ["render", "visual", "before_after", "colorize"]},
-    {"id": "bento_glass_stack_3d", "category": "webgl_3d", "title": "3D 磨砂玻璃等轴测分层架构台", "fit": ["architecture", "workflow", "layers", "agent"]},
-    {"id": "prism_metric_monolith_3d", "category": "webgl_3d", "title": "3D 光学棱柱巨物数据碑", "fit": ["number", "roi", "benchmark", "growth"]},
-    {"id": "spatial_carousel_deck_3d", "category": "webgl_3d", "title": "VisionOS 空间景深曲面卡片流", "fit": ["multi_entity", "showcase", "compare", "cases"]},
-]
+# 已彻底去除固定内置模板目录，改为按文案语义输出纯创意方向启发（无任何预设模板壳）
+STAGE_EFFECT_CATALOG: list[dict[str, Any]] = []
 
-# 36 类内置物理/科技/综艺节奏音效目录
+# 39 类内置物理/科技/综艺节奏音效目录（与 assets/audio/custom 39 槽实录 100% 对齐）
 SFX_CATALOG: list[dict[str, str]] = [
     {"id": "wood_tap", "group": "organic", "desc": "温润原木轻叩（卡片/要点浮出）"},
     {"id": "soft_thud", "group": "organic", "desc": "沉稳软垫低频落定（分屏/大卡到位）"},
@@ -137,6 +62,9 @@ SFX_CATALOG: list[dict[str, str]] = [
     {"id": "error_buzz", "group": "tonal", "desc": "短促低沉报错否定（人工踩坑/错误路线）"},
     {"id": "warm_swell", "group": "tonal", "desc": "柔和暖弦呼吸铺底（温情叙事/人文共鸣）"},
     {"id": "magic_shimmer", "group": "tonal", "desc": "晶莹星尘闪烁揭秘（AI 魔法生成/惊艳亮相）"},
+    {"id": "air_slide_soft", "group": "transition", "desc": "低通丝滑空气侧滑（画框/卡片轻柔入场与翻牌前导）"},
+    {"id": "card_snap_crisp", "group": "organic", "desc": "清脆实体卡牌扣合音（3D 翻牌翻面瞬间定格）"},
+    {"id": "micro_pop_soft", "group": "rhythm", "desc": "极轻柔微气泡连弹（逐字盖章爆发与胶囊级联点亮）"},
 ]
 
 # 口播高频中文语义簇 -> 多组英文实拍视频词 / 高清图片词 / 权威百科证据词映射
@@ -262,25 +190,39 @@ _FALLBACK_IMAGE_POOL = [
 
 
 def get_engine_capabilities() -> dict[str, Any]:
-    """汇总当前引擎全量视觉特效、音效、BGM 与多源素材池库存状态。"""
+    """汇总当前引擎自由画布能力、音效、BGM 与多源素材池库存状态。"""
     local_vids = list_local_library_assets(kind="video")
     local_imgs = list_local_library_assets(kind="image")
     custom_audio = get_custom_audio_summary()
     sfx_sources = get_sfx_sources_status()
-    from .themes import list_themes
     return {
-        "stage_effects_count": len(STAGE_EFFECT_CATALOG),
-        "stage_effects": STAGE_EFFECT_CATALOG,
-        "themes_count": len(list_themes()),
-        "themes": list_themes(),
+        "mode": "free_canvas",
         "sfx_count": len(SFX_CATALOG),
         "sfx_catalog": SFX_CATALOG,
         "custom_audio": custom_audio,
         "sfx_sources": sfx_sources,
-        "bgm_styles": ["tech_groove", "business_pulse", "warm_story", "cinematic_epic", "clean_minimal"],
+        "bgm_styles": [
+            "clean_minimal",
+            "tech_groove",
+            "business_pulse",
+            "warm_story",
+            "cinematic_epic",
+            "indie_vibe",
+            "phonk_showreel",
+            "nudisco_ui",
+            "lofi_editorial",
+            "felt_piano",
+            "silicon_minimal",
+            "science_pulse",
+            "chill_jazz",
+            "investigative_doc",
+            "humanist_hope",
+            "deep_house_design",
+            "deep_ambient",
+        ],
         "pacing_modes": {
-            "rich": "丰沛快节奏（每 3.5-5s 切换素材/特效，高频语义点睛微音效 + 人声自动闪避）",
-            "ultra": "极致拉满（每 2.2-3.5s 密集切换素材/浮层/3D动效，全节拍微音效响应 + 人声护航）",
+            "rich": "丰沛快节奏（每 3.5-5s 切换素材/视觉演进，高频语义点睛微音效 + 人声自动闪避）",
+            "ultra": "极致拉满（每 2.2-3.5s 密集切换素材/自由画面动效，全节拍微音效响应 + 人声护航）",
             "curated": "克制留白（适合严肃深度访谈或温情慢叙事）",
         },
         "providers_ready": {
@@ -308,53 +250,31 @@ def _detect_dominant_clusters(full_text: str) -> list[dict[str, Any]]:
     return [c for _, c in scored[:3]]
 
 
-def _pick_template_for_text(
+def _suggest_visual_intent(
     text: str,
     slot_idx: int,
     total_slots: int,
     matched_clusters: list[dict[str, Any]],
-    used_recent: list[str],
-    pacing: str,
-    *,
-    duration: float = 4.0,
-    aspect: str = "16:9",
-    global_text: str | None = None,
-    cross_project_usage: dict[str, float] | None = None,
-    seed_key: str = "matcher",
-) -> tuple[str, str, list[dict[str, Any]], str]:
-    """基于 64 套全量平等能力名片按句意、题材、能量与新鲜度打分选角（返回 首选、音效、备选列表、入选理由）。"""
-    used_counts: dict[str, int] = {}
-    for u in used_recent:
-        used_counts[u] = used_counts.get(u, 0) + 1
-    prev_tpl = used_recent[-1] if used_recent else ""
-    primary_cluster = matched_clusters[0]["name"] if matched_clusters else None
-    titles = {item["id"]: item["title"] for item in STAGE_EFFECT_CATALOG}
+) -> tuple[str, str, str]:
+    """根据口播文案语义输出纯创意方向提示与推荐音效（绝不绑定固定模板 ID）。"""
+    low = text.lower()
+    cluster_sfx = str(matched_clusters[0].get("sfx") or "wood_tap") if matched_clusters else "wood_tap"
 
-    ranked = rank_primitives_for_slot(
-        text,
-        slot_idx=slot_idx,
-        total_slots=total_slots,
-        duration=duration,
-        aspect=aspect,
-        cluster=primary_cluster,
-        global_text=global_text,
-        has_media=False,
-        allow_sandwich=False,
-        prev_tpl=prev_tpl,
-        used_in_video=used_counts,
-        cross_project_usage=cross_project_usage,
-        seed_key=seed_key,
-        top_k=3,
-        catalog_titles=titles,
-    )
-    sel = ranked["selected"]
-    if not sel:
-        return "title_card", "wood_tap", [], "兜底通用承接"
-    alts = [
-        {"template": a["id"], "title": a["title"], "why": a["why"]}
-        for a in ranked["alternatives"]
-    ]
-    return str(sel["id"]), str(sel.get("sfx") or "wood_tap"), alts, str(sel.get("why") or "")
+    if slot_idx == 0:
+        return "opening_hook", "开场视觉钩子：围绕首句核心冲突设计强辨识度原创主视觉或实拍叠加大字", "riser_hit"
+    if slot_idx == total_slots - 1 and total_slots >= 3:
+        return "closing_takeaway", "收尾记忆锚点：凝练核心金句与行动印记，与开场呼应", "success_chord"
+    if re.search(r"\d+(?:\.\d+)?\s*(?:%|倍|万|亿|小时|分钟|秒|元|块|刀|x|×)", low):
+        return "data_impact", "数据冲击：把关键数字与比例关系做成定制化图形/动态标尺，避免普通纯文字卡片", "glass_ting"
+    if any(k in low for k in ("但是", "其实", "误区", "不要", "错", "反差", "对比", "vs", "以前", "现在")):
+        return "contrast_reversal", "反差与对比：用空间割裂、明暗或前后演进隐喻呈现新旧/正反碰撞", "strike_slash"
+    if any(k in low for k in ("步骤", "流程", "第一", "第二", "第三", "架构", "原理", "链路", "系统", "自动")):
+        return "mechanism_diagram", "机制拆解：绘制贴合当前业务语境的动态连线图/分层结构/真实操作过程", "ui_click"
+    if any(k in low for k in ("历史", "演进", "趋势", "未来", "变化", "几年", "年代")):
+        return "timeline_arc", "时间弧线：设计连续推进的时空坐标或演化轨迹", "whoosh_cut"
+    if any(k in low for k in ("案例", "实测", "演示", "界面", "打开", "截图", "效果")):
+        return "evidence_showcase", "实证展示：突出真实画面/录屏/截图细节，配合精准局部聚焦或轻巧标注", "camera_shutter"
+    return "narrative_metaphor", "概念隐喻：围绕本句意象自由构图、融合实拍氛围或定制 SVG/3D/排版视觉", cluster_sfx
 
 
 def analyze_content_slots(
@@ -375,10 +295,6 @@ def analyze_content_slots(
 
     full_text = " ".join(str(s.get("text", "")) for s in subtitles)
     global_clusters = _detect_dominant_clusters(full_text)
-    cross_hist = load_primitive_usage_history(
-        ledger_path=usage_ledger_path,
-        exclude_project=project_name,
-    )
 
     # 1. 聚合相邻短句为节奏舒适的视觉槽位
     raw_slots: list[dict[str, Any]] = []
@@ -410,9 +326,8 @@ def analyze_content_slots(
             "text": " ".join(str(x.get("text", "")).strip() for x in cur_subs),
         })
 
-    # 2. 为每一槽匹配多维中英检索词、素材形态（full/overlay/right_panel/bg_dim）与 42 套特效
+    # 2. 为每一槽匹配多维中英检索词、素材形态与纯自由画面意图建议（零固定模板）
     layout_cycle = ["full", "overlay", "right_panel", "bg_dim"]
-    used_templates: list[str] = []
     custom_sfx_set = set(get_custom_audio_summary().get("custom_sfx") or [])
     enriched: list[dict[str, Any]] = []
 
@@ -440,20 +355,12 @@ def analyze_content_slots(
         vid_queries.append(_FALLBACK_VIDEO_POOL[idx % len(_FALLBACK_VIDEO_POOL)])
         img_queries.append(_FALLBACK_IMAGE_POOL[idx % len(_FALLBACK_IMAGE_POOL)])
 
-        tpl, sfx, alts, sel_why = _pick_template_for_text(
+        intent_id, intent_brief, sfx = _suggest_visual_intent(
             txt,
             slot_idx=idx,
             total_slots=len(raw_slots),
             matched_clusters=active_clusters,
-            used_recent=used_templates,
-            pacing=pacing_norm,
-            duration=round(slot["end"] - slot["start"], 2),
-            aspect=aspect,
-            global_text=full_text,
-            cross_project_usage=cross_hist,
-            seed_key=project_name,
         )
-        used_templates.append(tpl)
 
         # 决定该槽优先融合哪种 B-roll 轨形态
         if receipt_topic and idx % 3 == 1:
@@ -461,10 +368,10 @@ def analyze_content_slots(
             prefer_layout = "overlay"
         elif idx % 2 == 0:
             prefer_kind = "video"
-            prefer_layout = "bg_dim" if tpl in ("counter_equation", "myth_buster", "kinetic_typo_stomp", "particle_converge") else layout_cycle[idx % len(layout_cycle)]
+            prefer_layout = "bg_dim" if intent_id in ("data_impact", "contrast_reversal") else layout_cycle[idx % len(layout_cycle)]
         else:
             prefer_kind = "image"
-            prefer_layout = "overlay" if tpl in ("person_callout", "floating_wing_badges") else "right_panel"
+            prefer_layout = "framed_right" if idx % 4 == 1 else "framed_center"
 
         sfx_hint = resolve_motion_cue_query(sfx)
         enriched.append({
@@ -483,11 +390,9 @@ def analyze_content_slots(
                 "prefer_layout": prefer_layout,
                 "lead_sec": 0.2,
             },
-            "recommended_effect": {
-                "template": tpl,
-                "why": sel_why,
-                "alternatives": alts,
-                "theme": "dark" if idx % 3 != 1 else "light",
+            "visual_intent": {
+                "intent": intent_id,
+                "brief": intent_brief,
                 "sfx": sfx,
                 "sfx_source": "custom_cc0_foley" if sfx in custom_sfx_set else "synth_fallback",
                 "sfx_search_hint": {
@@ -747,7 +652,7 @@ def match_project_assets(
     plan = {
         "project": proj.name,
         "pacing": pacing,
-        "strategy": "own_first_saas_hybrid" if own_first else "multi_source_aggregate",
+        "strategy": "own_first_free_canvas" if own_first else "multi_source_aggregate",
         "own_assets": own_assets,
         "summary": {
             "slots_count": len(slots),
@@ -756,7 +661,7 @@ def match_project_assets(
             "unique_images_fetched": unique_images,
             "receipts_captured": len(receipt_pool),
             "total_unique_assets_ready": unique_videos + unique_images + len(receipt_pool),
-            "distinct_effects_planned": len({s["recommended_effect"]["template"] for s in slots}),
+            "distinct_intents_planned": len({(s.get("visual_intent") or {}).get("intent", "free") for s in slots}),
             "local_library_total_after_promote": lib_total,
             "workspace_seeded": seed_stats,
         },

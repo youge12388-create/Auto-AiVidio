@@ -182,7 +182,8 @@
     outline: 2px dashed rgba(167, 139, 250, 0.85);
     outline-offset: 6px;
   }
-  #subtitle-overlay.style-pill {
+  #subtitle-overlay.style-pill,
+  #subtitle-overlay.style-capsule_dark {
     background: rgba(10, 11, 14, 0.94);
     color: #FAFAFC;
     padding: 15px 30px;
@@ -192,7 +193,18 @@
     box-shadow: 0 10px 26px rgba(0, 0, 0, 0.42);
     white-space: pre-wrap;
   }
-  #subtitle-overlay.style-cinema {
+  #subtitle-overlay.style-capsule_light {
+    background: rgba(250, 250, 252, 0.94);
+    color: #11131A;
+    padding: 15px 30px;
+    border-radius: 18px;
+    font-weight: 700;
+    line-height: 1.28;
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.22);
+    white-space: pre-wrap;
+  }
+  #subtitle-overlay.style-cinema,
+  #subtitle-overlay.style-minimal_low {
     background: radial-gradient(ellipse at center, rgba(6, 7, 10, 0.56) 0%, rgba(6, 7, 10, 0) 74%);
     color: #FAFAFA;
     padding: 20px 44px;
@@ -530,7 +542,13 @@
         </div>
         <div class="field-row">
           <div class="field"><label>字幕样式</label>
-            <select id="sub-style"><option value="pill">深邃无边黑胶囊 (pill)</option><option value="cinema">无框电影暗影 (cinema)</option></select>
+            <select id="sub-style">
+              <option value="capsule_dark">深邃黑底胶囊 (capsule_dark)</option>
+              <option value="capsule_light">明亮纸感胶囊 (capsule_light)</option>
+              <option value="minimal_low">极简电影暗影 (minimal_low)</option>
+              <option value="pill">经典无边黑胶囊 (pill)</option>
+              <option value="cinema">无框电影暗影 (cinema)</option>
+            </select>
           </div>
           <div class="field"><label>显示状态</label>
             <select id="sub-hidden"><option value="false">显示字幕</option><option value="true">隐藏字幕</option></select>
@@ -747,7 +765,7 @@
     S.sb.meta = S.sb.meta || {};
     if (!S.sb.meta.subtitle || typeof S.sb.meta.subtitle !== "object") {
       const isP = S.state.canvas.is_portrait;
-      const style = S.sb.meta.subtitle_style || (S.sb.meta.aesthetic === "cinema_atelier" ? "cinema" : "pill");
+      const style = S.sb.meta.subtitle_style || "capsule_dark";
       S.sb.meta.subtitle = {
         style,
         font_size: isP ? (style === "pill" ? 44 : 46) : (style === "pill" ? 41 : 43),
@@ -784,6 +802,16 @@
   function pushStoryboardToStage() {
     if (!S.stageReady || !S.sb) return;
     const clone = JSON.parse(JSON.stringify(S.sb));
+    const prepared = (S.state && S.state.stage_payload) || null;
+    if (prepared) {
+      if (prepared._custom_themes && !clone._custom_themes) clone._custom_themes = prepared._custom_themes;
+      if (prepared._lottie_assets && !clone._lottie_assets) clone._lottie_assets = prepared._lottie_assets;
+      if (prepared._stage_video_frames && !clone._stage_video_frames) clone._stage_video_frames = prepared._stage_video_frames;
+      if (prepared.meta && prepared.meta.theme_overrides && !(clone.meta && clone.meta.theme_overrides)) {
+        clone.meta = clone.meta || {};
+        clone.meta.theme_overrides = prepared.meta.theme_overrides;
+      }
+    }
     clone.meta = clone.meta || {};
     clone.meta.base_uri = "/media/";
     clone.meta.width = S.state.canvas.width;
@@ -916,7 +944,9 @@
       return;
     }
     subOverlay.style.display = "block";
-    subOverlay.className = subCfg.style === "cinema" ? "style-cinema" : "style-pill";
+    const stName = String(subCfg.style || "capsule_dark");
+    const allowedStyles = ["capsule_dark", "capsule_light", "minimal_low", "pill", "cinema"];
+    subOverlay.className = "style-" + (allowedStyles.includes(stName) ? stName : "capsule_dark");
     subOverlay.style.fontSize = `${Number(subCfg.font_size || 41)}px`;
     const bm = Number(subCfg.bottom_margin != null ? subCfg.bottom_margin : (S.state.canvas.is_portrait ? 310 : 42));
     const yo = Number(subCfg.y_offset || 0);
@@ -1115,7 +1145,7 @@
   /* ---- Inspector: Style & Person ---- */
   function renderStyleInspector() {
     const meta = S.sb.meta || {};
-    $("meta-aesthetic").value = meta.aesthetic || "saas_violet";
+    $("meta-aesthetic").value = meta.aesthetic || "free_canvas";
     $("meta-brand").value = meta.brand || "";
     $("meta-pill").value = meta.status_pill || "";
     $("meta-chrome").value = meta.chrome === "none" ? "none" : "default";
@@ -1395,7 +1425,8 @@
       S.sb.scenes = S.sb.scenes || [];
       const st = Number(S.t.toFixed(2));
       const ed = Number(Math.min(S.state.duration, st + 3.5).toFixed(2));
-      S.sb.scenes.push({ start: st, end: Math.max(st + 0.8, ed), template: "saas_hero_metric", theme: "light", scale: 1.0, offset_x: 0, offset_y: 0, data: { title: "新增观点", metric: "100%", unit: "达成" } });
+      const nextId = `s${String((S.sb.scenes || []).length + 1).padStart(2, "0")}`;
+      S.sb.scenes.push({ id: nextId, renderer: nextId, start: st, end: Math.max(st + 0.8, ed), data: { headline: "自由场景" } });
       S.selSceneIdx = S.sb.scenes.length - 1;
       markDirty();
       pushStoryboardToStage();

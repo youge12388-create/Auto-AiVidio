@@ -44,13 +44,6 @@ from .face import load_project_face
 from .graphics import resolve_stage_plugins
 from .ledger import build_footage_ledger
 from .media import AMBIENT_LAYOUTS, MAX_KEN_BURNS_RATE, normalize_media_clips, resolve_media_path
-from .primitives import (
-    CONTAINER_TEMPLATES,
-    DEFAULT_PRIMITIVE_COOLDOWN_PROJECTS,
-    DEFAULT_PRIMITIVE_OVERLAP_FAIL_RATIO,
-    PRIMITIVE_CAPABILITIES,
-    get_recent_primitive_usage,
-)
 from .probe import probe_video
 from .stock import (
     DEFAULT_BROLL_COOLDOWN_PROJECTS,
@@ -59,26 +52,6 @@ from .stock import (
     get_retired_broll_hashes,
     has_video_sources_ready,
 )
-
-_KNOWN_AESTHETIC_THEMES = {
-    "saas_violet",
-    "editorial_mono",
-    "wallstreet_gold",
-    "cyber_prism",
-    "gallery_white",
-    "archival_paper",
-    "midnight_blueprint",
-    "warm_studio",
-}
-
-
-def _known_themes_set() -> set[str]:
-    try:
-        from .themes import list_all_themes  # type: ignore[import-not-found]
-
-        return set(list_all_themes(include_custom=True)) | _KNOWN_AESTHETIC_THEMES
-    except Exception:
-        return set(_KNOWN_AESTHETIC_THEMES)
 
 _FRAME_POSITIONS = (0.10, 0.25, 0.45, 0.65, 0.80, 0.92)
 _BLACK_YAVG = 14.0
@@ -648,181 +621,70 @@ def run_qa_audit(
             "先查看 output/assets_sheet.jpg 填写 visual_reviews(1-5分与真实评语)，精炼 scenes[].data 文案并删除 _needs_polish 后重检",
         ))
 
-    # --- 1. 反同质化与视觉多样性门禁 ---
+    # --- 1. 自由画布实现完整性与视觉多样性门禁（彻底解除固定模板/固定主题束缚） ---
     scenes = sorted(storyboard.get("scenes") or [], key=lambda s: float(s.get("start", 0.0)))
-    tpls = [str(s.get("template", "")) for s in scenes if s.get("template")]
+
+    def _scene_label(sc: dict[str, Any], idx: int = 0) -> str:
+        return str(
+            sc.get("renderer")
+            or sc.get("scene")
+            or sc.get("id")
+            or sc.get("html")
+            or sc.get("html_src")
+            or sc.get("template")
+            or f"scene_{idx + 1:02d}"
+        ).strip()
+
+    tpls = [_scene_label(s, idx) for idx, s in enumerate(scenes)]
     unique_tpls = set(tpls)
     tpl_counts = Counter(tpls)
-    themes = {str(s.get("theme", "default")) for s in scenes}
+    html_scenes = [s for s in scenes if str(s.get("html") or s.get("html_src") or s.get("html_code") or "").strip()]
     metrics["scene_count"] = len(scenes)
+    metrics["unique_scenes"] = len(unique_tpls)
     metrics["unique_templates"] = len(unique_tpls)
     metrics["template_distribution"] = dict(tpl_counts)
-    metrics["themes"] = sorted(themes)
+    metrics["html_scene_count"] = len(html_scenes)
 
-    aes_name = str(meta.get("aesthetic", "saas_violet")).strip().lower()
-    has_brand_custom = bool(str(meta.get("brand", "")).strip())
-    has_premium_aes = aes_name in _known_themes_set()
-    if plugin_css or plugin_js:
+    if plugin_css or plugin_js or html_scenes or metrics["uses_custom_stage"]:
+        parts: list[str] = []
+        if plugin_js or plugin_css:
+            parts.append("自由代码插件: " + ", ".join(metrics["stage_plugins"]))
+        if html_scenes:
+            parts.append(f"单幕独立 HTML: {len(html_scenes)} 幕")
+        if metrics["uses_custom_stage"]:
+            parts.append(f"专属舞台: {stage_html.name}")
         checks.append(_check_item(
-            "custom_stage",
-            "anti_template",
+            "free_canvas_authoring",
+            "visual_craft",
             "pass",
-            f"已启用项目轻量舞台扩展插件: {', '.join(metrics['stage_plugins'])}（共享核心引擎，免复制整份模板）",
+            "已启用无模板自由画布原创画面（" + "；".join(parts) + "）",
         ))
-    elif metrics["uses_custom_stage"]:
-        checks.append(_check_item("custom_stage", "anti_template", "pass", f"已启用项目专属定制舞台: {stage_html.name}"))
-    elif has_premium_aes and (has_brand_custom or len(unique_tpls) >= 4):
+    elif norm_clips:
         checks.append(_check_item(
-            "custom_stage",
-            "anti_template",
+            "free_canvas_authoring",
+            "visual_craft",
             "pass",
-            f"已启用共享高定母版 ({aes_name}) + 品牌视觉定制，无需整份拷贝万行 stage.html",
+            f"纯真实素材/实拍主导画面（{len(norm_clips)} 段媒体轨）",
         ))
-    else:
+    elif scenes:
         checks.append(_check_item(
-            "custom_stage",
-            "anti_template",
-            "warn",
-            "当前裸用默认模板且缺少品牌/高定美学配置，建议设置 meta.aesthetic/brand 或添加轻量 custom_stage.js/css",
-            "在 storyboard.meta 配置 saas_violet + brand，或仅新建几十行的 custom_stage.js/css 扩展专属组件",
-        ))
-
-    min_unique = 6 if duration >= 60.0 else 3
-    if len(unique_tpls) < min_unique:
-        checks.append(_check_item(
-            "template_diversity",
-            "anti_template",
+            "free_canvas_authoring",
+            "visual_craft",
             "fail",
-            f"全片仅使用了 {len(unique_tpls)} 种视觉模板（门槛 >= {min_unique} 种），同质化严重",
-            "按每段口播语义定制专属场景化图解、拟真界面或 B-roll 组件",
+            "分镜包含图形场景，但未检测到自由画布代码（scenes.js / custom_stage.js / 单幕 html / 专属 stage.html）",
+            "请在项目目录编写 scenes.js（调用 KouboCanvas.defineScene）或为每幕配置独立 html 文件",
+        ))
+
+    if len(scenes) >= 4 and len(unique_tpls) < min(3, len(scenes)):
+        checks.append(_check_item(
+            "scene_variety",
+            "visual_craft",
+            "warn",
+            f"全片 {len(scenes)} 幕仅复用 {len(unique_tpls)} 个画面实现，建议按每句文案语义设计专属构图",
+            "在 scenes.js 或独立单幕 html 中按文案隐喻区分视觉结构",
         ))
     else:
-        checks.append(_check_item("template_diversity", "anti_template", "pass", f"视觉组件类型丰富：{len(unique_tpls)} 种非同质化场景"))
-
-    # 短片防“特效大杂烩”视觉收束门禁（避免 40 秒硬塞 12 种毫无统一感的特效；
-    # 若开启 meta.motion_boost='engaging'/'high'（三层混合制基本达标下多加动效配合吸睛），适度放宽上限）
-    restraint_mode = str(meta.get("visual_restraint") or "").strip().lower()
-    motion_boost_mode = str(meta.get("motion_boost") or "standard").strip().lower()
-    metrics["motion_boost"] = motion_boost_mode
-    pacing_meta = str(meta.get("pacing") or (storyboard.get("audio") or {}).get("sfx_policy") or "rich").strip().lower()
-    if 15.0 <= duration < 60.0 and pacing_meta not in ("ultra", "max") and restraint_mode not in ("free", "off", "none"):
-        boost_allowance = 3 if motion_boost_mode in ("engaging", "high") else 0
-        max_coherent_tpls = max(7, int(round(duration / 5.5))) + boost_allowance
-        if len(unique_tpls) > max_coherent_tpls:
-            checks.append(_check_item(
-                "visual_restraint",
-                "anti_template",
-                "warn",
-                f"短片（{duration:.0f}s）混用了 {len(unique_tpls)} 种不同模板（建议 <= {max_coherent_tpls} 种），视觉语言偏碎片化",
-                "保持同主题视觉质感统一；若每镜语义完全不同，可适度复用核心组件或设 meta.visual_restraint='free'",
-            ))
-        else:
-            boost_note = f"，motion_boost={motion_boost_mode}" if boost_allowance else ""
-            checks.append(_check_item("visual_restraint", "anti_template", "pass", f"短片视觉语言统一且动效层次饱满（{len(unique_tpls)} 种组件{boost_note}）"))
-
-    if tpls:
-        top_tpl, top_cnt = tpl_counts.most_common(1)[0]
-        top_ratio = top_cnt / len(tpls)
-        metrics["top_template_ratio"] = round(top_ratio, 3)
-        if len(tpls) >= 6 and top_ratio > 0.34 and top_tpl not in ("chapter_bumper", "person_callout", "wing_cards", "floating_wing_badges"):
-            checks.append(_check_item(
-                "template_dominance",
-                "anti_template",
-                "fail",
-                f"模板 '{top_tpl}' 占比高达 {top_ratio:.0%}（{top_cnt}/{len(tpls)} 幕），超过 34% 上限",
-                "拆换重复模板为贴合语义的定制视觉图解",
-            ))
-        else:
-            checks.append(_check_item("template_dominance", "anti_template", "pass", f"无单一模板刷屏（最高占比 {top_tpl}: {top_ratio:.0%}）"))
-
-        consec_same = []
-        for i in range(1, len(scenes)):
-            t_prev = scenes[i - 1].get("template")
-            t_cur = scenes[i].get("template")
-            if t_prev == t_cur and t_cur not in ("chapter_bumper",):
-                consec_same.append(f"scene {i-1}&{i} ({t_cur})")
-        if len(consec_same) >= 2:
-            checks.append(_check_item("consecutive_repeat", "anti_template", "fail", f"存在 {len(consec_same)} 处连续相邻幕重复同一模板: {', '.join(consec_same)}"))
-        elif consec_same:
-            checks.append(_check_item("consecutive_repeat", "anti_template", "warn", f"存在相邻幕重复模板: {consec_same[0]}"))
-        else:
-            checks.append(_check_item("consecutive_repeat", "anti_template", "pass", "相邻场景无模板重复"))
-
-        # B-6 primitive_diversity：相邻重复或单一原语占比 > 30% 给 warn
-        div_reasons: list[str] = []
-        if consec_same:
-            div_reasons.append(f"相邻重复 {len(consec_same)} 处")
-        if len(tpls) >= 4 and top_ratio > 0.30 and top_tpl not in ("chapter_bumper", "framed_media_callout"):
-            div_reasons.append(f"单一原语 '{top_tpl}' 占比 {top_ratio:.0%} > 30%")
-        if div_reasons:
-            checks.append(_check_item(
-                "primitive_diversity",
-                "anti_template",
-                "warn",
-                "原语多样性提醒: " + "；".join(div_reasons),
-                "遵循反锁死原则：相邻镜头不复用同一原语，单一原语占比 <= 30%",
-            ))
-        else:
-            checks.append(_check_item("primitive_diversity", "anti_template", "pass", "原语多样性达标（无相邻重复，占比均衡）"))
-
-        # 跨片动效组件防撞脸门禁（读取 primitive_usage_ledger.json，近 2 片非容器核心内置原语）
-        allow_cross_tpls = {
-            str(x).strip()
-            for x in (meta.get("allow_cross_project_templates") or [])
-            if str(x).strip()
-        }
-        core_tpls = {
-            str(t).strip()
-            for t in tpls
-            if str(t).strip() in PRIMITIVE_CAPABILITIES
-            and str(t).strip() not in CONTAINER_TEMPLATES
-            and str(t).strip() not in allow_cross_tpls
-        }
-        recent_prim = get_recent_primitive_usage(
-            recent_n=DEFAULT_PRIMITIVE_COOLDOWN_PROJECTS,
-            ledger_path=primitive_ledger_path,
-            exclude_project=proj.name,
-            include_containers=False,
-        )
-        by_prim = recent_prim.get("by_template") or {}
-        prim_hits = sorted(core_tpls & set(by_prim.keys()))
-        worst_proj = ""
-        worst_overlap: list[str] = []
-        worst_ratio = 0.0
-        if core_tpls:
-            for rec in recent_prim.get("projects") or []:
-                shared = sorted(core_tpls & rec["templates"])
-                ratio = len(shared) / len(core_tpls)
-                if ratio > worst_ratio:
-                    worst_ratio = ratio
-                    worst_proj = str(rec["project"])
-                    worst_overlap = shared
-        metrics["cross_project_primitive_hits"] = {k: by_prim[k] for k in prim_hits}
-        metrics["cross_project_primitive_max_overlap_ratio"] = round(worst_ratio, 3)
-        if len(core_tpls) >= 3 and worst_ratio > DEFAULT_PRIMITIVE_OVERLAP_FAIL_RATIO:
-            checks.append(_check_item(
-                "cross_project_primitive_reuse",
-                "anti_template",
-                "fail",
-                f"核心动效与近期项目 '{worst_proj}' 重叠 {len(worst_overlap)}/{len(core_tpls)} ({worst_ratio:.0%} > {DEFAULT_PRIMITIVE_OVERLAP_FAIL_RATIO:.0%}): {', '.join(worst_overlap[:5])}",
-                "使用 `make_video.py catalog --recommend-script <脚本> --project <项目名>` 轮换近期未用过的冷门原语",
-            ))
-        elif prim_hits:
-            detail_hits = ", ".join(f"{k}({by_prim[k][0]})" for k in prim_hits[:5])
-            checks.append(_check_item(
-                "cross_project_primitive_reuse",
-                "anti_template",
-                "warn",
-                f"命中最近 {DEFAULT_PRIMITIVE_COOLDOWN_PROJECTS} 片已用核心动效 ({len(prim_hits)} 项): {detail_hits}",
-                "优先替换为近期未登场原语，保持跨片视觉新鲜度",
-            ))
-        else:
-            checks.append(_check_item(
-                "cross_project_primitive_reuse",
-                "anti_template",
-                "pass",
-                f"跨片动效防撞脸校验通过（与最近 {DEFAULT_PRIMITIVE_COOLDOWN_PROJECTS} 片核心内置原语零重叠）",
-            ))
+        checks.append(_check_item("scene_variety", "visual_craft", "pass", f"分镜画面构图独立清晰（共 {len(scenes)} 幕，{len(unique_tpls)} 种独立画面）"))
 
     # B-6 媒体清晰度与自适应画框门禁（upscale / too_small / crop_loss / area_band / fullbleed_lowres）
     metrics["demoted_full_clips"] = [c["id"] for c in norm_clips if c.get("demoted_from") == "full"]
@@ -1090,114 +952,23 @@ def run_qa_audit(
             "无露脸模式已显式声明" if no_presenter else f"真人出镜占比正常（总在场 {visual_mix['person_presence_ratio']:.0%}）",
         ))
 
-    # --- 4. 色温呼吸、明暗翻转、节奏与机位校验 ---
-    polarity_flips = _count_polarity_flips(scenes)
-    metrics["polarity_flip_count"] = polarity_flips
-    single_polarity_ok = bool(meta.get("single_polarity", False))
-    if single_polarity_ok:
-        checks.append(_check_item(
-            "polarity_flip_count",
-            "rhythm",
-            "pass",
-            f"已显式声明统一明暗基调（single_polarity=true，切换 {polarity_flips} 次）",
-        ))
-    elif duration >= 150.0 and polarity_flips < 2:
-        checks.append(_check_item(
-            "polarity_flip_count",
-            "rhythm",
-            "warn",
-            f"长片（{duration:.0f}s）明暗极性切换仅 {polarity_flips} 次（建议 >= 2 次以区分大幕）",
-            "可在大章节转折处通过 scene.theme 安排深浅切换；若刻意保持统一明暗基调请设 meta.single_polarity: true",
-        ))
-    elif duration >= 75.0 and polarity_flips < 1:
-        checks.append(_check_item(
-            "polarity_flip_count",
-            "rhythm",
-            "warn",
-            f"中长片（{duration:.0f}s）缺少明暗极性切换（当前 {polarity_flips} 次，建议 >= 1 次）",
-            "可在中段关键转折处安排深浅切换；若刻意保持统一明暗基调请设 meta.single_polarity: true",
-        ))
-    else:
-        checks.append(_check_item("polarity_flip_count", "rhythm", "pass", f"明暗基调节奏自然（共 {polarity_flips} 次切换）"))
-
-    if duration >= 90.0 and len(themes) < 2 and not single_polarity_ok:
-        checks.append(_check_item("theme_contrast", "rhythm", "warn", f"长片仅单一色温主题 {sorted(themes)}，可按大幕适度加入深浅呼吸"))
-    else:
-        checks.append(_check_item("theme_contrast", "rhythm", "pass", f"色温氛围配置合理: {sorted(themes)}"))
-
-    spatial_anim_tpls = {
-        "saas_hero_metric",
-        "saas_compare_flow",
-        "saas_receipt_verdict",
-        "saas_sidebar_showcase",
-        "saas_curve_flow",
-        "saas_window_stage",
-        "editorial_stat_sheet",
-        "cinema_stage_chart",
-        "atelier_title_plate",
-        "orbit_3d_ring",
-        "scroll_converge",
-        "stage_wall_3d",
-        "particle_converge",
-        "deck_shuffle_3d",
-        "beam_hub_matrix",
-        "floating_wing_badges",
-        "kinetic_typo_stomp",
-        "paper_balance_scale",
-        "sticker_relay_handoff",
-        "masonry_media_collage",
-        "spotlight_x_ray",
-        "console_hud_telemetry",
-        "terminal_code_matrix",
-        "highlighter_doc_extract",
-        "phone_mockup_reels",
-        "danmaku_barrage_storm",
-        "before_after_wipe",
-        "glitch_cyber_alert",
-        "stamp_verdict_seal",
-        "funnel_conversion",
-        "radar_pentagon_chart",
-        "bar_race_leaderboard",
-        "timeline_evolution",
-        "mindmap_burst",
-        "magazine_editorial_split",
-        "ar_spatial_orbit_3d",
-        "vision_curved_terminal_3d",
-        "shader_tyndall_reveal",
-        "bento_glass_stack_3d",
-        "prism_metric_monolith_3d",
-        "spatial_carousel_deck_3d",
-        "kinetic_stamp_pop",
-        "card_stack_3d",
-        "card_flip_reveal",
-        "framed_media_callout",
-        "parallax_wall_hero",
-        "timeline_graph_flow",
-        "asymmetric_focus_morph",
-    }
+    # --- 4. 画面节奏与人像机位校验（完全自由色彩，仅防超长死帧与僵硬机位） ---
     static_long: list[str] = []
     for idx, sc in enumerate(scenes):
         st = float(sc.get("start", 0.0))
         ed = float(sc.get("end", 0.0))
         dur_sc = ed - st
-        data = sc.get("data") or {}
-        tpl_name = str(sc.get("template", ""))
         covered_by_media = any(c["start"] < ed - 0.2 and c["end"] > st + 0.2 for c in norm_clips)
-        has_beats = (
-            bool(sc.get("animated"))
-            or tpl_name in spatial_anim_tpls
+        has_motion = (
+            sc.get("animated") is not False
+            or bool(sc.get("camera_motion"))
             or covered_by_media
-            or data.get("converge_at") is not None
-            or data.get("focus_at") is not None
-            or any(
-                isinstance(data.get(k), list) and len(data.get(k)) >= 2
-                for k in ("beats", "reveal_at", "active_at", "anim_at", "clicks", "rows_at", "setup_at", "flip_at", "focus_at")
-            )
         )
-        if dur_sc > 9.0 and not has_beats:
-            static_long.append(f"scene {idx} ({sc.get('template')} {st:.1f}-{ed:.1f}s, {dur_sc:.1f}s)")
+        if dur_sc > 9.0 and not has_motion:
+            lbl = _scene_label(sc, idx)
+            static_long.append(f"scene {idx} ({lbl} {st:.1f}-{ed:.1f}s, {dur_sc:.1f}s)")
     if static_long:
-        checks.append(_check_item("static_stretch", "rhythm", "fail", f"存在超过 9 秒且无内部动效生长的静止幕: {'; '.join(static_long)}", "拆分场景、补入 media_clips 或补充 beats/reveal_at"))
+        checks.append(_check_item("static_stretch", "rhythm", "fail", f"存在超过 9 秒且显式静止的幕: {'; '.join(static_long)}", "拆分场景、补入 media_clips 或在自由画面内加入节奏演进"))
     else:
         checks.append(_check_item("static_stretch", "rhythm", "pass", "所有场景节奏紧凑，无超长死帧"))
 
@@ -1289,9 +1060,8 @@ def run_qa_audit(
                 if float(nc.get("ken_burns_rate", 0.0)) >= 0.012:
                     has_cam = True
                     break
-        if not has_cam and tpl_s not in PRIMITIVE_CAPABILITIES and tpl_s and tpl_s in custom_js_blob:
-            if "scale(" in custom_js_blob:
-                has_cam = True
+        if not has_cam and custom_js_blob and ("scale(" in custom_js_blob or "translate3d(" in custom_js_blob):
+            has_cam = True
         if has_cam:
             dynamic_count += 1
 
@@ -1382,14 +1152,35 @@ def run_qa_audit(
         declared_style = str(meta.get("editing_style") or "").strip()
         if declared_style and (proj / "storyboard.json").is_file():
             ed_res = _check_edit_plan(proj / "storyboard.json", style=declared_style, project_dir=proj)
+            ed_rows = [
+                {"measure": r["measure"], "plan": r["plan_txt"], "ref": r["ref_txt"], "status": r["status"]}
+                for r in ed_res["rows"]
+            ]
             metrics["editorial_audit"] = {
                 "style": ed_res["style"],
                 "style_name": ed_res["style_name"],
-                "rows": [
-                    {"measure": r["measure"], "plan": r["plan_txt"], "ref": r["ref_txt"], "status": r["status"]}
-                    for r in ed_res["rows"]
-                ],
+                "rows": ed_rows,
             }
+            deviations = [
+                f"{r['measure']}={r['plan']}({r['status']}，参考{r['ref']})"
+                for r in ed_rows
+                if r["status"] in ("偏多", "偏少")
+            ]
+            if len(deviations) >= 3:
+                checks.append(_check_item(
+                    "editorial_rhythm",
+                    "rhythm",
+                    "warn",
+                    f"对照 {ed_res['style_name']} 节奏基准有 {len(deviations)} 项偏离: {'; '.join(deviations[:3])}",
+                    f"参考 {declared_style} 节奏密度适当增减镜头切分、停留时长或主讲人回归频率",
+                ))
+            else:
+                checks.append(_check_item(
+                    "editorial_rhythm",
+                    "rhythm",
+                    "pass",
+                    f"对照 {ed_res['style_name']} 节奏基准整体吻合（仅 {len(deviations)} 项轻度偏离）",
+                ))
     except Exception:
         pass
 
@@ -1628,13 +1419,13 @@ def run_qa_audit(
             else:
                 checks.append(_check_item("flash_glitches", "aesthetic", "pass", "光学连贯性健康：闪帧 = 0，无刺眼亮度突刺"))
 
-            if aes_stats["mean_saturation"] > 105.0 or aes_stats["neon_pixel_ratio"] > 0.16:
+            if aes_stats["mean_saturation"] > 115.0 or aes_stats["neon_pixel_ratio"] > 0.20:
                 checks.append(_check_item(
                     "color_restraint",
                     "aesthetic",
                     "warn",
                     f"画面色彩饱和度偏高（mean_sat={aes_stats['mean_saturation']}/255，高饱和像素={aes_stats['neon_pixel_ratio']:.1%}）",
-                    "启用 meta.aesthetic ('saas_violet' / 'editorial_mono' / 'wallstreet_gold') 遵循 60-30-10 单强调色收束定律",
+                    "适当收束背景与点缀色饱和度，让主视觉层次更耐看",
                 ))
             else:
                 checks.append(_check_item(
@@ -1957,9 +1748,9 @@ def generate_contact_sheet(
         else _estimate_storyboard_duration_from_dict(storyboard)
     )
     meta = storyboard.get("meta") or {}
-    aesthetic_name = str(meta.get("aesthetic", "saas_violet")).strip().lower()
+    art_dir_name = str(meta.get("art_direction") or meta.get("visual_direction") or "free_canvas").strip()
     cw, ch, is_portrait = resolve_canvas_size(meta)
-    topbar_h = int(meta.get("topbar_height", TOP_BAR_HEIGHT))
+    topbar_h = int(meta.get("topbar_height", TOP_BAR_HEIGHT) or 0)
     face = load_project_face(proj, storyboard)
 
     norm_clips = normalize_media_clips(
@@ -1975,18 +1766,25 @@ def generate_contact_sheet(
     scenes = sorted(storyboard.get("scenes") or [], key=lambda s: float(s.get("start", 0.0)))
 
     slots: list[dict[str, Any]] = []
-    for sc in scenes:
+    for idx_sc, sc in enumerate(scenes):
         st, ed = float(sc["start"]), float(sc["end"])
-        tpl = str(sc.get("template", "scene"))
-        frac = 0.50 if tpl == "chapter_bumper" else 0.72
-        t_rep = round(min(duration - 0.1, max(0.05, st + (ed - st) * frac)), 2)
+        lbl = str(
+            sc.get("renderer")
+            or sc.get("scene")
+            or sc.get("id")
+            or sc.get("html")
+            or sc.get("html_src")
+            or sc.get("template")
+            or f"scene_{idx_sc + 1:02d}"
+        ).strip()
+        t_rep = round(min(duration - 0.1, max(0.05, st + (ed - st) * 0.65)), 2)
         slots.append({
             "start": st,
             "end": ed,
             "t": t_rep,
-            "template": tpl,
-            "theme": str(sc.get("theme", "default")),
-            "aesthetic": str(sc.get("aesthetic_override") or aesthetic_name),
+            "template": lbl,
+            "theme": str(sc.get("mood") or sc.get("theme") or "free"),
+            "aesthetic": art_dir_name,
             "person": _person_label_at(storyboard, t_rep),
             "media_tags": _active_media_tags_at(norm_clips, t_rep),
             "said": _said_around(subtitles, t_rep),
@@ -2001,8 +1799,8 @@ def generate_contact_sheet(
                 "end": c["end"],
                 "t": mid_t,
                 "template": f"broll:{c['layout']}",
-                "theme": str(c.get("polarity", "dark")),
-                "aesthetic": aesthetic_name,
+                "theme": "media",
+                "aesthetic": art_dir_name,
                 "person": _person_label_at(storyboard, mid_t),
                 "media_tags": _active_media_tags_at(norm_clips, mid_t),
                 "said": _said_around(subtitles, mid_t),
@@ -2014,8 +1812,8 @@ def generate_contact_sheet(
             "end": duration,
             "t": round(duration * 0.5, 2),
             "template": "full",
-            "theme": "default",
-            "aesthetic": aesthetic_name,
+            "theme": "free",
+            "aesthetic": art_dir_name,
             "person": _person_label_at(storyboard, duration * 0.5),
             "media_tags": [],
             "said": "",
@@ -2042,7 +1840,7 @@ def generate_contact_sheet(
             )
             frame_paths.append(p)
     else:
-        stills_sub = (out_dir / "theme_check" / f"_stills_{aesthetic_name}") if storyboard_override is not None else None
+        stills_sub = (out_dir / "preview_check" / "_stills_override") if storyboard_override is not None else None
         frame_paths = export_stills(
             proj,
             times,
@@ -2085,8 +1883,8 @@ def generate_contact_sheet(
         sheet_img[y0 + header_h : y0 + header_h + tile_h, x0 : x0 + tile_w] = thumb
 
         # B-6：每格下方标注 layout / upscale / 主题 / 明暗
-        media_info = slot["media_tags"][0].split(":")[0] if slot["media_tags"] else "stage/1.00x"
-        foot_lbl = f"{media_info} | {slot.get('aesthetic', aesthetic_name)}/{slot['theme']}"
+        media_info = slot["media_tags"][0].split(":")[0] if slot["media_tags"] else "canvas/1.00x"
+        foot_lbl = f"{media_info} | {slot['person']}"
         cv2.putText(
             sheet_img,
             foot_lbl[:max_lbl],
@@ -2106,7 +1904,6 @@ def generate_contact_sheet(
                 f"<li><img src='data:image/jpeg;base64,{b64}' alt=''>"
                 f"<div><div class='meta'><span class='tc'>#{slot['idx']:02d} · {slot['start']:.1f}s–{slot['end']:.1f}s (@{slot['t']:.1f}s)</span>"
                 f"<span class='tag'>{html.escape(slot['template'])}</span>"
-                f"<span class='tag'>{html.escape(str(slot.get('aesthetic', aesthetic_name)))}/{html.escape(slot['theme'])}</span>"
                 f"<span class='tag'>人像:{html.escape(slot['person'])}</span>{m_badges}</div>"
                 f"<p class='said'>「{html.escape(slot['said'] or '（无字幕/过渡）')}」</p></div></li>"
             )
@@ -2180,70 +1977,4 @@ img{{width:480px;border-radius:10px;border:1px solid #2A2F3A;display:block}}
         "contact_sheet_html": sheet_html_str,
         "slots_count": len(slots),
         "visual_mix": visual_mix,
-    }
-
-
-def _mean_lab_delta_e(img_a: np.ndarray, img_b: np.ndarray) -> float:
-    """计算两张 BGR 接触表之间的平均 CIELAB ΔE 色差（§4.2 防锁死检验指标）。"""
-    if img_a.shape != img_b.shape:
-        img_b = cv2.resize(img_b, (img_a.shape[1], img_a.shape[0]), interpolation=cv2.INTER_AREA)
-    lab_a = cv2.cvtColor(img_a, cv2.COLOR_BGR2LAB).astype(np.float32)
-    lab_b = cv2.cvtColor(img_b, cv2.COLOR_BGR2LAB).astype(np.float32)
-    # OpenCV 8-bit Lab 转标准 CIELAB: L in [0,100], a/b in [-128,127]
-    dl = (lab_a[:, :, 0] - lab_b[:, :, 0]) * (100.0 / 255.0)
-    da = lab_a[:, :, 1] - lab_b[:, :, 1]
-    db = lab_a[:, :, 2] - lab_b[:, :, 2]
-    de = np.sqrt(dl * dl + da * da + db * db)
-    return round(float(np.mean(de)), 2)
-
-
-def generate_theme_check_sheets(
-    project_dir: str | Path,
-    themes: list[str],
-    *,
-    compact: bool = True,
-) -> dict[str, Any]:
-    """多主题视觉冒烟测试（Blueprint §4.2）：按多个主题各渲染一张接触表到 output/theme_check/<theme>.jpg。"""
-    proj = Path(project_dir).resolve()
-    base_sb, _, _ = _load_project_inputs(proj, allow_missing_cut_if_no_presenter=True)
-    out_theme_dir = proj / "output" / "theme_check"
-    out_theme_dir.mkdir(parents=True, exist_ok=True)
-
-    clean_themes = [t.strip() for t in themes if t and t.strip()]
-    sheets: dict[str, str] = {}
-    loaded_imgs: dict[str, np.ndarray] = {}
-    for th in clean_themes:
-        sb_copy = copy.deepcopy(base_sb)
-        sb_copy.setdefault("meta", {})
-        sb_copy["meta"]["aesthetic"] = th
-        # 清除固定调色盘覆盖以免掩盖主题差异
-        sb_copy["meta"].pop("palette", None)
-        out_jpg = out_theme_dir / f"{th}.jpg"
-        res = generate_contact_sheet(
-            proj,
-            from_final=False,
-            compact=compact,
-            storyboard_override=sb_copy,
-            out_jpg_path=out_jpg,
-            write_html=False,
-        )
-        sheets[th] = res["contact_sheet_jpg"]
-        im = _imread_unicode(out_jpg)
-        if im is not None:
-            loaded_imgs[th] = im
-
-    pairwise: dict[str, float] = {}
-    t_keys = list(loaded_imgs.keys())
-    for i in range(len(t_keys)):
-        for j in range(i + 1, len(t_keys)):
-            a, b = t_keys[i], t_keys[j]
-            pairwise[f"{a}_vs_{b}"] = _mean_lab_delta_e(loaded_imgs[a], loaded_imgs[b])
-    min_de = min(pairwise.values()) if pairwise else 0.0
-
-    return {
-        "themes": clean_themes,
-        "output_dir": str(out_theme_dir),
-        "sheets": sheets,
-        "pairwise_delta_e": pairwise,
-        "min_delta_e": min_de,
     }

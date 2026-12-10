@@ -72,6 +72,11 @@ def probe_video(video_path: str | Path) -> dict[str, Any]:
     duration = float(fmt.get("duration") or v_stream.get("duration") or 0.0)
     nb_frames_raw = v_stream.get("nb_frames")
     nb_frames = int(nb_frames_raw) if nb_frames_raw and str(nb_frames_raw).isdigit() else None
+    pix_fmt = str(v_stream.get("pix_fmt") or "").strip().lower()
+    has_alpha = bool(
+        pix_fmt.startswith(("yuva", "rgba", "bgra", "argb", "abgr", "gbrap", "ya8", "ya16", "ayuv"))
+        or (v_stream.get("tags") or {}).get("alpha_mode") == "1"
+    )
 
     return {
         "path": str(path),
@@ -83,5 +88,7 @@ def probe_video(video_path: str | Path) -> dict[str, Any]:
         "has_audio": a_stream is not None,
         "video_codec": v_stream.get("codec_name"),
         "audio_codec": a_stream.get("codec_name") if a_stream else None,
+        "pix_fmt": pix_fmt or None,
+        "has_alpha": has_alpha,
         "nb_frames": nb_frames,
     }
