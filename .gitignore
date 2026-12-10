@@ -37,7 +37,8 @@ assets/broll_library/*/*
 
 # 本地工具二进制与临时缓存
 tools/
-/vendor/
+/vendor/*
+!/vendor/FredTalk
 cache/
 docs/research/frames/
 output/

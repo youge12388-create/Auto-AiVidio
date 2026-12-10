@@ -1,0 +1,3 @@
+[submodule "vendor/FredTalk"]
+	path = vendor/FredTalk
+	url = https://github.com/njrhts2kvv-star/FredTalk.git
