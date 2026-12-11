@@ -3,7 +3,7 @@
 本仓库是**零模板束缚的 AI 导演与自由画布视频生产线**，包含三轨协同引擎：
 1. **口播三层混合制 + 零约束自由画布引擎**（`make_video.py` + `templates/canvas_stage.html` + `templates/canvas_kit.js`）：真人出镜/画中画/AR 夹心 + 高清自有实录/真视频/2× DPI 网页证据/亚像素推镜素材 + **AI 根据每片文案与素材从零原创的自由画面（HTML/CSS/SVG/Canvas/Three.js/单幕独立 HTML/Lottie/Manim/文生图）** + 剪映多轨草稿；
 2. **Vibe Motion 3D 动效与音乐卡点引擎**（`vibe.py` + `vibe/`）：Three.js WebGL 2.0 60fps 锁帧自由 3D 空间、BGM 节拍卡点、AR 景深夹心；
-3. **云端 GPU 电影级 Blender 光追引擎**（`make_video.py cloud3d`）：通过官方 `google-colab-cli` 调度云端 GPU 跑无头 Blender 4.2 Cycles OptiX 路径追踪中文 3D 镜头，支持全屏 MP4 与透明底 ProRes 4444 MOV 自动归档至 `assets/own/` 汇入混剪与剪映，并强制渲染后自动关机释放算力。
+3. **云端 GPU 电影级 Blender 光追引擎**（`make_video.py cloud3d`）：通过官方 `google-colab-cli` 调度云端 GPU 跑无头 Blender 4.2 Cycles OptiX 路径追踪中文 3D 镜头，支持全屏 MP4 与透明底 ProRes 4444 MOV 自动归档至 `projects/<name>/assets/own/` 汇入混剪与剪映，并强制渲染后自动关机释放算力。
 
 > 端到端完整创作 SOP（含前置强制交互双闸口）见 `skills/auto-aividio/SKILL.md`；口播剪辑节奏与手法决策（融合 `kelip-edit` 613 分钟头部统计）见 `skills/editing-craft/SKILL.md`；多源峰值音效见 `skills/sound/SKILL.md`；原创美术指导原则见 `docs/aesthetic-bible.md`。
 
@@ -19,7 +19,7 @@
 2. **三层混合制配比与真实素材优先（无 60 秒豁免）**：
    - 推荐构成：真人出镜 20%–30% + 自有实拍/真视频/高清摄影/少量网页证据 40%–50% + AI 原创动态视觉/信息图 20%–30%；
    - 纯代码画面硬上限：长片（≥ 60s）**≤ 55%**、真视频 B-roll 目标 **≥ 15%**；短片（20–59s）**≤ 60%**（建议 ≤ 55%）、真视频 B-roll 建议 **≥ 12%**；非纯配音片严防 0% 真人露脸（纯配音片设 `meta.no_presenter: true`）；网页证据建议 **≤ 22%**（硬上限 **35%**）。
-   - **自有素材优先与无贴题素材路由**：用户提供实拍/录屏优先导入 `assets/own/`；`match` / `stock` 默认过滤已停用条目与近 **4 片**跨片冷却素材；**无贴题高清真视频时优先用文生图生成专属定制视觉图（配合亚像素慢推）或 AI 原创自由画面/Cloud3D，严禁拿通用老空镜硬凑时长**。
+   - **自有素材优先与无贴题素材路由**：用户提供实拍/录屏优先导入 `projects/<name>/assets/own/`；`match` / `stock` 默认过滤已停用条目与近 **4 片**跨片冷却素材；**无贴题高清真视频时优先用文生图生成专属定制视觉图（配合亚像素慢推）或 AI 原创自由画面/Cloud3D，严禁拿通用老空镜硬凑时长**。
 
 3. **画幅自由、清晰度护栏与聚焦运镜**：
    - 默认 `1920×1080` 横屏（仅用户明确要求竖屏时设 `meta.aspect: "9:16"`），默认 `topbar_height: 0` 全画幅自由构图。
@@ -30,18 +30,19 @@
 4. **口播剪辑决策与反 PPT 铁律（融合 `kelip-edit` 头部统计，详参 `skills/editing-craft/SKILL.md`）**：
    - 先从 `xiaolin`（27.5 刀/分）/ `hetongxue`（24.2 刀/分）/ `mediastorm`（17.7 刀/分）/ `koubo_pip` 选定剪辑节奏基准，再按文案与素材自由设计画面；
    - **挂在具体词上，不做机械翻页 PPT**：优先挂名词/地名/型号/数字与转折连词；停顿后词早 `~120ms` 切进停顿、句中词卡 Whisper 开口 `~0ms`，整屏 `≤ 0.35s` 吸进停顿；换镜 **87%–95% 用硬切**（转场 5%–13%），低能量占 80%–90%；字/图停留 **`≥ 1.0s`**，最后动作离下一刀 **`≥ 0.5s`**；主动登记 `no_edit` 留白句与每刀 `why`；粗剪接缝处主讲可见须帧级掩盖；
-   - 截图数字与口播严格一致、隐私信息打码、外部素材标 `source_note`、口播提速（1.03–1.10×）只能在规划前只加速人声与时间轴。
+   - 截图数字与口播严格一致、隐私信息打码、外部素材标 `source_note`、口播提速（1.03–1.10×）只能在规划前只加速人声与时间轴；
+   - **语音先导与声画同步铁律（语音先出来，画面永远跟着语音与文案走）**：先提取语音骨架（词级时间戳/气口停顿/人声重音峰/粗剪接缝，`make_video.py speech`），再写《声画同步导演画面稿》（`make_video.py script init/validate/compile`），逐幕画面描写（美术世界观、构图分层、专业黑话编号、挂靠词与幕内触发词）全部写实校验通过后才允许动工组建；换镜挂在具体词上（停顿前早 ~120ms 吸进气口、句中 0ms），幕内动画一律 `ctx.cue("触发词", 0.38, M.easeOutCubic)` 绑定人声出口点（或读 `ctx.speech.energy` 做人声能量响应），**严禁盲猜动画秒数**。
 
 5. **人声、真实 BGM 与峰值对齐音效标准**：
    - 自适应 STFT Wiener 先降噪后轻压 + EBU R128 分级响度母带（`viral_explainer` `-11.5 LUFS` / `editorial_cinema` `-13.5 LUFS` / `music_showcase` `-13.0 LUFS`）；
-   - 优先使用 `assets/audio/custom/` **8 首**真实无版权多段编曲 BGM + **39 槽**全实录 CC0/Mixkit Foley 微音效（`align: "peak"` + `lead_ms` `-5..-47ms` 提前量 + **12 项 `audio.RECIPES`**，**切回主讲默认不加音效**，详参 `skills/sound/SKILL.md`）。
+   - 优先使用 `assets/audio/custom/` **17 首**真实无版权多段编曲 BGM + **44 槽**全实录 CC0/Mixkit Foley 微音效（`align: "peak"` + `lead_ms` `-5..-47ms` 提前量 + **12 项 `audio.RECIPES`**，**切回主讲默认不加音效**，详参 `skills/sound/SKILL.md`）。
 
 6. **审片与物理质量硬门禁**：
    - 必须在 `meta.visual_reviews` 登记真实 1–5 分审片评分与评语，完成自由画面精修并删除 `meta._needs_polish`；
    - `qa.py` 聚焦**结果与物理品质**（自由画布实现完整性、渲染无 JS 报错、无死黑/全白/闪帧、清晰度放大上限、跨片素材 SHA-256 防复用、三层真实混合比例、EBU R128 响度与字幕可读性），不再用固定模板条框束缚创意。
 
 7. **双引擎前置硬停交互红线（严禁偷跑，覆盖 `make_video.py` 与 `vibe.py`）**：
-   - **硬停闸口 1（动工前 · 先出原创视觉与分镜策划问用户确认）**：分析完原片/素材/BGM 后，**严禁直接写完一整片 `storyboard.json` / `scenes.js` / `film.js`**；必须先向用户呈报完整策划案（原创美术方向、基于素材提炼的色彩/材质/字体/空间感、2–3 套原创概念方向对比样帧 `output/style_preview.jpg`、剪辑节奏预设、音乐与音效规划、逐幕构图与文案安排），并**用 `ask_question` 或结束当前轮次等待用户拍板**后再动工；
+   - **硬停闸口 1（动工前 · 先出《声画同步导演画面稿》与分镜策划问用户确认）**：分析完原片/素材/BGM 后，**严禁直接写完一整片 `storyboard.json` / `scenes.js` / `film.js`**；必须先写实并校验《声画同步导演画面稿》（`visual_script.json`：整片美术世界观、逐幕语音驱动的画面描写、专业黑话编号、换镜挂靠词与幕内触发词），再向用户呈报完整策划案（原创美术方向、基于素材提炼的色彩/材质/字体/空间感、2–3 套原创概念方向对比样帧 `output/style_preview.jpg`、剪辑节奏预设、音乐与音效规划、逐幕构图与文案安排），并**用 `ask_question` 或结束当前轮次等待用户拍板**后再动工；
    - **硬停闸口 2（渲染前 · 必发预览接触表给用户验收）**：生成全片预览拼图（`output/contact_sheet.jpg` 或 `output/preview_sheet.jpg`）并完成 AI 自检修复后，**必须展示给用户验收并结束当前轮次等待确认**，严禁在同一轮顺手调用 `render`；仅在用户明确批准后才允许附加 `--approved` 渲染；
    - **极窄豁免条款**：“文案你来设计 / 画面你自由发挥 / 高级感拉满”仅代表**创意委托**，**绝不等于跳过确认**；只有用户原话明确写出“跳过确认 / 不要问我 / 不用发预览 / 直接渲染出片”时，才允许免停并加 `--skip-gate`。
 
@@ -52,7 +53,7 @@
 ## 2. 高效操作规范
 
 - **读口播内容用 `make_video.py brief` 或 `subtitles.json`**，严禁整读词级 `transcript.json`；
-- **机械活交脚本、创意与审美留给 AI**：先跑 `make_video.py lookdev projects/<name>` 拿素材色温档案 → 原创 2–3 套概念样帧 HTML 跑 `--concepts` 给用户选方向 → 跑 `make_video.py scaffold projects/<name>` 生成纯时间轴与高清素材占位骨架 + 空白 `scenes.js/css` → **把全部精力倾注在每一幕的原创视觉设计与自由代码实现上**；
+- **机械活交脚本、创意与审美留给 AI**：先跑 `make_video.py lookdev projects/<name>` 拿素材色温档案，`make_video.py lexicon` 查专业黑话（264 条动效/运镜/布光 + 48 套影像史流派），`make_video.py script init projects/<name>` 生成带语音锚点的《声画同步导演画面稿》并逐幕写实、`script validate/compile` 校验编译 → 原创 2–3 套概念样帧 HTML 跑 `--concepts` 给用户选方向 → 跑 `make_video.py scaffold projects/<name>` 生成纯时间轴与高清素材占位骨架 + 空白 `scenes.js/css` → **把全部精力倾注在每一幕的原创视觉设计与自由代码实现上**（幕内动画用 `ctx.cue("词")` 卡人声出口点，严禁盲猜秒数）；
 - **一步预审**：渲染前运行 `make_video.py preflight projects/<name> --strict`（串联 `ledger` + `verify` + `contact_sheet.jpg`），先肉眼审接触表，仅对疑似遮挡/溢出的个别镜头抽看单帧原图精修。
 
 ## 3. 核心模块速查
@@ -60,6 +61,7 @@
 - **零约束自由画布运行时**：`templates/{canvas_stage.html,canvas_kit.js,lottie_plugin.js}`、`templates/vendor/{three.min.js,lottie.min.js}`
 - **预处理与粗剪**：`src/koubo/{probe,silence,asr,face,roughcut}.py`
 - **素材色温分析、原创概念预演、剪辑决策与纯时间轴骨架**：`src/koubo/{lookdev,editorial,matcher,planner,scaffold,component_hub,ext_engines}.py`
+- **语音骨架、专业黑话词典与声画同步导演画面稿**：`src/koubo/{speech_sync,lexicon,visual_script}.py` + `assets/visual_library/{motion_prompt_catalog,film_history_styles}.json`
 - **多轨合成、清晰度画框、虚拟镜头与剪映导出**：`src/koubo/{graphics,media,framecache,camera,stock,receipts,compose,jianying,studio}.py`
 - **人声配音、真实 BGM 与峰值对齐音效**：`src/koubo/{tts,audio,sfx,audio_qa}.py`
 - **防复用台账与物理/视觉 QA**：`src/koubo/{ledger,qa}.py`

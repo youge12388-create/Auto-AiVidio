@@ -1,7 +1,19 @@
 # AI 视频高完播率导演逻辑手册（Director Playbook）
 
 > **定位**：指导从口播稿/字幕（`subtitles.json`）或纯音乐节拍（`timeline.json`）到高完播率成片分镜（`storyboard.json` / `film.js`）的叙事编排、视觉留存与声画同步逻辑。
-> **必须联动阅读**：口播剪辑决策、词锚点时机与 27 类语义手法映射见 [`skills/editing-craft/SKILL.md`](../skills/editing-craft/SKILL.md)；十套双极性主题与画框红线见 [`docs/aesthetic-bible.md`](aesthetic-bible.md)；五轴可组合语法、物理缓动与 6 大参考配方见 [`docs/motion-grammar.md`](motion-grammar.md)；峰值对齐与微音效克制细则见 [`skills/sound/SKILL.md`](../skills/sound/SKILL.md)。
+> **必须联动阅读**：口播剪辑决策、词锚点时机与 27 类语义手法映射见 [`skills/editing-craft/SKILL.md`](../skills/editing-craft/SKILL.md)；原创电影级与平面视觉审美指导见 [`docs/aesthetic-bible.md`](aesthetic-bible.md)；自由画布动效与镜头语法见 [`docs/motion-grammar.md`](motion-grammar.md)；峰值对齐与微音效克制细则见 [`skills/sound/SKILL.md`](../skills/sound/SKILL.md)；**专业视觉黑话词典（264 条动效/运镜/布光/画风 + 48 套影像史流派）用 `make_video.py lexicon` 检索，声画同步导演画面稿工作流见 `make_video.py script init/validate/compile` + `output/speech_skeleton.json` 语音骨架**。
+>
+> **§二 的“原语路由表”为旧固定模板架构遗留参考，现引擎已零模板化**：自由画布下画面实现 100% 由 AI 按《声画同步导演画面稿》从零原创（原生 HTML/CSS/SVG/Canvas/Three.js/Lottie/Manim/文生图/Cloud3D），下表中的旧原语名仅作叙事语义的参考性构图提示，不得当作固定组件套用。
+
+---
+
+## 〇、 语音与文案驱动的声画同步创作总则（Voice-First）
+
+口播视频的语音永远先于画面存在，画面必须**跟着语音与文案走**，而不是按文案硬凑秒数：
+1. **先听骨架再写画面**：`make_video.py speech projects/<name>` 提取语音骨架（词级时间戳、气口停顿、人声重音峰、粗剪接缝），`brief` 已自动附带骨架简报；
+2. **先写画面稿再动工**：`make_video.py script init projects/<name>` 生成《声画同步导演画面稿》，AI 逐幕写实 `art_direction`（整片美术世界观）/ `visual_vision`（该句语音的画面主体与构图分层）/ `anchor_word`（换镜挂靠词）/ `speech_cues`（念到「某词」瞬间的幕内动作 + 黑话编号）/ `asset_needs`（本幕组建需求），`script validate` 校验通过后才 `script compile` 编译组建；
+3. **卡词不卡句**：换镜挂靠词用 `speech --locate "<词>" --snap` 精确解析（停顿前早 ~120ms 吸进气口）；幕内动画在 `scenes.js` 里一律 `ctx.cue("触发词", 0.38, M.easeOutCubic)` 绑定人声出口点（或读 `ctx.speech.energy` 做人声能量响应），严禁盲猜动画秒数；
+4. **专业黑话写画面**：动笔前用 `make_video.py lexicon` 检索 264 条动效/运镜/布光/画风黑话（如 `#001 Pop-in`、`#032 Dolly zoom`、`#033 Rack focus`、`#105 Chiaroscuro`，含精确到毫秒/像素/弹簧公式的物理参数 `spec_en`）与 48 套影像史流派（如 `fh_08_bauhaus`、`fh_24_wong_kar_wai`），把画面写成内行人看得懂的专业分镜，再按物理参数落代码。
 
 ---
 
@@ -56,7 +68,7 @@
 - **峰值预滚提前 + 切回主讲留白**：转场与动效 SFX 一律 `align: "peak"` + `lead_ms: -5..-47ms`（声音比画面略早 0.2–1.5 帧拉动切换）；**切回主讲人默认不加音效**，从主讲切出进核心证据/图表给清晰引导音；
 - **EBU R128 分级母带**：人声先自适应 STFT Wiener 降噪再轻压，按原型选择 `meta.audio.master_profile`（`viral_explainer` `-11.5 LUFS` / `editorial_cinema` `-13.5 LUFS` / `music_showcase` `-13.0 LUFS`）；
 - **前瞻闪避与 Showreel 释放**：BGM 在 `0.25–0.45s` 气口自动抬升 `+3.5..+4.5dB`，`0.45–1.0s` 章节停顿抬升 `+6..+9.5dB`；连续 `≥ 1.5s` 无旁白的 3D/产品展示间奏自动撤除 Vocal Pocket 挖槽并推起 `+10..+14dB`，实现 **“讲原理时透明克制，秀效果时音乐全开”**；
-- **全实录克制微音效**：仓内已落盘 **39 槽实录 CC0/Mixkit Foley** 与 **8 首真实多段编曲 BGM**，由 **12 项 `audio.RECIPES`** 按原语锚点自动推导（含微爆发与复合层），严禁框内快切图连发 Whoosh，核心金句/口语模仿设 `scene.sfx_silence: true` 留白。
+- **全实录克制微音效**：仓内已落盘 **44 槽实录 CC0/Mixkit Foley** 与 **17 首真实多段编曲 BGM**，由 **12 项 `audio.RECIPES`** 按原语锚点自动推导（含微爆发与复合层），严禁框内快切图连发 Whoosh，核心金句/口语模仿设 `scene.sfx_silence: true` 留白。
 
 ### 9. 可二次编辑工程闭环
 - 同一份 `storyboard.json` 同步产出直出 `final.mp4`、纯净舞台轨、三路独立音轨 `stems/` 与剪映专业版原生多轨草稿（媒体变换坐标与自适应画框严格一致）。

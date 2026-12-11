@@ -16,7 +16,7 @@ description: >-
 适用于 **Antigravity、Claude Code、Codex、Cursor** 等支持终端命令与视觉审片的 AI Agent，覆盖三条协同生产线：
 - **路线 A（口播三层混合制 × 零模板自由画布 · `make_video.py`）**：真人出镜/画中画/AR 夹心 + 高清自有实录/真视频/2× DPI 网页证据/亚像素推镜素材 + **AI 根据每片文案与素材从零原创的自由画布画面（HTML/CSS/SVG/Canvas/Three.js/单幕独立 HTML/Lottie/Manim/文生图）** + 峰值对齐实录音效 + 剪映多轨草稿；
 - **路线 B（3D 动效 / 纯 BGM 卡点 / AR 夹心 · `vibe.py`）**：Three.js WebGL 2.0 60fps 确定性锁帧、自由光影材质与节拍网格卡点、AR 人物景深夹心；
-- **云端高定 3D 光追增强（`make_video.py cloud3d`）**：当片头钩子、重磅概念特写需要电影级物理光影、折射玻璃或透明底高定标题叠层时，通过云端 Colab GPU 跑 Blender 4.2 Cycles OptiX 先出 3 帧预览审片，获批后输出全屏 MP4 或透明 ProRes 4444 MOV 自动归档至 `assets/own/` 汇入路线 A/B 与剪映草稿（渲染后自动关机）。
+- **云端高定 3D 光追增强（`make_video.py cloud3d`）**：当片头钩子、重磅概念特写需要电影级物理光影、折射玻璃或透明底高定标题叠层时，通过云端 Colab GPU 跑 Blender 4.2 Cycles OptiX 先出 3 帧预览审片，获批后输出全屏 MP4 或透明 ProRes 4444 MOV 自动归档至 `projects/<name>/assets/own/` 汇入路线 A/B 与剪映草稿（渲染后自动关机）。
 
 ---
 
@@ -59,7 +59,7 @@ description: >-
 1. **三层混合制与真实影像优先**：真人出镜 20%–30%（纯配音设 `meta.no_presenter: true`）+ 自有实录/高清真视频/摄影/少量网页证据 40%–50% + AI 原创动态画面 20%–30%；纯代码硬上限：长片 ≥ 60s ≤ 55%（真视频 ≥ 15%），短片 20–59s ≤ 60%（建议 ≤ 55%，真视频 ≥ 12%）；网页证据建议 ≤ 22%（硬上限 35%）；无贴题高清真视频时优先用文生图生成专属定制视觉图（配亚像素缓推）或自由原创画面/Cloud3D，严禁老空镜硬凑。
 2. **清晰度护栏 × 自由叠合**：非 `ambient_bg` 媒体放大硬上限 **`≤ 1.25×`**（低清/跨幅面/截图用 `layout: "auto"`, `frame: "auto"`，竖图进横屏路由 `device_phone`）；原生透明通道素材（Blender ProRes 4444 `.mov` / Manim `.mov` / 透明 `.png`）自动保留 Alpha；`hetongxue`/`mediastorm` 拿到原生 ≥ 1080p 实拍允许裸全屏直出（`layout: "full"`, `allow_fullbleed: true`, `frame: "none"`）；画框与字幕配色由 `meta.palette` / `meta.subtitle` / `clip.palette` 自由设定；自由画布代码可用 `ctx.mediaBox` 精确对齐实拍边框做 `layer: "media_sandwich"` / `"over_person"` / `"ar_sandwich"` 透明前景排版；需要把画面突然平移放大看清细节时，按需调用 `camera_track` / `scene.focus_zooms`。
 3. **剪辑节奏铁律（详见 `skills/editing-craft/SKILL.md`）**：先定节奏基准（`xiaolin` / `hetongxue` / `mediastorm` / `koubo_pip`）；72%–91% 的剪辑挂在具体实体词/数字/转折词上，严禁每行字幕翻页 PPT；停顿后词早 `~120ms` 切进停顿、句中词卡 Whisper 开口 `~0ms`；换镜 87%–95% 用硬切、80%–90% 低能量；字/图停留 `≥ 1.0s`，最后动作离下一刀 `≥ 0.5s`；登记 `no_edit` 留白句与每刀 `why`；粗剪接缝帧级掩盖；口播提速（1.03–1.10×）只能前置加速人声与时间轴。
-4. **声音与峰值对齐微音效**：优先用 `assets/audio/custom/` 8 首真实 BGM + 39 槽实录 Foley 微音效（`align: "peak"` + `lead_ms`，字段用 `gain`）+ EBU R128 母带，**切回主讲默认不加音效**（详见 `skills/sound/SKILL.md`）。
+4. **声音与峰值对齐微音效**：优先用 `assets/audio/custom/` 17 首真实 BGM + 44 槽实录 Foley 微音效（`align: "peak"` + `lead_ms`，字段用 `gain`）+ EBU R128 母带，**切回主讲默认不加音效**（详见 `skills/sound/SKILL.md`）。
 
 ### 执行步骤
 1. **Step 1 · 建基 + 字幕对齐 + 素材盘点**
@@ -71,15 +71,24 @@ description: >-
    <PY> make_video.py brief projects/<name>
    <PY> make_video.py lookdev projects/<name>
    ```
-   读 `brief` 的字幕与 `output/lookdev/material_brief.json` 的真实素材色温档案，并目视检查 `output/assets_sheet.jpg` 剔除低质或不贴题素材。
-2. **Step 2 · 【硬停闸口 1】原创视觉概念样帧对比 + 完整策划案拍板**
+   读 `brief` 的字幕与语音骨架简报（prep/tts 已自动生成 `output/speech_skeleton.json`：词级时间戳、气口停顿、人声重音峰与粗剪接缝），以及 `output/lookdev/material_brief.json` 的真实素材色温档案，并目视检查 `output/assets_sheet.jpg` 剔除低质或不贴题素材。
+2. **Step 2 · 语音+文案驱动写《声画同步导演画面稿》→ 【硬停闸口 1】概念样帧 + 完整策划案拍板**
+   - **先查专业黑话再动笔**：`<PY> make_video.py lexicon --suggest-for "<开篇句>"` 与 `lexicon "<关键词>" --show-spec` 检索 264 条动效/运镜/布光/画风黑话与 48 套影像史流派（含精确到毫秒/像素/弹簧公式的物理参数）；
+   - **生成带语音锚点的初始画面稿**：`<PY> make_video.py script init projects/<name> --pacing curated --editing-style <节奏预设>`（产出 `visual_script.json` + 人读审阅版 `visual_script.md`）；
+   - **严禁直接开写全片 scenes.js！** AI 必须先把《声画同步导演画面稿》逐幕写实：
+     - `art_direction`：整片美术世界观（60-30-10 色彩、材质与布光黑话、字阶、动效物理手感）+ 参考影像流派编号；
+     - 每幕 `visual_vision`：按该句语音原话写清画面主体、构图分层（Z0 底面/Z1 信息层/Z2 主体/Z3 前景）、材质光影，直接翻译该句逻辑；
+     - 每幕 `anchor_word`（换镜挂靠词）与 `speech_cues`（念到「某词」瞬间的幕内画面动作 + 黑话编号 + 微音效）；
+     - 每幕 `asset_needs`：本幕究竟需要纯自由画布 / 自有实拍 / 定向新拉素材 / 文生图（写清中英提示词）/ 3D，明确组建计划；
+     - 填写真实 `why`（每刀剪辑与画面语义依据），登记 `no_edit` 留白句，删除 `_draft`，运行 `<PY> make_video.py script validate projects/<name>` 直到 0 错误；
    - 根据本片文案语境、情绪与真实素材主色，**AI 独立创作 2–3 套风格迥异的原创概念样帧 HTML**（写入 `projects/<name>/lookdev_concepts/dir_a.html`, `dir_b.html`, `dir_c.html`——切忌敷衍换色，要真正拉开构图秩序、光影材质、排版气质与空间层次差距！）；
    - 渲染对比预演图：
      ```bash
      <PY> make_video.py lookdev projects/<name> --concepts lookdev_concepts/dir_a.html,lookdev_concepts/dir_b.html,lookdev_concepts/dir_c.html --aspect 16:9
      ```
-   - 先自己目视检查 `output/style_preview.jpg` 确保概念样帧品质惊艳、无溢出；再用通俗大白话向用户呈报 `output/style_preview.jpg`、原创美术方向、剪辑节奏、音乐音效和逐幕画面构思，并用 `ask_question` 请用户拍板。**STOP 并等待用户回复！**
-3. **Step 3 · 生成纯时间轴骨架 + 逐幕自由原创画面制作**
+   - 先自己目视检查 `output/style_preview.jpg` 与 `visual_script.md` 确保概念样帧品质惊艳、画面稿无占位空壳；再用通俗大白话向用户呈报 `output/style_preview.jpg`、原创美术方向、剪辑节奏、音乐音效和逐幕画面构思，并用 `ask_question` 请用户拍板。**STOP 并等待用户回复！**
+3. **Step 3 · 编译画面稿 + 生成纯时间轴骨架 + 逐幕自由原创画面制作**
+   - 用户拍板后先编译画面稿（解析挂靠词精确帧号与幕内 ctx.cue 语音锚点、透传黑话物理参数、产出定向组建清单）：`<PY> make_video.py script compile projects/<name>`（画稿校验不过加 `--strict` 硬停）；
    - 如为精剪长片，可先用 `editplan resolve` 精确解析挂词帧号与停顿吸附：
      ```bash
      <PY> make_video.py editplan resolve projects/<name> --plan projects/<name>/edit_plan.json
@@ -88,7 +97,7 @@ description: >-
      ```bash
      <PY> make_video.py scaffold projects/<name> --aspect 16:9 --pacing curated --editing-style <节奏预设>
      ```
-   - **核心创作阶段**：基于用户拍板的视觉方向，在 `projects/<name>/scenes.js` & `scenes.css`（或单幕独立 `scenes/sXX.html`）中**为每一幕量身编写高质量自由画面代码**（充分利用 `KouboCanvas` 的数学弹簧、SVG 路径动画、Canvas/Three.js、`ctx.mediaBox` 实拍坐标对齐、Lottie、Manim、文生图与 Cloud3D），同时在 `storyboard.json` 中完善 `meta.art_direction`、`meta.palette`、`meta.subtitle` 自由配色、`meta.visual_reviews` 真实审片打分与 `sfx_cues`，完成后删除 `_needs_polish`。
+   - **核心创作阶段**：基于用户拍板的视觉方向，在 `projects/<name>/scenes.js` & `scenes.css`（或单幕独立 `scenes/sXX.html`）中**为每一幕量身编写高质量自由画面代码**（充分利用 `KouboCanvas` 的数学弹簧、SVG 路径动画、Canvas/Three.js、`ctx.mediaBox` 实拍坐标对齐、Lottie、Manim、文生图与 Cloud3D）；**严禁盲猜动画秒数**——幕内动画一律用 `ctx.cue("触发词", 0.38, M.easeOutCubic)` 绑定人声出口点（或读 `ctx.speech.energy` 做人声能量响应），并对照 `visual_script.resolved.json` 中该幕 `lexicon_resolved` 的物理参数落动画曲线；同时在 `storyboard.json` 中完善 `meta.art_direction`、`meta.palette`、`meta.subtitle` 自由配色、`meta.visual_reviews` 真实审片打分与 `sfx_cues`，完成后删除 `_needs_polish`。
 4. **Step 4 · 【硬停闸口 2】一键物理预审 + 全片接触表交用户验收**
    ```bash
    <PY> make_video.py preflight projects/<name> --strict
@@ -128,3 +137,5 @@ description: >-
 - 导演叙事与留存编排：`docs/director-playbook.md`
 - 3D 引擎积木参考：`vibe/README.md`、`vibe/vibe_kit.js`
 - 峰值对齐音效与多源检索：`skills/sound/SKILL.md`
+- 专业视觉黑话词典（264 动效/运镜/布光/画风 + 48 套影像史流派）：用 `make_video.py lexicon` 检索 `assets/visual_library/` 两大词库
+- 声画同步导演画面稿工作流：`make_video.py script init/validate/compile` + `output/speech_skeleton.json` 语音骨架（词级时间戳/气口/重音峰）

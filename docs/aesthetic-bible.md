@@ -34,6 +34,16 @@
 
 ---
 
+## 二·五、 专业黑话词典与好作品标杆（写画面先查词、对标先看标杆）
+
+1. **写画面之前先查专业黑话**：仓内两大词库随时可查（`make_video.py lexicon`）：
+   - `assets/visual_library/motion_prompt_catalog.json`（MIT · showheyohtaki/motion-prompt）：**264 条**动效、镜头运动、UI 交互、摄影布光、画风与图解中英黑话，每条含精确到毫秒/像素/弹簧公式的物理参数 `spec_en`（如 `#001 Pop-in`、`#004 Line draw`、`#033 Rack focus`、`#097 Backlight`）；
+   - `assets/visual_library/film_history_styles.json`：跨越 200 年影像史的 **48 套**高辨识度流派（色卡 + 中英结构化提示词，如 `fh_08_bauhaus`、`fh_24_wong_kar_wai`、`fh_33_linear_glass`、`fh_48_macro_phantom`）；
+   - 用法：`lexicon --suggest-for "<一句文案>"` 自动推荐、`lexicon "<关键词>" --show-spec` 查物理参数、`lexicon --get fh_08_bauhaus` 精确查流派；画面稿（`visual_script.json`）中引用编号后，编译阶段会自动透传对应物理规格。
+2. **好作品标杆已沉淀在 `docs/research/`**：7 条爆款对标视频的 30fps 逐帧法医拆解（分层 Z-Stack、逐帧运动曲线、像素级色值与切镜频率），写每一幕前先找同类标杆段落对照，把“盖章砸落弹簧 3-4 帧 100-133ms + 12px 过冲”这种具象参数写进画面描写，而不是停留在“高级感”这类空话。
+
+---
+
 ## 三、 动效物理与电影级微细节（去廉价 AI 味指南）
 
 1. **真实物理而非僵硬线性**：多用 `KouboCanvas.math.spring`（阻尼弹簧）与 `easeOutExpo / easeOutQuart / cubicBezier(0.22, 1, 0.36, 1)`，做到“起势干脆、落定丝滑”；入场按语义错峰 `40–90ms`（`stagger`），不让所有元素死板同时出现。
