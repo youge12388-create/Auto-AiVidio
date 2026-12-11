@@ -12,6 +12,7 @@ import copy
 import importlib.metadata
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -36,6 +37,15 @@ _MANIM_QUALITY_MAP: dict[str, tuple[str, str, int]] = {
     "1080x1920p30": ("h", "1080,1920", 30),
     "4k60": ("k", "3840,2160", 60),
 }
+
+
+def _utf8_python_env() -> dict[str, str]:
+    """强制 Python 子进程使用 UTF-8，兼容中文 Windows 默认 GBK 导致的解码/读文件失败。"""
+    env = dict(os.environ)
+    # 这些子进程读取的都是 UTF-8 工程文件，必须覆盖掉可能存在的 GBK/UTF-8=0 设置
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    return env
 
 
 def inline_storyboard_lottie_assets(
@@ -411,7 +421,14 @@ def render_manim_clip(
         if transparent:
             cmd.append("--transparent")
         cmd.extend([str(src), str(scene_name)])
-        res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        res = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=_utf8_python_env(),
+        )
         if res.returncode != 0:
             tail = "\n".join((res.stderr or res.stdout or "").splitlines()[-20:])
             raise RuntimeError(f"Manim 渲染失败 (exit={res.returncode}):\n{tail}")
@@ -471,7 +488,14 @@ def search_fredtalk_catalog(
     if ref_id:
         cmd.extend(["--id", ref_id])
 
-    res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    res = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_utf8_python_env(),
+    )
     if res.returncode != 0:
         err = (res.stderr or res.stdout or "").strip()
         raise RuntimeError(f"FredTalk 检索失败 (exit={res.returncode}): {err}")

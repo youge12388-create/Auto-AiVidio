@@ -3,6 +3,10 @@ $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $Root
 
+# 中文 Windows 默认 GBK：统一 UTF-8，避免子进程文本解码导致测试与组件检索误报
+$env:PYTHONUTF8 = "1"
+$env:PYTHONIOENCODING = "utf-8"
+
 Write-Host "[1/4] 检查 Python 环境..." -ForegroundColor Cyan
 $py = Get-Command python -ErrorAction SilentlyContinue
 if (-not $py) {

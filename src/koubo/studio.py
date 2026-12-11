@@ -41,6 +41,15 @@ _BGM_STYLES = [
     "indie_vibe",
     "phonk_showreel",
     "nudisco_ui",
+    "lofi_editorial",
+    "felt_piano",
+    "silicon_minimal",
+    "science_pulse",
+    "chill_jazz",
+    "investigative_doc",
+    "humanist_hope",
+    "deep_house_design",
+    "deep_ambient",
 ]
 _RANGE_RE = re.compile(r"bytes=(\d*)-(\d*)")
 

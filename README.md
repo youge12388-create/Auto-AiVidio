@@ -16,7 +16,7 @@
 ### 2. 三轨协同制作引擎
 1. **口播混合制 + 自由画布引擎（`make_video.py`）**：真人出镜（YuNet 自动人脸定位与平滑缩放/Push Zoom）+ 高清实录/网页证据/亚像素推镜 + AI 原创自由动态画面 + 剪映多轨草稿导出。
 2. **Vibe Motion 3D 与音乐卡点引擎（`vibe.py` + `vibe/`）**：Three.js WebGL 2.0 60fps 锁帧自由 3D 空间、BGM 节拍网格自动分析与强拍卡点、AR 人物景深夹心合成。
-3. **云端 GPU 电影级 Blender 光追引擎（`make_video.py cloud3d`）**：通过 `google-colab-cli` 调度云端 GPU 跑无头 Blender 4.2 Cycles OptiX 路径追踪中文 3D 镜头，支持全屏 MP4 与透明底 ProRes 4444 MOV 自动归档至 `assets/own/`，渲染完自动关机释放算力。
+3. **云端 GPU 电影级 Blender 光追引擎（`make_video.py cloud3d`）**：通过 `google-colab-cli` 调度云端 GPU 跑无头 Blender 4.2 Cycles OptiX 路径追踪中文 3D 镜头，支持全屏 MP4 与透明底 ProRes 4444 MOV 自动归档至 `projects/<name>/assets/own/`，渲染完自动关机释放算力。
 
 ### 3. 前置硬停双闸口防返工工作流
 - **闸口 1（动工前 · 概念策划与样帧拍板）**：先用 `make_video.py lookdev projects/<name> --concepts ...` 生成 2–3 套原创概念对比样帧 `output/style_preview.jpg`，连同逐幕视觉设想与配音规划一起呈报确认，拍板后再写全片代码。
@@ -33,7 +33,7 @@
 
 ### 6. 广播级人声、真实 BGM 与峰值对齐实录音效
 - **人声母带与 EBU R128 闭环校准**：自适应 STFT Wiener 先降噪后轻压 + 分级响度母带（`viral_explainer` `-11.5 LUFS` / `editorial_cinema` `-13.5 LUFS` / `music_showcase` `-13.0 LUFS`）+ True Peak 限幅。
-- **8 首无版权多段编曲 BGM + 44 槽随仓实录 Foley 音效**：含 39 槽基础界面/物理/转场音效 + 5 槽风格拓展音效（铅笔书写、8-bit 跳跃与金币、水滴、卡通弹簧），支持 `align: "peak"` + `lead_ms`（`-5..-47ms`）提前量与 12 项 `audio.RECIPES`；并集成 **Sound Skill**（`Kenney -> Freesound -> Mixkit -> Pixabay`）支持按需检索并晋升新音效。
+- **17 首无版权多段编曲 BGM + 44 槽随仓实录 Foley 音效**：含 39 槽基础界面/物理/转场音效 + 5 槽风格拓展音效（铅笔书写、8-bit 跳跃与金币、水滴、卡通弹簧），支持 `align: "peak"` + `lead_ms`（`-5..-47ms`）提前量与 12 项 `audio.RECIPES`；并集成 **Sound Skill**（`Kenney -> Freesound -> Mixkit -> Pixabay`）支持按需检索并晋升新音效。
 
 ---
 
@@ -47,7 +47,7 @@
 | **商业免版权图库** | Pexels / Pixabay（`.env` 配置免费 Key） | 免费 Key | 在 `.env` 填入 `PEXELS_API_KEY` / `PIXABAY_API_KEY` |
 | **2× DPI 网页实拍证据** | Playwright Headless Chrome（`src/koubo/receipts.py`） | 无需 | `make_video.py capture projects/<name> --url "<URL>"` 或 `--topic "<词>"` |
 | **44 槽实录 Foley 音效** | Kenney CC0 + Wikimedia CC0 + Freesound CC0 + Mixkit Free | 无需 | 已随仓保存在 `assets/audio/custom/*.wav`，详见 [sfx_manifest.json](assets/audio/custom/sfx_manifest.json)；可用 `sfx search/get/autofill` 按需扩展 |
-| **8 首多段编曲 BGM** | Archive.org · Kevin MacLeod（CC-BY 3.0） | 无需 | 执行 `.venv\Scripts\python.exe scripts\fetch_bgm.py` 一键拉取，清单见 [manifest.json](assets/audio/custom/manifest.json) |
+| **17 首多段编曲 BGM** | Archive.org · Kevin MacLeod（CC-BY 3.0） | 无需 | 执行 `.venv\Scripts\python.exe scripts\fetch_bgm.py` 一键拉取，清单见 [manifest.json](assets/audio/custom/manifest.json) |
 
 ---
 
@@ -65,7 +65,7 @@ git clone --recursive https://github.com/youge12388-create/Auto-AiVidio.git
 cd Auto-AiVidio
 powershell -ExecutionPolicy Bypass -File .\setup.ps1
 
-# 拉取 8 首 CC-BY 3.0 真实多段编曲 BGM（44 槽实录 Foley 音效与 YuNet 人脸模型已随仓自带）
+# 拉取 17 首 CC-BY 3.0 真实多段编曲 BGM（44 槽实录 Foley 音效与 YuNet 人脸模型已随仓自带）
 .venv\Scripts\python.exe scripts\fetch_bgm.py
 ```
 
@@ -128,7 +128,7 @@ Auto-AiVidio/
 ├── vibe.py                        # Vibe Motion 3D 与 BGM 节拍卡点引擎入口
 ├── AGENTS.md                      # 零模板自由画布架构规范与前置硬停红线
 ├── scripts/
-│   └── fetch_bgm.py               # 一键拉取并校验 8 首 CC-BY 3.0 真实多段编曲 BGM
+│   └── fetch_bgm.py               # 一键拉取并校验 17 首 CC-BY 3.0 真实多段编曲 BGM
 ├── docs/
 │   ├── aesthetic-bible.md         # 零模板原创美术指导与清晰度/构图护栏
 │   ├── motion-grammar.md          # 自由画布动效物理手感、弹簧缓动与确定性规范

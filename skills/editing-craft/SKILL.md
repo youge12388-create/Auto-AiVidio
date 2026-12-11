@@ -10,7 +10,7 @@ description: >-
 
 # Editing Craft · 口播剪辑决策与手法运用大师技能
 
-> **核心理念**：`Auto-AiVidio` 已经具备零模板自由画布、分辨率感知自适应画框、39 槽峰值对齐音效与 60fps 3D 引擎；真正决定一条片子像**头部创作者成片**还是**机械翻页 AI PPT**的，是**剪辑决策层**：
+> **核心理念**：`Auto-AiVidio` 已经具备零模板自由画布、分辨率感知自适应画框、44 槽峰值对齐音效与 60fps 3D 引擎；真正决定一条片子像**头部创作者成片**还是**机械翻页 AI PPT**的，是**剪辑决策层**：
 > 1. **什么时候剪**（挂在具体词上、区分停顿后与句中提前量、整屏吸附停顿、停留与收尾硬门槛、何时主动不剪）；
 > 2. **剪成什么手法**（按 27 类口播句子语义 × 7 类画面需求 × 主/陪衬句，明确每一刀该给实拍、真人景别变化还是 AI 原创定制可视化）；
 > 3. **配什么素材、对得多准、怎么防限流与穿帮**（整屏泛指场景 vs 叠层精确实体、截图数字一致性、接缝帧级掩盖、前置口播变速）。
@@ -106,7 +106,7 @@ description: >-
 | **列举 / 步骤** (`M.LIST` / `M.STEP`) | 分步揭示（小Lin说 137 次）、要点逐条、换版式↑ | `bullets` / `pipeline` / `saas_curve_flow` / `split_showcase` / `card_stack_3d`（按挂靠词设 `reveal_at` / `beats` 逐条点亮，忌整屏拍死） |
 | **机制 / 结构** (`M.MECHANISM`) | 示意图 + 分步揭示（小Lin说）；3D 模型 + 缩放穿越（何同学） | `timeline_graph_flow`（`tree`/`flow`）/ `card_stack_3d` / `bento_glass_stack_3d` / `mindmap_burst` / `beam_hub_matrix`；强 3D 段落可联动 `vibe.py` |
 | **证据 / 引用** (`M.QUOTE` / `NEED.EVIDENCE`) | 网页截图 + 框选高亮 + 缓推（何同学证据句 40% 截图、48% 运镜↑）+ 角标出处 | `make_video.py capture --highlight` 2× DPI 实拍 → `framed_media_callout`（`browser` 框 + `layer: "media_sandwich"` + 亚像素慢推 `0.8%/s` + 左下角 `source_note`）或 `highlighter_doc_extract` / `quote` |
-| **例证 / 案例** (`M.EXAMPLE`) | 直接展示所说对象（约 80%）；素材库实拍或官方片 | 自有实录 `assets/own/` 或高清真视频 → `media_clips`（`layout: "auto"`, `frame: "auto"`, 面积 `24%–46%`）配 `framed_media_callout` 或原生 1080p `allow_fullbleed: true` |
+| **例证 / 案例** (`M.EXAMPLE`) | 直接展示所说对象（约 80%）；素材库实拍或官方片 | 自有实录 `projects/<name>/assets/own/` 或高清真视频 → `media_clips`（`layout: "auto"`, `frame: "auto"`, 面积 `24%–46%`）配 `framed_media_callout` 或原生 1080p `allow_fullbleed: true` |
 | **对比 / 反转** (`M.COMPARE`) | 并排对比 + 标注文字 + 切回主讲（小Lin说 39%↑） | `asymmetric_focus_morph`（零硬切焦点伸缩）/ `card_flip_reveal`（3D 误区→真相翻牌）/ `myth_buster` / `saas_compare_flow` / `speed_race` / `before_after_wipe` |
 | **身份 / 介绍他人** (`M.INTRO_OTHER`) | 该人物实拍/新闻图 + 下三分之一人名条 | 人物高清图/视频进 `framed_center`（`mat`/`polaroid`）+ `framed_media_callout` 人名身份胶囊（或 `magazine_editorial_split`），附 `source_note` |
 | **时间 / 地点** (`M.TIMEPLACE`) | 时间轴、地图、旧影像复古质感；地名是高频挂靠词 | `timeline_graph_flow`（`rail`/`atlas`）/ `timeline_evolution`；历史旧照放 `polaroid`/`mat` 画框配 `archival_paper` 局部 `aesthetic_override` |
@@ -128,7 +128,7 @@ description: >-
 - **`LAY`（版式）**：`person` 四态（`full` / `panel` / `pip` / `hidden`）× `media_clips` 自适应布局（`framed_center` / `framed_left` / `framed_right` / `split_left` / `editorial_float` / `device_phone`）× `scene.layer: "media_sandwich"`（文字在 `stage_fg` 前景清晰排布）。
 - **`TXT` & `GFX`（字与图形）**：区分两类字——① 画面自带字与左下角出处 `source_note`（算 `base` 画面本身）；② 跟着关键词跳出的大字/数字/标签/分步要点（必须有独立挂靠词时间锚点，确保停留 `≥ 1.0s` 且支持 `tts` 重映射）。
 - **`FX`（质感与氛围）**：在自由画布 `scenes.js` / `scenes.css` 中按本片文案与实拍素材自由设计底面光影、纸张/胶片微颗粒、玻璃景深与 60-30-10 色彩秩序（详见 `docs/aesthetic-bible.md`），彻底零预设皮肤束缚。
-- **`AUD`（声音）**：走 `skills/sound/SKILL.md` 39 槽实录 Foley + 12 项峰值对齐 `audio.RECIPES` + 8 首真实 BGM + **“切出给引导、切回主讲静默留白”**原则。
+- **`AUD`（声音）**：走 `skills/sound/SKILL.md` 44 槽实录 Foley + 12 项峰值对齐 `audio.RECIPES` + 17 首真实 BGM + **“切出给引导、切回主讲静默留白”**原则。
 
 ---
 

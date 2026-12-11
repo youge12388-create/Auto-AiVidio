@@ -43,7 +43,7 @@ class ClosedLoopsRegressionTests(unittest.TestCase):
         from koubo import audio, matcher
         from koubo.config import ASSETS_AUDIO_CUSTOM_DIR, STAGE_HTML_PATH
 
-        # 1. 8 首真实 BGM 全部就位
+        # 1. 8 首核心真实 BGM 全部就位（另 9 首扩展曲目见 manifest.json）
         expected_bgms = [
             "bgm_clean_minimal.wav",
             "bgm_groove_tech.wav",
@@ -492,7 +492,7 @@ window.VibeKit.defineFilm({
             proj.mkdir()
             st = _StudioState(proj)
             payload = st.load_state_payload()
-            self.assertEqual(len(payload["catalog"]["bgm_styles"]), 8)
+            self.assertEqual(len(payload["catalog"]["bgm_styles"]), 17)
             self.assertEqual(payload["storyboard"]["meta"]["subtitle"]["style"], "capsule_dark")
             self.assertEqual(payload["canvas"]["topbar_height"], 0)
             self.assertIn("stage_payload", payload)

@@ -99,7 +99,7 @@ description: >-
 
 ## 4. 真实多段 BGM、EBU R128 分级响度与前瞻闪避
 
-- **8 首真实 CC-BY 3.0 多段编曲 BGM（90–180s）**：使用 `python scripts/fetch_bgm.py` 一键拉取并声学质检至 `assets/audio/custom/bgm_*.wav`（`clean_minimal` / `groove_tech` / `business_pulse` / `warm_story` / `cinematic_epic` / `indie_vibe` / `phonk_showreel` / `nudisco_ui`），渲染时自动输出署名台账 `output/credits.txt`。严禁静默回退至 `v3` 闷糊正弦循环（回退会触发醒目告警与 `audio_qa` 的 `bgm_real_asset` warn）。
+- **17 首真实 CC-BY 3.0 多段编曲 BGM（90–180s）**：使用 `python scripts/fetch_bgm.py` 一键拉取并声学质检至 `assets/audio/custom/bgm_*.wav`（`clean_minimal` / `groove_tech` / `business_pulse` / `warm_story` / `cinematic_epic` / `indie_vibe` / `phonk_showreel` / `nudisco_ui` / `lofi_editorial` / `felt_piano` / `silicon_minimal` / `science_pulse` / `chill_jazz` / `investigative_doc` / `humanist_hope` / `deep_house_design` / `deep_ambient`），渲染时自动输出署名台账 `output/credits.txt`。严禁静默回退至 `v3` 闷糊正弦循环（回退会触发醒目告警与 `audio_qa` 的 `bgm_real_asset` warn）。
 - **EBU R128 分级响度档位（`audio.master_profile`）**：
   - `viral_explainer`（默认，对标 V1/V2/V5）：`-11.5 ±0.8 LUFS`，`LRA 2.0–3.2 LU`，`True Peak ≤ -1.0 dBTP`；
   - `editorial_cinema`（对标 V3/V4）：`-13.5 ±0.8 LUFS`，`LRA 2.5–4.0 LU`，`True Peak ≤ -1.2 dBTP`；
@@ -112,7 +112,7 @@ description: >-
 
 ## 5. 多源实录检索优先级与常用命令速查
 
-全局优先级配置在 `assets/audio/sfx_sources.json`（`kenney -> freesound -> mixkit -> pixabay`），随仓 `assets/audio/custom/` 已预置 **39 槽真实商用 Foley 实录**（含宽频立体声 `whoosh_cut`、真反向吸气 `swoosh_reverse` 及 `micro_pop_soft` / `card_snap_crisp` / `air_slide_soft`，`sfx_manifest.json` 缓存每槽实测 `peak_time_sec` / `centroid_hz` / `stereo_width` / `band`）。
+全局优先级配置在 `assets/audio/sfx_sources.json`（`kenney -> freesound -> mixkit -> pixabay`），随仓 `assets/audio/custom/` 已预置 **44 槽真实商用 Foley 实录**（含宽频立体声 `whoosh_cut`、真反向吸气 `swoosh_reverse` 及 `micro_pop_soft` / `card_snap_crisp` / `air_slide_soft`，`sfx_manifest.json` 缓存每槽实测 `peak_time_sec` / `centroid_hz` / `stereo_width` / `band`）。
 
 ```bash
 # 1) 一键拉取并质检全部 8 套真实多段 BGM

@@ -730,6 +730,15 @@ def _load_fredtalk_items(
     if str(scripts_dir) not in sys.path:
         sys.path.insert(0, str(scripts_dir))
         added_path = True
+    # FredTalk 脚本内部大量使用 Path.read_text() 的默认编码；中文 Windows 下会按 GBK
+    # 解码 UTF-8 JSON 而抛错，导致整个 FredTalk 组件池静默归零。此处仅在该调用期间
+    # 把未显式指定 encoding 的读取补成 UTF-8，显式 encoding 的调用不受影响。
+    _orig_read_text = Path.read_text
+
+    def _read_text_utf8(self: Path, encoding: str | None = None, errors: str | None = None):  # type: ignore[no-untyped-def]
+        return _orig_read_text(self, encoding=encoding or "utf-8", errors=errors)
+
+    Path.read_text = _read_text_utf8  # type: ignore[method-assign]
     try:
         from common import load_references  # type: ignore
         from library_matching import match_metadata  # type: ignore
@@ -801,6 +810,7 @@ def _load_fredtalk_items(
     except Exception:
         return []
     finally:
+        Path.read_text = _orig_read_text  # type: ignore[method-assign]
         if added_path and str(scripts_dir) in sys.path:
             try:
                 sys.path.remove(str(scripts_dir))

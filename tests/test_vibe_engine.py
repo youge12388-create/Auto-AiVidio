@@ -20,6 +20,8 @@ class TestVibeMotionCore(unittest.TestCase):
             [sys.executable, str(ROOT / "vibe.py"), "--help"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=True,
         )
         for cmd in ("analyze", "preview", "render"):

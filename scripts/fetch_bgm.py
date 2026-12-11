@@ -1,4 +1,4 @@
-"""按 assets/audio/custom/manifest.json 可靠拉取 8 首 CC-BY 3.0 真实多段编曲 BGM，转码为 48kHz 立体声 WAV 并执行频谱/立体声/时长质检。"""
+"""按 assets/audio/custom/manifest.json 可靠拉取 17 首 CC-BY 3.0 真实多段编曲 BGM，转码为 48kHz 立体声 WAV 并执行频谱/立体声/时长质检。"""
 
 from __future__ import annotations
 
