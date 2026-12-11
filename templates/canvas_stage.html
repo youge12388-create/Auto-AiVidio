@@ -158,6 +158,9 @@
       ? KC.getMediaBox(t, sc.media_clip_id)
       : KC.getMediaBox(t);
 
+    const speech = KC.getSpeechAt ? KC.getSpeechAt(t, sc) : { energy: 0, activeWord: null, words: [], pauses: [], emphasisPeaks: [], cues: {} };
+    const cues = speech.cues || {};
+
     return Object.assign(
       {
         t,
@@ -178,6 +181,12 @@
         isTransparent,
         mediaBox,
         safeArea: KC.getSafeArea(),
+        speech,
+        cues,
+        cue: (keyOrWord, durSec, easeFn, fallbackLocalT) =>
+          KC.evalCue ? KC.evalCue(sc, localT, keyOrWord, durSec, easeFn, fallbackLocalT) : M.stepProgress(localT, fallbackLocalT || 0, durSec, easeFn),
+        cueTime: (keyOrWord, fallbackLocalT) =>
+          KC.getCueTime ? KC.getCueTime(sc, keyOrWord, fallbackLocalT) : Number(fallbackLocalT || 0),
         math: M,
         el: KC.el,
         svg: KC.svg,

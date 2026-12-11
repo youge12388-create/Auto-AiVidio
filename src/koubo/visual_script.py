@@ -1,0 +1,826 @@
+"""语音+文案驱动的声画同步导演画面稿模块（Visual Script）。
+
+把创作流程从“拍脑袋直接写代码/拿旧素材凑画面”升级为真正的导演闭环：
+1. `init_visual_script`：先读语音骨架（词级时间戳 + 停顿气口 + 重音峰 + 粗剪接缝）与真实素材色温，
+   结合专业黑话词典（264 条动效/运镜/布光 + 48 套影像史风格）自动生成带语音锚点候选的初始画面稿
+   `visual_script.json` 与 `visual_script.md`；
+2. `validate_visual_script`：检查整片美术世界观与每一幕是否写实（心目中的画面描写、有效专业黑话、
+   挂靠词与幕内语音触发词是否真实存在并落在区间内、素材组建计划是否明确）；
+3. `compile_visual_script`：把 AI 写完的《声画同步导演画面稿》编译落地——
+   - 精确解析换镜挂靠词（停顿前早 ~120ms 吸进气口，句中 0ms 贴词）与幕内 `speech_cues` 触发时刻；
+   - 透传专业黑话对应的 `spec_en` 物理参数；
+   - 产出 `visual_script.resolved.json`、`visual_script.md`（人眼审阅拍板版）、`asset_build_list.json`
+     （按画面稿汇总的定向组建清单：需新拍/拉新/文生图提示词/3D/自由画布）；
+   - 无损同步到 `storyboard.json`（并可选生成带 `ctx.cue("词")` 与 `spec_en` 注释的起手 `scenes.js`）。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+from .config import resolve_canvas_size
+from .lexicon import resolve_lexicon_refs, suggest_for_speech
+from .matcher import analyze_content_slots
+from .speech_sync import build_speech_skeleton, locate_phrase_time
+
+_PLACEHOLDER_HINTS = (
+    "待 AI",
+    "待补充",
+    "TODO",
+    "TBD",
+    "自由设计原创画面",
+)
+
+
+def _fmt_tc(sec: float) -> str:
+    s = max(0.0, float(sec))
+    m = int(s // 60)
+    r = s - m * 60
+    return f"{m:02d}:{r:04.1f}"
+
+
+def _esc_md(text: str) -> str:
+    return str(text or "").replace("|", "\\|").replace("\n", " ").strip()
+
+
+def _is_placeholder_text(text: Any) -> bool:
+    s = str(text or "").strip()
+    if not s:
+        return True
+    return any(hint in s for hint in _PLACEHOLDER_HINTS)
+
+
+def _lines_in_range(lines: list[dict[str, Any]], start: float, end: float) -> list[dict[str, Any]]:
+    hits: list[dict[str, Any]] = []
+    for ln in lines:
+        ls = float(ln.get("start", 0.0))
+        le = float(ln.get("end", 0.0))
+        mid = (ls + le) * 0.5
+        if (start - 0.12 <= mid <= end + 0.12) or (le > start + 0.05 and ls < end - 0.05 and min(le, end) - max(ls, start) >= 0.25):
+            hits.append(ln)
+    return hits
+
+
+def _extract_candidate_cue_words(lines_slice: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """从该幕对应语音中挑出最适合绑定幕内动效的词候选（重音词 + 数字/实体关键词）。"""
+    cands: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for ln in lines_slice:
+        for e in (ln.get("emphasis") or []):
+            w = str(e.get("word") or "").strip()
+            if w and w not in seen:
+                seen.add(w)
+                cands.append({
+                    "at_word": w,
+                    "t": e.get("t"),
+                    "reason": f"人声重音峰(+{e.get('boost_db', 0)}dB)",
+                })
+        txt = str(ln.get("text") or "")
+        for m in re.finditer(r"\d+(?:\.\d+)?\s*(?:%|倍|万|亿|秒|分钟|小时|x|×)|[A-Za-z][A-Za-z0-9\-]{1,16}", txt):
+            tok = m.group(0).strip()
+            if tok and tok not in seen:
+                seen.add(tok)
+                cands.append({
+                    "at_word": tok,
+                    "t": None,
+                    "reason": "数字/专有名词实体",
+                })
+    if not cands:
+        # 兜底：该幕既无重音峰也无数字/英文实体时，从文案中挑 2-4 字语义关键词作为候选触发词
+        norm_text = re.sub(r"[\s，,。.、！!？?：:；;]+", "", "".join(str(ln.get("text") or "") for ln in lines_slice))
+        for seg in re.findall(r"[\u4e00-\u9fff]{2,4}|[A-Za-z0-9]{2,8}", norm_text):
+            if seg and seg not in seen:
+                seen.add(seg)
+                cands.append({
+                    "at_word": seg,
+                    "t": None,
+                    "reason": "语义关键词候选",
+                })
+            if len(cands) >= 2:
+                break
+    return cands[:4]
+
+
+def init_visual_script(
+    project_dir: str | Path,
+    *,
+    pacing: str = "curated",
+    aspect: str = "16:9",
+    editing_style: str = "",
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    """基于语音骨架与黑话词典，生成初始声画同步导演画面稿 `visual_script.json` 与 `visual_script.md`。"""
+    proj = Path(project_dir).resolve()
+    vs_path = proj / "visual_script.json"
+    if vs_path.is_file() and not overwrite:
+        existing = json.loads(vs_path.read_text(encoding="utf-8"))
+        return {
+            "project": proj.name,
+            "visual_script_path": str(vs_path),
+            "created": False,
+            "shots_count": len(existing.get("shots") or []),
+            "visual_script": existing,
+        }
+
+    skeleton = build_speech_skeleton(proj, write=True)
+    lines = skeleton.get("lines") or []
+    subtitles = [{"start": ln["start"], "end": ln["end"], "text": ln["text"]} for ln in lines]
+    cw, ch, is_portrait = resolve_canvas_size({"aspect": aspect})
+
+    material_brief_path = proj / "output" / "lookdev" / "material_brief.json"
+    material_mood = ""
+    if material_brief_path.is_file():
+        try:
+            mb = json.loads(material_brief_path.read_text(encoding="utf-8"))
+            pres = mb.get("presenter_color_profile") or {}
+            if pres:
+                material_mood = f"出镜色温:{pres.get('warmth', '')}/{pres.get('luminance_mood', '')}"
+        except Exception:
+            pass
+
+    ep_path = proj / "edit_plan.resolved.json"
+    slots: list[dict[str, Any]] = []
+    if ep_path.is_file():
+        ep = json.loads(ep_path.read_text(encoding="utf-8"))
+        if not editing_style and ep.get("style"):
+            editing_style = str(ep["style"])
+        evs = [e for e in (ep.get("events") or []) if isinstance(e, dict) and str(e.get("layer") or "base") == "base"]
+        evs.sort(key=lambda x: float(x.get("t", 0.0)))
+        dur_all = float(skeleton.get("duration") or ep.get("duration") or 0.0)
+        for i, ev in enumerate(evs):
+            st = round(float(ev.get("t", 0.0)), 3)
+            ed = round(float(ev["end"]), 3) if ev.get("end") is not None else (
+                round(float(evs[i + 1].get("t", st + 3.0)), 3) if i + 1 < len(evs) else round(dur_all, 3)
+            )
+            slots.append({
+                "start": st,
+                "end": max(st + 0.5, ed),
+                "text": str(ev.get("sentence_text") or "").strip(),
+                "anchor_word": str(ev.get("at") or "").strip(),
+                "why": str(ev.get("why") or "").strip(),
+                "sfx": "",
+            })
+    elif subtitles:
+        raw_slots = analyze_content_slots(subtitles, pacing=pacing, aspect="9:16" if is_portrait else "16:9", project_name=proj.name)
+        for sl in raw_slots:
+            intent = sl.get("visual_intent") or {}
+            slots.append({
+                "start": round(float(sl.get("start", 0.0)), 3),
+                "end": round(float(sl.get("end", 0.0)), 3),
+                "text": str(sl.get("text") or "").strip(),
+                "anchor_word": "",
+                "why": str(intent.get("brief") or "").strip(),
+                "sfx": str(intent.get("sfx") or "").strip(),
+            })
+
+    if not slots:
+        slots = [{
+            "start": 0.0,
+            "end": round(float(skeleton.get("duration") or 5.0), 3),
+            "text": "",
+            "anchor_word": "",
+            "why": "开场建立视觉世界观",
+            "sfx": "riser_hit",
+        }]
+
+    full_text = " ".join(ln["text"] for ln in lines)
+    global_hints = suggest_for_speech(full_text, limit=5)
+
+    shots: list[dict[str, Any]] = []
+    for idx, sl in enumerate(slots, start=1):
+        st = float(sl["start"])
+        ed = float(sl["end"])
+        lns_here = _lines_in_range(lines, st, ed)
+        said = sl["text"] or " ".join(x["text"] for x in lns_here)
+        has_emp = any(bool(x.get("emphasis")) for x in lns_here)
+        has_pause = bool(lns_here and float(lns_here[0].get("pause_before") or 0.0) >= 0.25)
+        hints = suggest_for_speech(said, has_emphasis=has_emp, has_pause_before=has_pause, limit=3)
+        cue_cands = _extract_candidate_cue_words(lns_here)
+
+        # 默认把每幕重音/实体词作为起手 speech_cues 占位，方便 AI 直接填上精确画面动作
+        speech_cues: list[dict[str, Any]] = []
+        for c_idx, cc in enumerate(cue_cands[:2]):
+            hit = locate_phrase_time(skeleton, cc["at_word"], window_start=st, window_end=ed, snap_pause=False)
+            t_hit = hit["t"] if hit else round(st + 0.35 + c_idx * 0.9, 3)
+            speech_cues.append({
+                "id": f"cue_{c_idx + 1}",
+                "at_word": cc["at_word"],
+                "t": t_hit,
+                "local_t": round(max(0.0, t_hit - st), 3),
+                "action": f"待 AI 描写：念到「{cc['at_word']}」瞬间的具体画面动作（{cc['reason']}）",
+                "lexicon": hints["motions"][c_idx % len(hints["motions"])]["id"] if hints["motions"] else "#001",
+                "sfx": sl.get("sfx", "") if c_idx == 0 else "",
+            })
+
+        shots.append({
+            "id": f"s{idx:02d}",
+            "start": round(st, 3),
+            "end": round(ed, 3),
+            "anchor_word": sl.get("anchor_word", ""),
+            "said": said,
+            "speech_meta": {
+                "line_indices": [x["index"] for x in lns_here],
+                "pause_before": round(float(lns_here[0]["pause_before"]), 3) if lns_here else 0.0,
+                "pause_after": round(float(lns_here[-1]["pause_after"]), 3) if lns_here else 0.0,
+                "emphasis_words": [e["word"] for x in lns_here for e in (x.get("emphasis") or [])],
+            },
+            "visual_vision": "待 AI 结合本幕语音与文案写出心目中的完整画面（Z0底面/Z1信息层/Z2主体/Z3前景与情绪）",
+            "lexicon_refs": [m["id"] for m in hints["motions"][:2]],
+            "suggested_lexicon": [f"{m['id']} {m['name_zh']} ({m['name_en']})" for m in hints["motions"]],
+            "camera_and_lighting": "待 AI 用专业镜头/布光黑话描写（如推镜/变焦/轮廓光/景深层次）",
+            "speech_cues": speech_cues,
+            "asset_needs": [
+                {
+                    "kind": "free_canvas",
+                    "desc": "待 AI 写明本幕是纯自由画布、自有实拍、拉新素材、文生图还是 3D 镜头",
+                    "prompt_zh": "",
+                    "prompt_en": "",
+                }
+            ],
+            "why": sl.get("why") or "待 AI 写明此刀剪辑与画面语义依据",
+        })
+
+    script_data: dict[str, Any] = {
+        "version": 1,
+        "project": proj.name,
+        "_draft": True,
+        "meta": {
+            "aspect": "9:16" if is_portrait else "16:9",
+            "width": cw,
+            "height": ch,
+            "duration": skeleton.get("duration", 0.0),
+            "editing_style": editing_style or "xiaolin",
+            "pacing": pacing,
+            "word_timing_source": skeleton.get("word_timing_source", ""),
+            "material_context": material_mood,
+        },
+        "art_direction": {
+            "concept": "待 AI 结合全片语音情绪与素材色温确立独一无二的美术世界观",
+            "film_style_refs": [s["id"] for s in global_hints["styles"][:1]],
+            "suggested_film_styles": [
+                f"{s['id']} {s['name_zh']} ({s['name_en']}) 色卡:{'/'.join(s['palette'])}"
+                for s in global_hints["styles"]
+            ],
+            "palette": {
+                "dominant_60": "",
+                "structure_30": "",
+                "accent_10": "",
+            },
+            "material_and_lighting": "待 AI 用专业材质与布光黑话定调（如暗房颗粒/蓝晒纸纹/磨砂玻璃/伦勃朗光）",
+            "typography": "待 AI 定字阶反差（标题:正文 >= 2.4x，留白 30%-45%）",
+            "motion_feel": "待 AI 定物理动效手感（如 3-4 帧干脆盖章弹簧 / 阻尼慢推）",
+        },
+        "no_edit": [],
+        "shots": shots,
+    }
+
+    vs_path.write_text(json.dumps(script_data, ensure_ascii=False, indent=2), encoding="utf-8")
+    md_path = proj / "visual_script.md"
+    md_path.write_text(render_visual_script_markdown(script_data), encoding="utf-8")
+    return {
+        "project": proj.name,
+        "created": True,
+        "visual_script_path": str(vs_path),
+        "visual_script_md_path": str(md_path),
+        "speech_skeleton_path": skeleton["skeleton_path"],
+        "shots_count": len(shots),
+        "visual_script": script_data,
+    }
+
+
+def validate_visual_script(
+    project_dir: str | Path,
+    script_data: dict[str, Any] | None = None,
+    skeleton: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """校验《声画同步导演画面稿》是否写实、语音锚点是否真实存在、专业黑话是否合法。"""
+    proj = Path(project_dir).resolve()
+    vs_path = proj / "visual_script.json"
+    if script_data is None:
+        if not vs_path.is_file():
+            return {"ok": False, "errors": [f"未找到画面稿文件: {vs_path}"], "warnings": []}
+        script_data = json.loads(vs_path.read_text(encoding="utf-8"))
+
+    if skeleton is None:
+        sk_path = proj / "output" / "speech_skeleton.json"
+        if sk_path.is_file():
+            skeleton = json.loads(sk_path.read_text(encoding="utf-8"))
+        else:
+            skeleton = build_speech_skeleton(proj, write=False)
+
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    if script_data.get("_draft"):
+        errors.append("visual_script.json 仍带有 _draft: true 标记（请完成 AI 导演画面描写并删除 _draft）")
+
+    art = script_data.get("art_direction") or {}
+    if _is_placeholder_text(art.get("concept")):
+        errors.append("art_direction.concept 尚未填写具体美术世界观")
+    if _is_placeholder_text(art.get("material_and_lighting")):
+        warnings.append("art_direction.material_and_lighting 建议用材质与布光专业黑话写实")
+
+    film_refs = art.get("film_style_refs") or []
+    if film_refs:
+        fs_res = resolve_lexicon_refs(film_refs)
+        if fs_res["unresolved"]:
+            errors.append(f"art_direction.film_style_refs 存在无效风格编号: {', '.join(fs_res['unresolved'])}")
+
+    shots = script_data.get("shots") or []
+    if not shots:
+        errors.append("shots 不能为空")
+
+    total_lex_refs = 0
+    total_cues = 0
+    for idx, sh in enumerate(shots, start=1):
+        sid = str(sh.get("id") or f"s{idx:02d}")
+        vision = str(sh.get("visual_vision") or "").strip()
+        if _is_placeholder_text(vision) or len(vision) < 12:
+            errors.append(f"{sid}: visual_vision 画面效果描写缺失或过于简略（至少写清主体、构图层次与动势）")
+
+        lex_refs = sh.get("lexicon_refs") or []
+        lex_res = resolve_lexicon_refs(lex_refs)
+        total_lex_refs += len(lex_res["motions"]) + len(lex_res["styles"])
+        if lex_res["unresolved"]:
+            errors.append(f"{sid}: lexicon_refs 存在词库中不存在的编号/词条: {', '.join(lex_res['unresolved'])}")
+        if not lex_refs:
+            warnings.append(f"{sid}: 未引用专业黑话编号（建议从 264 词典选 1-3 个如 #001/#004/#033 明确画面技法）")
+
+        st = float(sh.get("start", 0.0))
+        ed = float(sh.get("end", st + 1.0))
+        anchor = str(sh.get("anchor_word") or "").strip()
+        if anchor and (skeleton.get("lines") or []):
+            hit = locate_phrase_time(skeleton, anchor, window_start=st, window_end=ed, snap_pause=True)
+            if hit is None:
+                warnings.append(f"{sid}: 换镜挂靠词「{anchor}」在语音骨架中未命中，将保留手工 start={st:.2f}s")
+
+        cues = sh.get("speech_cues") or []
+        for c_idx, cue in enumerate(cues, start=1):
+            if not isinstance(cue, dict):
+                continue
+            total_cues += 1
+            if _is_placeholder_text(cue.get("action")):
+                errors.append(f"{sid} cue#{c_idx}: action 仍为占位文字，请写清该词出口时的具体画面变化")
+            c_word = str(cue.get("at_word") or cue.get("word") or "").strip()
+            if c_word and (skeleton.get("lines") or []):
+                hit = locate_phrase_time(skeleton, c_word, window_start=st, window_end=ed, snap_pause=False)
+                if hit is None:
+                    warnings.append(f"{sid} cue#{c_idx}: 触发词「{c_word}」未在语音中精确命中")
+            c_lex = str(cue.get("lexicon") or "").strip()
+            if c_lex:
+                c_res = resolve_lexicon_refs([c_lex])
+                if c_res["unresolved"]:
+                    errors.append(f"{sid} cue#{c_idx}: 无效黑话编号 {c_lex}")
+
+    if shots and total_lex_refs == 0:
+        errors.append("全片未引用任何专业视觉黑话（请先用 lexicon search/suggest 挑选并填入 lexicon_refs）")
+
+    return {
+        "ok": len(errors) == 0,
+        "shots_count": len(shots),
+        "total_lexicon_refs": total_lex_refs,
+        "total_speech_cues": total_cues,
+        "errors": errors,
+        "warnings": warnings,
+    }
+
+
+def render_visual_script_markdown(
+    script_data: dict[str, Any],
+    resolved_data: dict[str, Any] | None = None,
+) -> str:
+    """渲染人眼极易审阅拍板的《声画同步导演画面稿》Markdown。"""
+    src = resolved_data or script_data
+    meta = src.get("meta") or {}
+    art = src.get("art_direction") or {}
+    pal = art.get("palette") or {}
+    pal_txt = " / ".join(f"{k}:{v}" for k, v in pal.items() if v) if isinstance(pal, dict) else str(pal)
+
+    lines = [
+        f"# 声画同步导演画面稿 · {src.get('project', '')}",
+        "",
+        f"> **画幅**：`{meta.get('aspect', '16:9')}` | **总时长**：`{float(meta.get('duration') or 0):.1f}s` | "
+        f"**剪辑节奏**：`{meta.get('editing_style') or 'free'}` | **词级对齐**：`{meta.get('word_timing_source') or 'N/A'}`",
+        "",
+        "## 一、 整片美术世界观",
+        f"- **核心视觉概念**：{art.get('concept', '')}",
+        f"- **参考影像流派**：{', '.join(art.get('film_style_refs') or []) or '原创自由流派'}",
+        f"- **色彩秩序（60-30-10）**：{pal_txt or '待定'}",
+        f"- **材质与布光黑话**：{art.get('material_and_lighting', '')}",
+        f"- **排版与留白**：{art.get('typography', '')}",
+        f"- **动效物理手感**：{art.get('motion_feel', '')}",
+        "",
+        "## 二、 逐幕声画同步分镜（语音驱动画面）",
+        "",
+        "| 幕号 | 时间段 | 语音原话与挂靠词 | AI 导演心目中的画面描写 | 专业黑话与物理技法 | 幕内声画触发点（卡词） | 组建需求 |",
+        "| :---: | :---: | :--- | :--- | :--- | :--- | :--- |",
+    ]
+
+    for sh in (src.get("shots") or []):
+        st = float(sh.get("start", 0.0))
+        ed = float(sh.get("end", st))
+        tc = f"`{_fmt_tc(st)}–{_fmt_tc(ed)}`<br>({max(0.0, ed - st):.1f}s)"
+        said = _esc_md(sh.get("said") or "")
+        anchor = str(sh.get("anchor_word") or "").strip()
+        if anchor:
+            said = f"**[挂词: {_esc_md(anchor)}]**<br>{said}"
+
+        vision = _esc_md(sh.get("visual_vision") or "")
+        cam = _esc_md(sh.get("camera_and_lighting") or "")
+        if cam:
+            vision = f"{vision}<br>_运镜/布光：{cam}_"
+
+        lex_resolved = (sh.get("lexicon_resolved") or {}).get("motions") or []
+        if lex_resolved:
+            lex_cell = "<br>".join(f"`{m['id']}` {_esc_md(m['name_zh'])} ({_esc_md(m['name_en'])})" for m in lex_resolved)
+        else:
+            lex_cell = ", ".join(f"`{x}`" for x in (sh.get("lexicon_refs") or [])) or "—"
+
+        cues_parts: list[str] = []
+        for c in (sh.get("speech_cues") or []):
+            if not isinstance(c, dict):
+                continue
+            w = _esc_md(c.get("at_word") or c.get("id") or "")
+            lt = c.get("local_t")
+            lt_txt = f"+{float(lt):.2f}s" if lt is not None else "?"
+            act = _esc_md(c.get("action") or "")
+            lx = f" `{c['lexicon']}`" if c.get("lexicon") else ""
+            cues_parts.append(f"「{w}」({lt_txt}){lx}: {act}")
+        cues_cell = "<br>".join(cues_parts) if cues_parts else "平稳铺陈"
+
+        needs_parts: list[str] = []
+        for nd in (sh.get("asset_needs") or []):
+            if isinstance(nd, dict):
+                needs_parts.append(f"`{nd.get('kind', 'free_canvas')}` {_esc_md(nd.get('desc', ''))}")
+            elif isinstance(nd, str):
+                needs_parts.append(_esc_md(nd))
+        needs_cell = "<br>".join(needs_parts) if needs_parts else "自由画布"
+
+        lines.append(f"| `{sh.get('id', '')}` | {tc} | {said} | {vision} | {lex_cell} | {cues_cell} | {needs_cell} |")
+
+    no_edits = src.get("no_edit") or []
+    if no_edits:
+        lines.extend(["", "## 三、 主动留白不剪句（`no_edit`）"])
+        for it in no_edits:
+            if isinstance(it, dict):
+                lines.append(f"- 「{_esc_md(it.get('at', ''))}」：{_esc_md(it.get('why', '情绪呼吸留白'))}")
+            else:
+                lines.append(f"- {_esc_md(it)}")
+
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _build_guided_scenes_js(resolved: dict[str, Any]) -> str:
+    """根据编译后的《声画同步导演画面稿》，生成带画面描写、黑话物理参数与 ctx.cue(\"词\") 的起手脚本。"""
+    art = resolved.get("art_direction") or {}
+    lines = [
+        "/**",
+        f" * 项目自由画布场景脚本 · {resolved.get('project', '')}",
+        f" * 美术世界观: {str(art.get('concept') or '').replace('*/', '')}",
+        f" * 材质与布光: {str(art.get('material_and_lighting') or '').replace('*/', '')}",
+        " * 声画同步 API: 直接调用 ctx.cue(\"触发词\", 0.38, M.easeOutCubic) 获取 0..1 确定性进度，",
+        " *              或读取 ctx.speech.energy (0..1 人声能量) 与 ctx.cues 字典。",
+        " */",
+        "(function () {",
+        '  "use strict";',
+        "  const KC = window.KouboCanvas;",
+        "  if (!KC) return;",
+        "  const M = KC.math;",
+        "",
+    ]
+    for sh in (resolved.get("shots") or []):
+        sid = str(sh.get("id") or "s01")
+        vision = str(sh.get("visual_vision") or "").replace("*/", "").replace("\n", " ")
+        cam = str(sh.get("camera_and_lighting") or "").replace("*/", "").replace("\n", " ")
+        lex_motions = (sh.get("lexicon_resolved") or {}).get("motions") or []
+        cues = sh.get("speech_cues") or []
+        lines.append(f"  // ── {sid} [{sh['start']:.2f}s - {sh['end']:.2f}s] ──")
+        lines.append(f"  // 语音: {str(sh.get('said') or '').replace('*/', '')[:64]}")
+        lines.append(f"  // 画面构思: {vision[:96]}")
+        if cam:
+            lines.append(f"  // 运镜/布光: {cam[:88]}")
+        for m in lex_motions[:3]:
+            spec_preview = " | ".join((m.get("spec_en") or [])[:2])
+            lines.append(f"  // 黑话 {m['id']} {m['name_zh']} ({m['name_en']}): {spec_preview[:110]}")
+        for c in cues:
+            if isinstance(c, dict):
+                lines.append(
+                    f"  // 语音锚点 ctx.cue({json.dumps(c.get('at_word') or c.get('id') or '', ensure_ascii=False)}, 0.38) "
+                    f"@ localT={float(c.get('local_t') or 0):.2f}s -> {str(c.get('action') or '')[:56]}"
+                )
+        first_cue_key = (
+            str(cues[0].get("at_word") or cues[0].get("id") or "")
+            if cues and isinstance(cues[0], dict)
+            else ""
+        )
+        lines.extend([
+            f'  KC.defineScene("{sid}", function (ctx) {{',
+            "    const enter = M.easeOutCubic(M.clamp(ctx.localT / 0.42, 0, 1));",
+            f"    const hit = {('ctx.cue(' + json.dumps(first_cue_key, ensure_ascii=False) + ', 0.40, M.easeOutBack)') if first_cue_key else 'enter'};",
+            '    return KC.el("div", {',
+            '      className: "scene-shell",',
+            '      style: { position: "absolute", inset: "0", display: "flex", alignItems: "center", justifyContent: "center", opacity: enter.toFixed(3), transform: `scale(${(0.96 + 0.04 * hit).toFixed(4)})` },',
+            '    }, KC.el("div", { className: "scene-title" }, ctx.data.title || ctx.scene.said || ""));',
+            "  });",
+            "",
+        ])
+    lines.append("})();")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def compile_visual_script(
+    project_dir: str | Path,
+    *,
+    write_storyboard: bool = True,
+    write_scenes_js: bool = False,
+    overwrite_scenes_js: bool = False,
+    strict: bool = False,
+) -> dict[str, Any]:
+    """编译《声画同步导演画面稿》：解析语音词级时间点 + 注入黑话物理参数 + 输出组建清单与分镜。"""
+    proj = Path(project_dir).resolve()
+    vs_path = proj / "visual_script.json"
+    if not vs_path.is_file():
+        raise FileNotFoundError(f"未找到导演画面稿: {vs_path}；请先运行 make_video.py script init {proj}")
+
+    script_data = json.loads(vs_path.read_text(encoding="utf-8"))
+    skeleton = build_speech_skeleton(proj, write=True)
+    validation = validate_visual_script(proj, script_data=script_data, skeleton=skeleton)
+    if strict and not validation["ok"]:
+        raise ValueError("导演画面稿校验未通过:\n- " + "\n- ".join(validation["errors"]))
+
+    duration = float(skeleton.get("duration") or (script_data.get("meta") or {}).get("duration") or 0.0)
+    art = dict(script_data.get("art_direction") or {})
+    art_styles = resolve_lexicon_refs(art.get("film_style_refs") or [])
+    art["film_styles_resolved"] = art_styles["styles"]
+
+    # 第一遍：解析每幕换镜挂靠词（带停顿吸附）
+    raw_shots = list(script_data.get("shots") or [])
+    resolved_shots: list[dict[str, Any]] = []
+    for idx, sh in enumerate(raw_shots, start=1):
+        sc = dict(sh)
+        sid = str(sc.get("id") or f"s{idx:02d}")
+        st = float(sc.get("start", 0.0))
+        ed = float(sc.get("end", st + 2.5))
+        anchor = str(sc.get("anchor_word") or "").strip()
+        anchor_hit = None
+        if anchor and idx > 1:
+            anchor_hit = locate_phrase_time(
+                skeleton,
+                anchor,
+                window_start=st,
+                window_end=ed,
+                snap_pause=True,
+            )
+            if anchor_hit is not None:
+                st = float(anchor_hit["t"])
+        sc["id"] = sid
+        sc["start"] = round(st, 3)
+        sc["end"] = round(ed, 3)
+        sc["_anchor_resolved"] = anchor_hit
+        resolved_shots.append(sc)
+
+    # 保证相邻幕时间首尾无缝衔接（除手动留空白外，前一幕 end 对齐后一幕 start）
+    for idx in range(len(resolved_shots) - 1):
+        nxt_st = resolved_shots[idx + 1]["start"]
+        if nxt_st > resolved_shots[idx]["start"] + 0.35:
+            resolved_shots[idx]["end"] = round(nxt_st, 3)
+    if resolved_shots and duration > resolved_shots[-1]["start"] + 0.35:
+        resolved_shots[-1]["end"] = round(max(resolved_shots[-1]["end"], duration), 3)
+
+    # 第二遍：解析每幕黑话物理规格、幕内 speech_cues 精确秒数、以及定向组建清单
+    asset_build_list: list[dict[str, Any]] = []
+    derived_sfx_cues: list[dict[str, Any]] = []
+    style_prompt_en_suffix = ", ".join(s.get("prompt_en", "") for s in art_styles["styles"][:1] if s.get("prompt_en"))
+    style_prompt_zh_suffix = "，".join(s.get("prompt_zh", "") for s in art_styles["styles"][:1] if s.get("prompt_zh"))
+
+    for sh in resolved_shots:
+        st = float(sh["start"])
+        ed = float(sh["end"])
+        lex_refs = list(sh.get("lexicon_refs") or [])
+        cues_out: list[dict[str, Any]] = []
+
+        for c_idx, raw_cue in enumerate(sh.get("speech_cues") or [], start=1):
+            if not isinstance(raw_cue, dict):
+                continue
+            cue = dict(raw_cue)
+            c_word = str(cue.get("at_word") or cue.get("word") or "").strip()
+            c_id = str(cue.get("id") or c_word or f"cue_{c_idx}").strip()
+            offset_ms = float(cue.get("offset_ms") or 0.0)
+            hit = locate_phrase_time(
+                skeleton,
+                c_word,
+                window_start=st,
+                window_end=ed,
+                snap_pause=False,
+                offset_ms=offset_ms,
+            ) if c_word else None
+            if hit is not None:
+                t_abs = float(hit["t"])
+                local_t = round(max(0.0, t_abs - st), 3)
+                matched = True
+            elif cue.get("t") is not None:
+                t_abs = round(float(cue["t"]), 3)
+                local_t = round(max(0.0, t_abs - st), 3)
+                matched = False
+            elif cue.get("local_t") is not None:
+                local_t = round(max(0.0, float(cue["local_t"])), 3)
+                t_abs = round(st + local_t, 3)
+                matched = False
+            else:
+                local_t = round(min(max(0.0, ed - st - 0.5), 0.25 + (c_idx - 1) * 0.75), 3)
+                t_abs = round(st + local_t, 3)
+                matched = False
+
+            cue["id"] = c_id
+            cue["at_word"] = c_word
+            cue["t"] = t_abs
+            cue["local_t"] = local_t
+            cue["matched_speech"] = matched
+            c_lex = str(cue.get("lexicon") or "").strip()
+            if c_lex and c_lex not in lex_refs:
+                lex_refs.append(c_lex)
+            cues_out.append(cue)
+
+            sfx_name = str(cue.get("sfx") or "").strip()
+            if sfx_name:
+                derived_sfx_cues.append({
+                    "t": t_abs,
+                    "sfx": sfx_name,
+                    "gain": 0.75,
+                    "align": "peak",
+                    "lead_ms": -16,
+                    "reason": f"{sh['id']} 「{c_word or c_id}」: {str(cue.get('action') or '')[:32]}",
+                })
+
+        sh["speech_cues"] = cues_out
+        sh["lexicon_resolved"] = resolve_lexicon_refs(lex_refs)
+
+        for nd in (sh.get("asset_needs") or []):
+            if isinstance(nd, dict):
+                nd_entry = {
+                    "shot_id": sh["id"],
+                    "start": st,
+                    "end": ed,
+                    "kind": str(nd.get("kind") or "free_canvas"),
+                    "desc": str(nd.get("desc") or ""),
+                    "prompt_zh": str(nd.get("prompt_zh") or ""),
+                    "prompt_en": str(nd.get("prompt_en") or ""),
+                }
+                if nd_entry["kind"] in ("ai_image", "ai_image_prompt", "key_visual"):
+                    if nd_entry["prompt_zh"] and style_prompt_zh_suffix and style_prompt_zh_suffix not in nd_entry["prompt_zh"]:
+                        nd_entry["prompt_zh_full"] = f"{nd_entry['prompt_zh']}，{style_prompt_zh_suffix}"
+                    if nd_entry["prompt_en"] and style_prompt_en_suffix and style_prompt_en_suffix not in nd_entry["prompt_en"]:
+                        nd_entry["prompt_en_full"] = f"{nd_entry['prompt_en']}, {style_prompt_en_suffix}"
+                asset_build_list.append(nd_entry)
+
+    resolved: dict[str, Any] = {
+        "version": 1,
+        "project": proj.name,
+        "meta": {
+            **(script_data.get("meta") or {}),
+            "duration": round(duration, 3),
+            "word_timing_source": skeleton.get("word_timing_source", ""),
+        },
+        "art_direction": art,
+        "no_edit": script_data.get("no_edit") or [],
+        "shots": resolved_shots,
+        "validation": validation,
+        "asset_build_list": asset_build_list,
+    }
+
+    resolved_path = proj / "visual_script.resolved.json"
+    resolved_path.write_text(json.dumps(resolved, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    md_path = proj / "visual_script.md"
+    md_path.write_text(render_visual_script_markdown(script_data, resolved), encoding="utf-8")
+
+    build_list_path = proj / "asset_build_list.json"
+    build_list_path.write_text(
+        json.dumps(
+            {
+                "project": proj.name,
+                "art_direction": art.get("concept", ""),
+                "items": asset_build_list,
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    sb_path = proj / "storyboard.json"
+    if write_storyboard:
+        existing_sb: dict[str, Any] = {}
+        if sb_path.is_file():
+            try:
+                existing_sb = json.loads(sb_path.read_text(encoding="utf-8"))
+            except Exception:
+                existing_sb = {}
+
+        ex_meta = dict(existing_sb.get("meta") or {})
+        vs_meta = resolved["meta"]
+        cw, ch, is_portrait = resolve_canvas_size({"aspect": vs_meta.get("aspect", ex_meta.get("aspect", "16:9"))})
+        ex_meta.update({
+            "mode": "free_canvas",
+            "aspect": "9:16" if is_portrait else "16:9",
+            "width": cw,
+            "height": ch,
+            "fps": int(ex_meta.get("fps") or 30),
+            "duration": round(duration, 3),
+            "topbar_height": int(ex_meta.get("topbar_height", 0)),
+            "editing_style": vs_meta.get("editing_style") or ex_meta.get("editing_style") or "",
+            "art_direction": art.get("concept") or ex_meta.get("art_direction") or "",
+            "visual_script": {
+                "file": "visual_script.json",
+                "film_style_refs": art.get("film_style_refs") or [],
+                "material_and_lighting": art.get("material_and_lighting") or "",
+                "motion_feel": art.get("motion_feel") or "",
+                "validated": validation["ok"],
+            },
+            "no_edit": resolved["no_edit"],
+        })
+        if isinstance(art.get("palette"), dict) and any(art["palette"].values()):
+            ex_meta["palette"] = art["palette"]
+
+        # 保留已有场景中人工精修好的 data/media_clip_id/layer/enter_transition/camera_motion/html 等字段
+        old_scene_map = {
+            str(s.get("id") or s.get("renderer") or ""): s
+            for s in (existing_sb.get("scenes") or [])
+            if isinstance(s, dict)
+        }
+        merged_scenes: list[dict[str, Any]] = []
+        for sh in resolved_shots:
+            sid = sh["id"]
+            base = dict(old_scene_map.get(sid) or {})
+            base.update({
+                "id": sid,
+                "renderer": base.get("renderer") or sid,
+                "start": sh["start"],
+                "end": sh["end"],
+                "said": sh.get("said", ""),
+                "anchor_word": sh.get("anchor_word", ""),
+                "why": sh.get("why", ""),
+                "visual_vision": sh.get("visual_vision", ""),
+                "camera_and_lighting": sh.get("camera_and_lighting", ""),
+                "lexicon_refs": sh.get("lexicon_refs") or [],
+                "speech_cues": [
+                    {
+                        "id": c["id"],
+                        "at_word": c["at_word"],
+                        "t": c["t"],
+                        "local_t": c["local_t"],
+                        "action": c.get("action", ""),
+                        "lexicon": c.get("lexicon", ""),
+                    }
+                    for c in (sh.get("speech_cues") or [])
+                ],
+                "data": base.get("data") if isinstance(base.get("data"), dict) else {},
+            })
+            if not validation["ok"]:
+                base["_needs_polish"] = True
+            else:
+                base.pop("_needs_polish", None)
+            merged_scenes.append(base)
+
+        audio_cfg = dict(existing_sb.get("audio") or {
+            "bgm_style": "clean_minimal",
+            "master_profile": "editorial_cinema",
+            "sfx_policy": vs_meta.get("pacing", "curated"),
+        })
+        if not audio_cfg.get("sfx_cues") and derived_sfx_cues:
+            audio_cfg["sfx_cues"] = derived_sfx_cues
+
+        cut_exists = (proj / "cut.mp4").is_file()
+        default_person = [{"t": 0.0, "mode": "hidden"}] if (ex_meta.get("no_presenter") or not cut_exists) else [{"t": 0.0, "mode": "full"}]
+        out_sb = {
+            **existing_sb,
+            "meta": ex_meta,
+            "chapters": existing_sb.get("chapters") or [{"name": "开篇", "start": 0.0}],
+            "person": existing_sb.get("person") or default_person,
+            "media_clips": existing_sb.get("media_clips") or [],
+            "scenes": merged_scenes,
+            "audio": audio_cfg,
+        }
+        sb_path.write_text(json.dumps(out_sb, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    scenes_js_path = proj / "scenes.js"
+    if write_scenes_js and (overwrite_scenes_js or not scenes_js_path.is_file()):
+        scenes_js_path.write_text(_build_guided_scenes_js(resolved), encoding="utf-8")
+
+    return {
+        "project": proj.name,
+        "validation": validation,
+        "resolved_path": str(resolved_path),
+        "visual_script_md_path": str(md_path),
+        "asset_build_list_path": str(build_list_path),
+        "storyboard_path": str(sb_path) if write_storyboard else "",
+        "scenes_js_path": str(scenes_js_path) if (write_scenes_js and scenes_js_path.is_file()) else "",
+        "shots_count": len(resolved_shots),
+        "asset_needs_count": len(asset_build_list),
+        "resolved": resolved,
+    }

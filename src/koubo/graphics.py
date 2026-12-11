@@ -21,6 +21,7 @@ from playwright.sync_api import sync_playwright
 from .config import DEFAULT_FPS, DEFAULT_HEIGHT, DEFAULT_WIDTH, ROOT_DIR, STAGE_HTML_PATH, TOP_BAR_HEIGHT, resolve_canvas_size
 from .ext_engines import inline_storyboard_lottie_assets
 from .framecache import collect_stage_video_refs, extract_video_frames, frame_uri_pattern
+from .speech_sync import build_stage_speech_payload
 from . import media as _media_mod
 
 _TRANSPARENT_CSS = """
@@ -375,6 +376,14 @@ def prepare_storyboard_payload(
             }
     if stage_video_map or "_stage_video" not in sb_payload:
         sb_payload["_stage_video"] = stage_video_map
+
+    # 契约 X5：注入 _speech（词级语音骨架 + 20Hz 人声能量包络 + 每幕解析后的语音锚点），供自由画布 ctx.cue("词") 确定性调用
+    if "_speech" not in sb_payload or not isinstance(sb_payload.get("_speech"), dict):
+        try:
+            proj_root = Path(base_dir).resolve() if base_dir is not None else None
+            sb_payload["_speech"] = build_stage_speech_payload(proj_root, storyboard)
+        except Exception:
+            sb_payload["_speech"] = {}
 
     return sb_payload, stage_video_iv
 

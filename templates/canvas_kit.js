@@ -214,6 +214,119 @@
     };
   }
 
+  /* ── 2b. 语音骨架与声画锚点确定性读取（契约 X5） ──────────────────── */
+  function _normCueKey(s) {
+    return String(s || "").replace(/[\s，,。.、！!？?：:；;“”"'‘’（）()…\-—《》<>【】\[\]]+/g, "").toLowerCase();
+  }
+
+  function getSpeechEnergy(tSec) {
+    const sp = _storyboard && _storyboard._speech;
+    if (!sp || !Array.isArray(sp.energy_curve) || !sp.energy_curve.length) return 0;
+    const hz = Math.max(1, Number(sp.energy_hz || 20));
+    const f = clamp(Number(tSec || 0) * hz, 0, sp.energy_curve.length - 1);
+    const i0 = Math.floor(f);
+    const i1 = Math.min(sp.energy_curve.length - 1, i0 + 1);
+    return lerp(Number(sp.energy_curve[i0] || 0), Number(sp.energy_curve[i1] || 0), f - i0);
+  }
+
+  function getSceneCues(sc) {
+    const out = Object.create(null);
+    if (!sc || typeof sc !== "object") return out;
+    const st = Number(sc.start || 0);
+    const sp = _storyboard && _storyboard._speech;
+    const sid = String(sc.id || sc.renderer || "").trim();
+    if (sp && sp.scene_cues && sid && sp.scene_cues[sid]) {
+      Object.assign(out, sp.scene_cues[sid]);
+    }
+    if (Array.isArray(sc.speech_cues)) {
+      for (let i = 0; i < sc.speech_cues.length; i++) {
+        const c = sc.speech_cues[i];
+        if (!c || typeof c !== "object") continue;
+        const lt = c.local_t != null
+          ? Number(c.local_t)
+          : (c.t != null ? Number(c.t) - st : null);
+        if (lt == null || Number.isNaN(lt)) continue;
+        if (c.id) out[String(c.id)] = lt;
+        if (c.at_word) out[String(c.at_word)] = lt;
+        if (c.word) out[String(c.word)] = lt;
+      }
+    }
+    return out;
+  }
+
+  function _findWordLocalTime(sc, phrase) {
+    const target = _normCueKey(phrase);
+    if (!target) return null;
+    const sp = _storyboard && _storyboard._speech;
+    if (!sp || !Array.isArray(sp.words) || !sp.words.length) return null;
+    const st = Number(sc ? sc.start : 0) || 0;
+    const ed = Number(sc ? sc.end : st + 9999) || (st + 9999);
+    const inWin = sp.words.filter((w) => Number(w.s || 0) >= st - 0.35 && Number(w.s || 0) <= ed + 0.35);
+    const pool = inWin.length ? inWin : sp.words;
+    let flat = "";
+    const charToIdx = [];
+    for (let i = 0; i < pool.length; i++) {
+      const nk = _normCueKey(pool[i].w);
+      for (let j = 0; j < nk.length; j++) {
+        flat += nk[j];
+        charToIdx.push(i);
+      }
+    }
+    const pos = flat.indexOf(target);
+    if (pos < 0) return null;
+    const w0 = pool[charToIdx[pos]];
+    return Math.max(0, Number(w0.s || 0) - st);
+  }
+
+  function getCueTime(sc, keyOrWord, fallbackLocalT) {
+    const cues = getSceneCues(sc);
+    const raw = String(keyOrWord || "").trim();
+    if (raw && Object.prototype.hasOwnProperty.call(cues, raw)) {
+      return Number(cues[raw]);
+    }
+    const norm = _normCueKey(raw);
+    if (norm) {
+      const keys = Object.keys(cues);
+      for (let i = 0; i < keys.length; i++) {
+        if (_normCueKey(keys[i]) === norm) return Number(cues[keys[i]]);
+      }
+      const fromWords = _findWordLocalTime(sc, raw);
+      if (fromWords != null) return fromWords;
+    }
+    return fallbackLocalT != null ? Number(fallbackLocalT) : 0;
+  }
+
+  function evalCue(sc, localT, keyOrWord, durSec, easeFn, fallbackLocalT) {
+    const at = getCueTime(sc, keyOrWord, fallbackLocalT);
+    return stepProgress(localT, at, durSec != null ? durSec : 0.38, easeFn);
+  }
+
+  function getSpeechAt(tSec, sc) {
+    const sp = (_storyboard && _storyboard._speech) || {};
+    const wordsAll = Array.isArray(sp.words) ? sp.words : [];
+    const st = Number(sc ? sc.start : 0) || 0;
+    const ed = Number(sc ? sc.end : st + 1) || (st + 1);
+    const sceneWords = sc
+      ? wordsAll.filter((w) => Number(w.e || 0) >= st - 0.05 && Number(w.s || 0) <= ed + 0.05)
+      : wordsAll;
+    let activeWord = null;
+    for (let i = 0; i < sceneWords.length; i++) {
+      const w = sceneWords[i];
+      if (tSec >= Number(w.s || 0) - 0.02 && tSec <= Number(w.e || 0) + 0.04) {
+        activeWord = w.w;
+        break;
+      }
+    }
+    return {
+      energy: getSpeechEnergy(tSec),
+      activeWord,
+      words: sceneWords,
+      pauses: Array.isArray(sp.pauses) ? sp.pauses : [],
+      emphasisPeaks: Array.isArray(sp.emphasis_peaks) ? sp.emphasis_peaks : [],
+      cues: getSceneCues(sc),
+    };
+  }
+
   /* ── 3. 轻量 DOM / SVG 构造助手 ─────────────────────────────────── */
   function el(tag, attrs, ...children) {
     const node = document.createElement(tag);
@@ -393,6 +506,11 @@
     getStageVideoFrame,
     getMediaBox,
     getSafeArea,
+    getSpeechEnergy,
+    getSpeechAt,
+    getSceneCues,
+    getCueTime,
+    evalCue,
     lottie: renderLottie,
   };
 

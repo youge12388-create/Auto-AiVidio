@@ -59,6 +59,18 @@ from koubo.ext_engines import (  # noqa: E402
 from koubo.face import detect_video_face  # noqa: E402
 from koubo.jianying import export_jianying_draft  # noqa: E402
 from koubo.ledger import build_footage_ledger, sync_finished_videos_archive  # noqa: E402
+from koubo.lexicon import (  # noqa: E402
+    format_film_style,
+    format_motion_item,
+    get_film_style,
+    get_lexicon_summary,
+    get_motion_prompt,
+    list_eras,
+    list_packs,
+    search_film_styles,
+    search_motion_prompts,
+    suggest_for_speech,
+)
 from koubo.lookdev import extract_material_palette, render_concept_previews  # noqa: E402
 from koubo.matcher import get_engine_capabilities, match_project_assets  # noqa: E402
 from koubo.planner import build_storyboard_plan  # noqa: E402
@@ -81,6 +93,7 @@ from koubo.sfx import (  # noqa: E402
     search_sfx,
 )
 from koubo.silence import cut_silences  # noqa: E402
+from koubo.speech_sync import build_speech_skeleton, format_speech_skeleton_brief, locate_phrase_time  # noqa: E402
 from koubo.stock import (  # noqa: E402
     backfill_broll_usage_ledger,
     fetch_public_clip_ytdlp,
@@ -90,6 +103,12 @@ from koubo.stock import (  # noqa: E402
 )
 from koubo.studio import run_studio_server  # noqa: E402
 from koubo.tts import ARK_PRESET_VOICES, VOICE_STYLE_PRESETS, generate_project_voiceover  # noqa: E402
+from koubo.visual_script import (  # noqa: E402
+    compile_visual_script,
+    init_visual_script,
+    render_visual_script_markdown,
+    validate_visual_script,
+)
 
 
 def _extract_mid_frame(video_path: Path, out_jpg: Path, duration: float) -> None:
@@ -190,6 +209,16 @@ def cmd_prep(args: argparse.Namespace) -> None:
             f"conf={face_res['confidence']}): meta.face = {json.dumps(face_res['face'])}"
         )
     print("[prep] 全部预处理步骤已完成。")
+    # 预处理完成后自动提取语音节奏骨架（词级时间戳/气口/重音峰），供导演画面稿与自由画布 ctx.cue 使用
+    try:
+        sk_res = build_speech_skeleton(proj)
+        print(
+            f"[prep] 语音骨架已生成 ({sk_res['summary']['line_count']} 句 / "
+            f"{sk_res['summary']['word_count']} 词级时间戳 / "
+            f"{sk_res['summary']['emphasis_peak_count']} 处重音峰): {sk_res['skeleton_path']}"
+        )
+    except Exception:
+        pass
 
 
 def cmd_lookdev(args: argparse.Namespace) -> None:
@@ -375,9 +404,11 @@ def cmd_render(args: argparse.Namespace) -> None:
             f"(B-roll {d_res.get('broll_segments', 0)} 段 / 字幕 {d_res['subtitle_segments']} 条 / "
             f"BGM {d_res['bgm_segments']} 段 / 音效 {d_res['sfx_segments']} 处)"
         )
+    # 渲染完成后始终重跑全量 QA：保证 qa_report.json 描述的就是本次交付的成片，
+    # 避免沿用渲染前的旧报告（旧报告中的响度/峰值/画面比例可能与成片不符）。
+    qa_res = run_qa_audit(proj, mode="full", strict=False)
+    _print_qa_summary(qa_res)
     if args.verify:
-        qa_res = run_qa_audit(proj, mode="full", strict=False)
-        _print_qa_summary(qa_res)
         cs_res = generate_contact_sheet(proj, from_final=True)
         print(
             f"[sheet] 审片接触表已生成:\n"
@@ -463,6 +494,13 @@ def cmd_brief(args: argparse.Namespace) -> None:
             print(f"  {i:02d}. [{float(s['start']):05.2f}-{float(s['end']):05.2f}s] {s['text']}")
     else:
         print("\n[字幕] 尚未生成 subtitles.json（请先运行 prep）")
+
+    # 自动提取语音节奏骨架（词级时间戳/气口/重音峰），供导演画面稿与 ctx.cue 使用
+    try:
+        sk_res = build_speech_skeleton(proj)
+        print(f"\n{format_speech_skeleton_brief(sk_res)}")
+    except Exception:
+        pass
 
     if match_path.is_file() and not args.no_match_slots:
         mdata = json.loads(match_path.read_text(encoding="utf-8"))
@@ -974,6 +1012,16 @@ def cmd_tts(args: argparse.Namespace) -> None:
             f"      分镜同步  : {'已按字符序列对齐重映射 storyboard.json' if res['storyboard_remapped'] else '未修改分镜'}\n"
             f"      旧版备份  : {res['backup_dir'] or '无'}"
         )
+        # TTS 干声已就绪：自动提取词级语音骨架，为声画同步导演画面稿提供词级时间戳/气口/重音峰
+        try:
+            sk_res = build_speech_skeleton(proj)
+            print(
+                f"[tts] 语音骨架已生成 ({sk_res['summary']['line_count']} 句 / "
+                f"{sk_res['summary']['word_count']} 词级时间戳 / "
+                f"{sk_res['summary']['emphasis_peak_count']} 处重音峰): {sk_res['skeleton_path']}"
+            )
+        except Exception:
+            pass
         return
 
     raise ValueError(f"未知 tts 子命令: {action}")
@@ -1442,6 +1490,169 @@ def cmd_hub(args: argparse.Namespace) -> None:
     raise ValueError(f"未知 hub 子命令: {action}")
 
 
+def cmd_lexicon(args: argparse.Namespace) -> None:
+    """专业视觉黑话词典（264 条动效/运镜/布光/UI/画风/图解 + 48 套影像史流派）检索。"""
+    if getattr(args, "summary", False):
+        summ = get_lexicon_summary()
+        print(
+            "[lexicon] 专业视觉黑话词典资产:\n"
+            f"  • 动态图形/镜头运动/布光/UI/画风/图解黑话: {summ['motion_prompt_count']} 条 (来源: showheyohtaki/motion-prompt, MIT)\n"
+            f"  • 200 年影像艺术史与当代视觉流派: {summ['film_style_count']} 套\n"
+            f"  • 词库文件:\n"
+            f"    - {summ['motion_catalog_path']}\n"
+            f"    - {summ['film_styles_path']}"
+        )
+        return
+
+    if getattr(args, "packs", False):
+        print(f"[lexicon] 动效黑话分类包（共 {len(list_packs())} 类）:")
+        for pk in list_packs():
+            print(f"  • {pk['pack']:9s} {pk['title_zh']} ({pk['title_en']})  {pk['count']} 条")
+        return
+
+    if getattr(args, "eras", False):
+        print(f"[lexicon] 影像艺术史年代分区（共 {len(list_eras())} 段）:")
+        for era in list_eras():
+            print(f"  • {era['id']:12s} {era['label']}  {era['count']} 套")
+        return
+
+    if getattr(args, "get", "").strip():
+        ref = str(args.get).strip()
+        mp = get_motion_prompt(ref)
+        if mp is not None:
+            print("[lexicon] 命中动效黑话词条:")
+            print(format_motion_item(mp))
+            return
+        fs = get_film_style(ref)
+        if fs is not None:
+            print("[lexicon] 命中影像流派词条:")
+            print(format_film_style(fs))
+            return
+        raise SystemExit(f"词典中未找到词条: {ref}")
+
+    if getattr(args, "suggest_for", "").strip():
+        text = str(args.suggest_for).strip()
+        res = suggest_for_speech(text, limit=int(args.limit))
+        print(f"[lexicon] 根据这句口播文案自动推荐的画面黑话（{len(res['themes'])} 个语义主题）:")
+        print(f"  • 文案: {text}")
+        for m in res["motions"]:
+            print(f"  • 动效 {m['id']} {m['name_zh']} ({m['name_en']}) - {m['meaning_zh']}")
+            if m.get("spec_en"):
+                print(f"       spec: {str(m['spec_en'][0])[:110]}")
+        for s in res["styles"]:
+            print(f"  • 流派 {s['id']} {s['name_zh']} ({s['name_en']}) 色卡: {', '.join(s['palette'])}")
+        return
+
+    # 动效黑话检索
+    query = getattr(args, "query", "") or ""
+    motions = search_motion_prompts(query, pack=getattr(args, "pack", None), category=getattr(args, "category", None), limit=int(args.limit))
+    print(f"[lexicon] 动效/运镜/布光/画风黑话检索（query={query or '全部'}, 命中 {len(motions)} 条）:")
+    for m in motions:
+        print(format_motion_item(m, include_spec=bool(getattr(args, "show_spec", False))))
+        print()
+
+    styles = search_film_styles(query, limit=int(args.limit) // 2 or 3)
+    print(f"[lexicon] 影像史流派检索（命中 {len(styles)} 套）:")
+    for s in styles:
+        print(format_film_style(s))
+        print()
+
+
+def cmd_speech(args: argparse.Namespace) -> None:
+    """语音骨架提取与声画锚点定位（词级时间戳、停顿气口、人声重音峰、粗剪接缝）。"""
+    proj = Path(args.project).resolve()
+
+    if getattr(args, "locate", "").strip():
+        sk = build_speech_skeleton(proj, write=True)
+        hit = locate_phrase_time(
+            sk,
+            str(args.locate),
+            window_start=float(args.start) if args.start is not None else None,
+            window_end=float(args.end) if args.end is not None else None,
+            snap_pause=bool(args.snap),
+            offset_ms=float(args.offset_ms or 0.0),
+        )
+        if hit is None:
+            raise SystemExit(f"语音骨架中未找到词/短语: {args.locate}")
+        print(
+            f"[speech] 定位成功: 「{hit['phrase']}」开口 @ {hit['t']:.3f}s"
+            f" (所在行 {hit['line_index']}: {hit['line_text'][:36]})"
+            f"{' | 已吸进气口停顿(早120ms)' if hit['snapped_to_pause'] else ''}"
+        )
+        return
+
+    sk = build_speech_skeleton(proj, write=True)
+    print(f"[speech] 语音骨架已生成/刷新: {sk['skeleton_path']}")
+    print(format_speech_skeleton_brief(sk))
+
+
+def cmd_script(args: argparse.Namespace) -> None:
+    """声画同步导演画面稿工作流：init 生成初始画面稿 -> AI 描写逐幕画面 -> validate 校验 -> compile 编译落地。"""
+    action = args.script_action
+    proj = Path(args.project).resolve()
+
+    if action == "init":
+        res = init_visual_script(
+            proj,
+            pacing=args.pacing,
+            aspect=args.aspect or "16:9",
+            editing_style=getattr(args, "editing_style", "") or "",
+            overwrite=bool(args.overwrite),
+        )
+        if not res["created"]:
+            print(f"[script] visual_script.json 已存在（使用 --overwrite 重新初始化）: {res['visual_script_path']}")
+            return
+        print(
+            f"[script/init] 已根据语音骨架 + 黑话词典生成初始导演画面稿（{res['shots_count']} 幕）:\n"
+            f"     结构化画面稿: {res['visual_script_path']}\n"
+            f"     人读审阅版  : {res['visual_script_md_path']}\n"
+            f"     语音骨架    : {res['speech_skeleton_path']}\n"
+            f"     下一步: AI 按每幕语音原话、气口与重音峰，用专业黑话把 visual_vision / "
+            f"camera_and_lighting / speech_cues.action / asset_needs 全部写实，删除 _draft 后运行 script validate"
+        )
+        return
+
+    if action == "validate":
+        vs_path = proj / "visual_script.json"
+        if not vs_path.is_file():
+            raise FileNotFoundError(f"未找到导演画面稿: {vs_path}；请先运行 make_video.py script init {proj}")
+        res = validate_visual_script(proj)
+        status = "PASS" if res["ok"] else "FAIL"
+        print(
+            f"[script/validate] 声画同步导演画面稿校验: {status} "
+            f"({res['shots_count']} 幕 / 黑话引用 {res['total_lexicon_refs']} 项 / 语音动作锚点 {res['total_speech_cues']} 个)"
+        )
+        for e in res["errors"]:
+            print(f"  [ERROR] {e}")
+        for w in res["warnings"]:
+            print(f"  [WARN ] {w}")
+        if not res["ok"]:
+            raise SystemExit(1)
+        return
+
+    if action == "compile":
+        res = compile_visual_script(
+            proj,
+            write_storyboard=not args.no_storyboard,
+            write_scenes_js=bool(args.scenes_js),
+            overwrite_scenes_js=bool(args.scenes_js),
+            strict=bool(args.strict),
+        )
+        print(
+            f"[script/compile] 声画同步导演画面稿编译完成: {res['validation']['ok'] and 'PASS' or 'WARN(非严格模式)'}\n"
+            f"     编译结果    : {res['resolved_path']}\n"
+            f"     审阅拍板版  : {res['visual_script_md_path']}\n"
+            f"     定向组建清单: {res['asset_build_list_path']} ({res['asset_needs_count']} 项)"
+        )
+        if res["storyboard_path"]:
+            print(f"     已同步分镜  : {res['storyboard_path']} ({res['shots_count']} 幕，语音锚点已解析)")
+        if res["scenes_js_path"]:
+            print(f"     起手场景脚本: {res['scenes_js_path']}（含 ctx.cue(\"词\") 声画锚点注释）")
+        return
+
+    raise ValueError(f"未知 script 子命令: {action}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="AI 内容驱动混合制口播剪辑引擎 (koubo)")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1580,7 +1791,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_render.add_argument("--with-draft", action="store_true", help="渲染后自动同步生成剪映草稿")
     p_render.add_argument("--draft-name", default=None, help="自定义剪映草稿名称")
     p_render.add_argument("--autofill-sfx", action="store_true", help="渲染前自动解析 storyboard.json 中的 sfx_query / search: 并补齐缺失实录音效")
-    p_render.add_argument("--verify", action="store_true", help="渲染后自动执行 8 维 QA 验收并生成审片接触表")
+    p_render.add_argument("--verify", action="store_true", help="渲染后额外生成基于成片的审片接触表（QA 报告始终自动刷新）")
     p_render.add_argument("--approved", action="store_true", help="确认已向用户展示方案与 contact_sheet.jpg 并获用户明确批准")
     p_render.add_argument("--skip-gate", action="store_true", help="仅当用户原话明确要求跳过确认直出时使用")
     p_render.set_defaults(func=cmd_render)
@@ -1922,6 +2133,52 @@ def build_parser() -> argparse.ArgumentParser:
     p_hub_rm = hub_sub.add_parser("remove", help="从自建组件库中移除指定组件")
     p_hub_rm.add_argument("id", help="自建组件 ID")
     p_hub_rm.set_defaults(func=cmd_hub)
+
+    # ── 专业视觉黑话词典（264 动效/运镜/布光/画风黑话 + 48 套影像史流派） ──
+    p_lex = sub.add_parser("lexicon", help="检索专业视觉黑话词典（264 条动效/运镜/布光/画风 + 48 套影像史流派，含物理参数 spec_en）")
+    p_lex.add_argument("query", nargs="?", default="", help="检索词（中文/英文/编号 #001/流派名均可）")
+    p_lex.add_argument("--get", default="", help="精确查词条：编号(#001) / slug(pop-in) / 中英文名")
+    p_lex.add_argument("--pack", default=None, help="限定动效分类包（motion/camera/ui/lp/photo/artstyle/diagram 等）")
+    p_lex.add_argument("--category", default=None, help="限定子分类（如 camera-movement / lighting / transitions）")
+    p_lex.add_argument("--limit", type=int, default=5, help="返回条数（默认 5）")
+    p_lex.add_argument("--show-spec", action="store_true", help="展示精确物理参数 spec_en")
+    p_lex.add_argument("--suggest-for", default="", help="给一句口播文案，自动推荐贴合的黑话与流派")
+    p_lex.add_argument("--packs", action="store_true", help="列出全部动效黑话分类包")
+    p_lex.add_argument("--eras", action="store_true", help="列出影像史年代分区")
+    p_lex.add_argument("--summary", action="store_true", help="输出词库资产概览")
+    p_lex.set_defaults(func=cmd_lexicon)
+
+    # ── 语音骨架与声画锚点 ──
+    p_speech = sub.add_parser("speech", help="提取语音骨架（词级时间戳/气口停顿/人声重音峰/粗剪接缝）与定位词级开口时刻")
+    p_speech.add_argument("project", help="项目目录")
+    p_speech.add_argument("--locate", default="", help="在语音骨架中精确定位词/短语开口时刻（如「全绿通过」）")
+    p_speech.add_argument("--start", type=float, default=None, help="定位词所在时间窗起点（秒）")
+    p_speech.add_argument("--end", type=float, default=None, help="定位词所在时间窗终点（秒）")
+    p_speech.add_argument("--snap", action="store_true", help="整屏切镜模式：前方 <=0.35s 有气口时早 120ms 吸进停顿")
+    p_speech.add_argument("--offset-ms", type=float, default=0.0, help="叠字叠图触发微调偏移（毫秒）")
+    p_speech.set_defaults(func=cmd_speech)
+
+    # ── 声画同步导演画面稿工作流（语音与文案驱动画面：init -> AI 描写 -> validate -> compile） ──
+    p_script = sub.add_parser("script", help="声画同步导演画面稿工作流（语音+文案驱动画面：先写画面效果稿，再编译组建视频）")
+    script_sub = p_script.add_subparsers(dest="script_action", required=True)
+    p_script_init = script_sub.add_parser("init", help="按语音骨架+黑话词典生成初始画面稿 visual_script.json / visual_script.md")
+    p_script_init.add_argument("project", help="项目目录")
+    p_script_init.add_argument("--pacing", default="curated", choices=["curated", "rich", "ultra"], help="节奏档位")
+    p_script_init.add_argument("--aspect", default="16:9", help="画幅 16:9 或 9:16")
+    p_script_init.add_argument("--editing-style", default="", help="剪辑节奏预设（xiaolin/hetongxue/mediastorm/koubo_pip）")
+    p_script_init.add_argument("--overwrite", action="store_true", help="覆盖已存在的 visual_script.json")
+    p_script_init.set_defaults(func=cmd_script)
+
+    p_script_val = script_sub.add_parser("validate", help="校验画面稿：美术世界观/逐幕画面/黑话编号/语音锚点是否写实合法")
+    p_script_val.add_argument("project", help="项目目录")
+    p_script_val.set_defaults(func=cmd_script)
+
+    p_script_comp = script_sub.add_parser("compile", help="编译画面稿：解析挂靠词与 ctx.cue 语音锚点、透传黑话 spec_en、产出定向组建清单并同步 storyboard.json")
+    p_script_comp.add_argument("project", help="项目目录")
+    p_script_comp.add_argument("--strict", action="store_true", help="校验不通过则中止编译")
+    p_script_comp.add_argument("--no-storyboard", action="store_true", help="不同步 storyboard.json")
+    p_script_comp.add_argument("--scenes-js", action="store_true", help="生成/覆盖带 ctx.cue(\"词\") 注释的起手 scenes.js")
+    p_script_comp.set_defaults(func=cmd_script)
 
     return parser
 
