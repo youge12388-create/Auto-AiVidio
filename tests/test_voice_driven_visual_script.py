@@ -26,10 +26,14 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from koubo.lexicon import (  # noqa: E402
+    get_cinematic_item,
+    get_code_style,
     get_film_style,
     get_lexicon_summary,
     get_motion_prompt,
     resolve_lexicon_refs,
+    search_cinematic,
+    search_code_styles,
     search_film_styles,
     search_motion_prompts,
     suggest_for_speech,
@@ -93,7 +97,44 @@ class LexiconTests(unittest.TestCase):
         summ = get_lexicon_summary()
         self.assertEqual(summ["motion_prompt_count"], 264)
         self.assertEqual(summ["film_style_count"], 48)
+        self.assertEqual(summ["cinematic_count"], 722)
+        self.assertEqual(summ["code_style_count"], 299)
         self.assertGreaterEqual(summ["motion_packs_count"], 8)
+        self.assertEqual(summ["cinematic_categories_count"], 7)
+
+    def test_cinematic_lexicon_search_and_lookup(self) -> None:
+        item = get_cinematic_item("cx029")
+        self.assertEqual(item["name_zh"], "荷兰角（倾斜镜头）")
+        self.assertIn("Dutch Tilt", item["name_en"])
+        self.assertTrue(item["meaning_zh"])
+        hits = search_cinematic("布光", category="lighting", limit=5)
+        self.assertTrue(hits)
+        self.assertTrue(all(h["category"] == "lighting" for h in hits))
+        # 中文检索能力
+        self.assertTrue(search_cinematic("伦勃朗"))
+        res = resolve_lexicon_refs(["cx029", "cx411"])
+        self.assertEqual([m["id"] for m in res["motions"]], ["cx029", "cx411"])
+
+    def test_code_video_styles_search_and_lookup(self) -> None:
+        item = get_code_style("C-001")
+        self.assertIn("水墨", item["name_zh"])
+        self.assertTrue(item["prompt_zh"])
+        self.assertTrue(item["suitable"])
+        hits = search_code_styles("水墨", limit=5)
+        self.assertTrue(hits)
+        self.assertTrue(any("水墨" in h["name_zh"] for h in hits))
+        cat_hits = search_code_styles("", category="webgl", limit=50)
+        self.assertTrue(cat_hits)
+        self.assertTrue(all(h["category"] == "webgl" for h in cat_hits))
+        res = resolve_lexicon_refs(["C-001"])
+        self.assertEqual([s["id"] for s in res["styles"]], ["C-001"])
+
+    def test_lexicon_summary_includes_all_four_libraries(self) -> None:
+        summ = get_lexicon_summary()
+        for key in ("cinematic_lexicon_path", "code_video_styles_path"):
+            self.assertIn(key, summ)
+        total = summ["motion_prompt_count"] + summ["film_style_count"] + summ["cinematic_count"] + summ["code_style_count"]
+        self.assertEqual(total, 264 + 48 + 722 + 299)
 
     def test_exact_lookup_by_id_slug_and_names(self) -> None:
         mp = get_motion_prompt("#001")

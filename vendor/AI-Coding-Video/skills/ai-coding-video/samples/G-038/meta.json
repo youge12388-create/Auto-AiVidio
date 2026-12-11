@@ -1,0 +1,11 @@
+{
+ "en_name": "Same script across three independent visual styles",
+ "en_how": "Original from-scratch 3-style comparison explaining how urban rain gardens reduce surface runoff by 65% without altering a single fact: transitions cleanly across Style 1 (vector flat SVG infographic), Style 2 (layered cut-paper diorama illustration), and Style 3 (photorealistic architectural video with glass telemetry HUD).",
+ "tech": [
+  "HTML/CSS",
+  "Canvas 2D",
+  "SVG",
+  "Playwright",
+  "ffmpeg"
+ ]
+}

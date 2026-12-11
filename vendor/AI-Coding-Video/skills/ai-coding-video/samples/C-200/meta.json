@@ -1,0 +1,5 @@
+{
+  "en_name": "Podcast quote & real FFT visualizer",
+  "en_how": "NumPy computes real-time FFT frequency bands directly from the synthesized audio buffer while Pillow renders a studio podcast quote card with word-by-word highlight, episode metadata, playhead progress bar, and audio-synced spectrum bars straight to ffmpeg.",
+  "tech": ["NumPy", "Pillow", "ffmpeg"]
+}

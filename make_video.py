@@ -60,13 +60,21 @@ from koubo.face import detect_video_face  # noqa: E402
 from koubo.jianying import export_jianying_draft  # noqa: E402
 from koubo.ledger import build_footage_ledger, sync_finished_videos_archive  # noqa: E402
 from koubo.lexicon import (  # noqa: E402
+    format_cinematic_item,
+    format_code_style,
     format_film_style,
     format_motion_item,
+    get_cinematic_item,
+    get_code_style,
     get_film_style,
     get_lexicon_summary,
     get_motion_prompt,
+    list_cinematic_categories,
+    list_code_style_categories,
     list_eras,
     list_packs,
+    search_cinematic,
+    search_code_styles,
     search_film_styles,
     search_motion_prompts,
     suggest_for_speech,
@@ -1498,9 +1506,13 @@ def cmd_lexicon(args: argparse.Namespace) -> None:
             "[lexicon] 专业视觉黑话词典资产:\n"
             f"  • 动态图形/镜头运动/布光/UI/画风/图解黑话: {summ['motion_prompt_count']} 条 (来源: showheyohtaki/motion-prompt, MIT)\n"
             f"  • 200 年影像艺术史与当代视觉流派: {summ['film_style_count']} 套\n"
+            f"  • 电影摄影与导演黑话图鉴: {summ['cinematic_count']} 条 ({summ['cinematic_categories_count']} 大类, 来源: Rylaispirit/cinematic-video-prompt-skill, MIT)\n"
+            f"  • 代码驱动视频风格库: {summ['code_style_count']} 条 ({summ['code_style_categories_count']} 类, 来源: Chans-gh/AI-Coding-Video, MIT)\n"
             f"  • 词库文件:\n"
             f"    - {summ['motion_catalog_path']}\n"
-            f"    - {summ['film_styles_path']}"
+            f"    - {summ['film_styles_path']}\n"
+            f"    - {summ['cinematic_lexicon_path']}\n"
+            f"    - {summ['code_video_styles_path']}"
         )
         return
 
@@ -1516,6 +1528,20 @@ def cmd_lexicon(args: argparse.Namespace) -> None:
             print(f"  • {era['id']:12s} {era['label']}  {era['count']} 套")
         return
 
+    if getattr(args, "cin_cats", False):
+        cats = list_cinematic_categories()
+        print(f"[lexicon] 电影摄影黑话七大分类（共 {sum(c['count'] for c in cats)} 条）:")
+        for c in cats:
+            print(f"  • {c['id']:20s} {c['zh']} ({c['en']})  {c['count']} 条")
+        return
+
+    if getattr(args, "code_cats", False):
+        cats = list_code_style_categories()
+        print(f"[lexicon] 代码驱动视频风格分类（共 {sum(c['count'] for c in cats)} 条）:")
+        for c in cats:
+            print(f"  • {c['id']:12s} {c['zh']}  {c['count']} 条")
+        return
+
     if getattr(args, "get", "").strip():
         ref = str(args.get).strip()
         mp = get_motion_prompt(ref)
@@ -1527,6 +1553,16 @@ def cmd_lexicon(args: argparse.Namespace) -> None:
         if fs is not None:
             print("[lexicon] 命中影像流派词条:")
             print(format_film_style(fs))
+            return
+        cx_item = get_cinematic_item(ref)
+        if cx_item is not None:
+            print("[lexicon] 命中电影摄影黑话词条:")
+            print(format_cinematic_item(cx_item))
+            return
+        cs_item = get_code_style(ref)
+        if cs_item is not None:
+            print("[lexicon] 命中代码驱动视频风格词条:")
+            print(format_code_style(cs_item))
             return
         raise SystemExit(f"词典中未找到词条: {ref}")
 
@@ -1556,6 +1592,24 @@ def cmd_lexicon(args: argparse.Namespace) -> None:
     for s in styles:
         print(format_film_style(s))
         print()
+
+    cin_cat = str(getattr(args, "cin_category", "") or "").strip() or None
+    cin_hits = search_cinematic(query, category=cin_cat, limit=int(args.limit))
+    cat_note = f"（分类={cin_cat}）" if cin_cat else ""
+    print(f"[lexicon] 电影摄影黑话检索{cat_note}（命中 {len(cin_hits)} 条）:")
+    for c in cin_hits:
+        print(format_cinematic_item(c))
+        print()
+
+    code_cat = str(getattr(args, "code_category", "") or "").strip() or None
+    code_hits = search_code_styles(query, category=code_cat, limit=int(args.limit))
+    code_note = f"（分类={code_cat}）" if code_cat else ""
+    print(f"[lexicon] 代码驱动视频风格检索{code_note}（命中 {len(code_hits)} 条）:")
+    for c in code_hits:
+        print(format_code_style(c))
+        print()
+    if cin_cat or code_cat:
+        return
 
 
 def cmd_speech(args: argparse.Namespace) -> None:
@@ -2145,6 +2199,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_lex.add_argument("--suggest-for", default="", help="给一句口播文案，自动推荐贴合的黑话与流派")
     p_lex.add_argument("--packs", action="store_true", help="列出全部动效黑话分类包")
     p_lex.add_argument("--eras", action="store_true", help="列出影像史年代分区")
+    p_lex.add_argument("--cin-cats", action="store_true", help="列出电影摄影黑话七大分类")
+    p_lex.add_argument("--cin-category", default="", help="限定电影黑话分类（机位/运镜/布光/构图/镜头技术/风格/材质 等）")
+    p_lex.add_argument("--code-cats", action="store_true", help="列出代码驱动视频风格分类")
+    p_lex.add_argument("--code-category", default="", help="限定代码风格分类（canvas/footage/generated/webgl/svg_html 等）")
     p_lex.add_argument("--summary", action="store_true", help="输出词库资产概览")
     p_lex.set_defaults(func=cmd_lexicon)
 

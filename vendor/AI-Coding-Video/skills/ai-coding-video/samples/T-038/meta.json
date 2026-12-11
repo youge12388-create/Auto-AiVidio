@@ -1,0 +1,10 @@
+{
+ "en_name": "News correction and ongoing event tracking",
+ "en_how": "Newsroom editorial correction workflow tracking NASA JPL's Voyager 1 telemetry anomaly: replays v1 initial report (Nov 2023), stamps a red UPDATE seal striking superseded claims, and reveals a verified source-to-source diff table and revision audit log.",
+ "tech": [
+  "HTML/CSS",
+  "SVG",
+  "Playwright",
+  "ffmpeg"
+ ]
+}

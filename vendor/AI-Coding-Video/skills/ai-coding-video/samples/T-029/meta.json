@@ -1,0 +1,5 @@
+{
+  "en_name": "Corporate executive briefing",
+  "en_how": "Simulated annual and quarterly executive dashboard driven by structured CSV data: transitions across KPI flip cards, Q1-Q4 revenue bars, project milestone gauges, a red Q3 cost-margin dip callout, and a next-quarter 3-point roadmap with synthesized narration.",
+  "tech": ["HTML/CSS", "SVG", "Playwright", "ffmpeg"]
+}

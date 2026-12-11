@@ -19,7 +19,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from .config import FILM_HISTORY_STYLES_PATH, MOTION_PROMPT_CATALOG_PATH
+from .config import CINEMATIC_LEXICON_PATH, CODE_VIDEO_STYLES_PATH, FILM_HISTORY_STYLES_PATH, MOTION_PROMPT_CATALOG_PATH
 
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
 _WORD_RE = re.compile(r"[a-z0-9#\-_]+|[\u4e00-\u9fff]+")
@@ -110,16 +110,38 @@ def load_film_styles(path: Path | None = None) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def load_cinematic_lexicon(path: Path | None = None) -> dict[str, Any]:
+    """加载电影摄影与导演黑话图鉴（722 条，MIT · Rylaispirit/cinematic-video-prompt-skill）。"""
+    target = (path or CINEMATIC_LEXICON_PATH).resolve()
+    data = _load_json_cached(str(target))
+    return data if isinstance(data, dict) else {}
+
+
+def load_code_video_styles(path: Path | None = None) -> dict[str, Any]:
+    """加载代码驱动视频风格库（299 条，MIT · Chans-gh/AI-Coding-Video）。"""
+    target = (path or CODE_VIDEO_STYLES_PATH).resolve()
+    data = _load_json_cached(str(target))
+    return data if isinstance(data, dict) else {}
+
+
 def get_lexicon_summary() -> dict[str, Any]:
     mp = load_motion_catalog()
     fh = load_film_styles()
+    cx = load_cinematic_lexicon()
+    cs = load_code_video_styles()
     return {
         "motion_prompt_count": len(mp.get("items") or []),
         "motion_packs_count": len(mp.get("packs") or []),
         "film_style_count": len(fh.get("styles") or []),
         "film_eras_count": len(fh.get("eras") or []),
+        "cinematic_count": len(cx.get("items") or []),
+        "cinematic_categories_count": len(cx.get("categories") or []),
+        "code_style_count": len(cs.get("items") or []),
+        "code_style_categories_count": len(cs.get("categories") or []),
         "motion_catalog_path": str(MOTION_PROMPT_CATALOG_PATH),
         "film_styles_path": str(FILM_HISTORY_STYLES_PATH),
+        "cinematic_lexicon_path": str(CINEMATIC_LEXICON_PATH),
+        "code_video_styles_path": str(CODE_VIDEO_STYLES_PATH),
     }
 
 
@@ -382,6 +404,42 @@ def resolve_lexicon_refs(refs: list[str] | tuple[str, ...]) -> dict[str, Any]:
                 })
             continue
 
+        cs_item = get_code_style(token)
+        if cs_item is not None:
+            csid = str(cs_item.get("id") or "")
+            if csid not in seen_ids:
+                seen_ids.add(csid)
+                resolved_styles.append({
+                    "id": csid,
+                    "era": "code_video",
+                    "year": "",
+                    "name_zh": cs_item.get("name_zh", ""),
+                    "name_en": cs_item.get("base_id", ""),
+                    "palette": [],
+                    "desc_zh": cs_item.get("suitable", ""),
+                    "prompt_zh": cs_item.get("prompt_zh", ""),
+                    "prompt_en": "",
+                })
+            continue
+
+        cx_item = get_cinematic_item(token)
+        if cx_item is not None:
+            cid = str(cx_item.get("id") or "")
+            if cid not in seen_ids:
+                seen_ids.add(cid)
+                resolved_motions.append({
+                    "id": cid,
+                    "pack": f"cinematic/{cx_item.get('category', '')}",
+                    "slug": str(cx_item.get("name_en") or "").lower().replace(" ", "-")[:40],
+                    "name_zh": cx_item.get("name_zh", ""),
+                    "name_en": cx_item.get("name_en", ""),
+                    "meaning_zh": cx_item.get("meaning_zh", ""),
+                    "prompt_zh": cx_item.get("prompt_zh", ""),
+                    "prompt_en": cx_item.get("prompt_en", ""),
+                    "spec_en": [],
+                })
+            continue
+
         unresolved.append(token)
 
     return {
@@ -429,6 +487,24 @@ def suggest_for_speech(
         hid = str(hit.get("id") or "")
         if hid and hid not in picked_ids:
             picked_ids.append(hid)
+
+    # 电影摄影黑话补充推荐（运镜/布光优先，直接返回在 motions 后段的电影条目）
+    cinematic_extra: list[dict[str, Any]] = []
+    for ch in search_cinematic(text, limit=max(2, int(limit))):
+        chid = str(ch.get("id") or "")
+        if chid not in picked_ids:
+            picked_ids.append(chid)
+            cinematic_extra.append({
+                "id": chid,
+                "pack": f"cinematic/{ch.get('category', '')}",
+                "name_zh": ch.get("name_zh", ""),
+                "name_en": ch.get("name_en", ""),
+                "meaning_zh": ch.get("meaning_zh", ""),
+                "prompt_zh": ch.get("prompt_zh", ""),
+                "spec_en": [],
+            })
+        if len(cinematic_extra) >= 2:
+            break
 
     motions: list[dict[str, Any]] = []
     for mid in picked_ids:
@@ -502,3 +578,245 @@ def format_film_style(style: dict[str, Any]) -> str:
         f"  中文提示词: {style.get('prompt_zh', '')}",
         f"  英文提示词: {style.get('prompt_en', '')}",
     ])
+
+
+# ── 电影摄影与导演黑话图鉴（cinematic_lexicon.json · 722 条 · MIT） ──
+
+_CINEMATIC_CAT_ALIASES = {
+    "机位": "camera_angle", "景别": "camera_angle", "机位景别": "camera_angle",
+    "运镜": "camera_movement", "镜头运动": "camera_movement",
+    "布光": "lighting", "灯光": "lighting", "打光": "lighting",
+    "构图": "composition",
+    "镜头技术": "lens_technical", "胶片": "lens_technical", "镜头": "lens_technical",
+    "风格": "style_color_mood", "色彩": "style_color_mood", "情绪": "style_color_mood", "画风": "style_color_mood",
+    "材质": "material_weather_pose", "天气": "material_weather_pose", "姿态": "material_weather_pose",
+}
+
+
+def list_cinematic_categories() -> list[dict[str, Any]]:
+    cx = load_cinematic_lexicon()
+    counts: dict[str, int] = {}
+    for it in cx.get("items") or []:
+        c = str(it.get("category") or "")
+        counts[c] = counts.get(c, 0) + 1
+    return [
+        {"id": c["id"], "zh": c.get("zh", ""), "en": c.get("en", ""), "count": counts.get(c["id"], 0)}
+        for c in (cx.get("categories") or [])
+    ]
+
+
+def normalize_cinematic_id(raw: str) -> str | None:
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    m = re.fullmatch(r"(?:cx)?(\d{1,4})", s, flags=re.IGNORECASE)
+    if m:
+        return f"cx{int(m.group(1)):03d}"
+    return None
+
+
+def get_cinematic_item(ref: str) -> dict[str, Any] | None:
+    """按编号（cx001）、英文术语或中文译名精确查电影黑话。"""
+    items = load_cinematic_lexicon().get("items") or []
+    raw = str(ref or "").strip()
+    if not raw:
+        return None
+    norm_id = normalize_cinematic_id(raw)
+    low = raw.lower()
+    for it in items:
+        if norm_id and str(it.get("id") or "").lower() == norm_id:
+            return dict(it)
+        if str(it.get("name_en") or "").lower() == low or str(it.get("name_zh") or "").lower() == low:
+            return dict(it)
+    return None
+
+
+def search_cinematic(
+    query: str = "",
+    *,
+    category: str | None = None,
+    limit: int = 6,
+) -> list[dict[str, Any]]:
+    """中英双语检索 722 条电影摄影黑话（机位/运镜/布光/构图/镜头技术/风格色彩情绪/材质天气姿态）。"""
+    items = load_cinematic_lexicon().get("items") or []
+    cat_filter_raw = str(category or "").strip()
+    cat_filter = _CINEMATIC_CAT_ALIASES.get(cat_filter_raw, cat_filter_raw.lower()) if cat_filter_raw else ""
+    q_raw = str(query or "").strip()
+    q_low = q_raw.lower()
+    q_id = normalize_cinematic_id(q_raw)
+    q_toks = _tokenize(q_raw)
+
+    scored: list[tuple[float, int, dict[str, Any]]] = []
+    for idx, it in enumerate(items):
+        if cat_filter and str(it.get("category") or "") != cat_filter:
+            continue
+        if not q_raw:
+            scored.append((1.0, idx, dict(it)))
+            continue
+
+        score = 0.0
+        item_id = str(it.get("id") or "").lower()
+        n_en = str(it.get("name_en") or "").lower()
+        n_zh = str(it.get("name_zh") or "").lower()
+        meaning = str(it.get("meaning_zh") or "").lower()
+        prompts = f"{it.get('prompt_zh', '')} {it.get('prompt_en', '')}".lower()
+
+        if q_id and item_id == q_id:
+            score += 100.0
+        if q_low in (n_en, n_zh):
+            score += 60.0
+        if q_low in n_en or q_low in n_zh:
+            score += 24.0
+        if q_low in meaning:
+            score += 14.0
+        if q_low in prompts:
+            score += 8.0
+
+        blob_toks = _tokenize(f"{n_zh} {n_en} {meaning} {prompts}")
+        for tok in q_toks & blob_toks:
+            if tok in n_zh or tok in n_en:
+                score += 7.0
+            elif tok in meaning:
+                score += 4.5
+            else:
+                score += 2.2
+
+        if score > 0.0:
+            scored.append((score, idx, dict(it)))
+
+    scored.sort(key=lambda x: (-x[0], x[1]))
+    out: list[dict[str, Any]] = []
+    for sc, _, item in scored[: max(1, int(limit))]:
+        item["_score"] = round(sc, 2)
+        out.append(item)
+    return out
+
+
+def format_cinematic_item(item: dict[str, Any]) -> str:
+    cat_zh = ""
+    for c in (load_cinematic_lexicon().get("categories") or []):
+        if c.get("id") == item.get("category"):
+            cat_zh = str(c.get("zh") or "")
+            break
+    return "\n".join([
+        f"{item.get('id', '')} {item.get('name_zh', '')} ({item.get('name_en', '')}) [{cat_zh}]",
+        f"  释义: {item.get('meaning_zh', '')}",
+        f"  中文黑话: {item.get('prompt_zh', '')}",
+        f"  英文黑话: {item.get('prompt_en', '')}",
+    ])
+
+
+# ── 代码驱动视频风格库（code_video_styles.json · 299 条 · MIT） ──
+
+_CODE_CAT_ALIASES = {
+    "canvas": "canvas", "canvas2d": "canvas", "2d": "canvas", "代码动画": "canvas",
+    "footage": "footage", "实拍": "footage", "素材编排": "footage",
+    "generated": "generated", "ai生成": "generated", "生图": "generated",
+    "webgl": "webgl", "3d": "webgl",
+    "svg": "svg_html", "svg_html": "svg_html", "svg/html": "svg_html", "html": "svg_html",
+    "framework": "framework", "框架": "framework", "主题": "framework",
+    "external": "external", "外部": "external",
+    "terminal": "terminal", "终端": "terminal",
+}
+
+
+def list_code_style_categories() -> list[dict[str, Any]]:
+    cs = load_code_video_styles()
+    counts: dict[str, int] = {}
+    for it in cs.get("items") or []:
+        c = str(it.get("category") or "")
+        counts[c] = counts.get(c, 0) + 1
+    return [
+        {"id": c["id"], "zh": c.get("zh", ""), "count": counts.get(c["id"], 0)}
+        for c in (cs.get("categories") or [])
+    ]
+
+
+def get_code_style(ref: str) -> dict[str, Any] | None:
+    """按编号（C-001 / C-008-2）、中文名或（去重后的）英文基础编号精确查代码风格。"""
+    items = load_code_video_styles().get("items") or []
+    raw = str(ref or "").strip()
+    if not raw:
+        return None
+    low = raw.lower()
+    for it in items:
+        if str(it.get("id") or "").lower() == low or str(it.get("base_id") or "").lower() == low:
+            return dict(it)
+        if str(it.get("name_zh") or "").lower() == low:
+            return dict(it)
+    return None
+
+
+def search_code_styles(
+    query: str = "",
+    *,
+    category: str | None = None,
+    limit: int = 6,
+) -> list[dict[str, Any]]:
+    """检索 299 条代码驱动视频风格（含可直接复制的风格提示词与适合题材）。"""
+    items = load_code_video_styles().get("items") or []
+    cat_raw = str(category or "").strip()
+    cat_filter = _CODE_CAT_ALIASES.get(cat_raw.lower(), cat_raw.lower()) if cat_raw else ""
+    q_raw = str(query or "").strip()
+    q_low = q_raw.lower()
+    q_toks = _tokenize(q_raw)
+
+    scored: list[tuple[float, int, dict[str, Any]]] = []
+    for idx, it in enumerate(items):
+        if cat_filter and str(it.get("category") or "") != cat_filter:
+            continue
+        if not q_raw:
+            scored.append((1.0, idx, dict(it)))
+            continue
+
+        score = 0.0
+        iid = str(it.get("id") or "").lower()
+        base_id = str(it.get("base_id") or "").lower()
+        n_zh = str(it.get("name_zh") or "").lower()
+        blob = " ".join([
+            str(it.get("prompt_zh") or ""),
+            str(it.get("content_type") or ""),
+            str(it.get("material") or ""),
+            str(it.get("tech_type") or ""),
+            str(it.get("suitable") or ""),
+            str(it.get("tech") or ""),
+            str(it.get("category_zh") or ""),
+        ]).lower()
+
+        if q_low in (iid, base_id):
+            score += 80.0
+        if q_low in n_zh:
+            score += 30.0
+        if q_low in blob:
+            score += 10.0
+        blob_toks = _tokenize(n_zh + " " + blob)
+        for tok in q_toks & blob_toks:
+            if tok in n_zh:
+                score += 6.0
+            else:
+                score += 2.0
+
+        if score > 0.0:
+            scored.append((score, idx, dict(it)))
+
+    scored.sort(key=lambda x: (-x[0], x[1]))
+    out: list[dict[str, Any]] = []
+    for sc, _, item in scored[: max(1, int(limit))]:
+        item["_score"] = round(sc, 2)
+        out.append(item)
+    return out
+
+
+def format_code_style(item: dict[str, Any]) -> str:
+    lines = [
+        f"{item.get('id', '')} {item.get('name_zh', '')} [{item.get('category_zh', '')}]",
+    ]
+    if item.get("suitable"):
+        lines.append(f"  适合: {item['suitable']}")
+    if item.get("tech"):
+        lines.append(f"  技术: {item['tech']}")
+    prompt = str(item.get("prompt_zh") or "").strip()
+    if prompt:
+        lines.append(f"  风格提示词: {prompt[:220]}{'…' if len(prompt) > 220 else ''}")
+    return "\n".join(lines)
+

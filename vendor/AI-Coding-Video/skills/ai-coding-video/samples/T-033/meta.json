@@ -1,0 +1,5 @@
+{
+  "en_name": "Product hands-on comparison review",
+  "en_how": "Studio split-stage hardware comparison of an ultrabook laptop vs a tablet with stylus using studio cutout views, macro detail crops, laser caliper thickness gauges, CSV-driven spec rows, and a balanced two-column verdict with explicit limitations.",
+  "tech": ["HTML/CSS", "SVG", "Playwright", "ffmpeg"]
+}

@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { width: 1280px; height: 720px; background: #0a0f1d; color: #f8fafc; font-family: "PingFang SC", "Noto Sans SC", -apple-system, sans-serif; overflow: hidden; display: flex; flex-direction: column; }
+  .nav { height: 56px; padding: 0 28px; background: #0f172a; border-bottom: 1px solid #1e293b; display: flex; align-items: center; justify-content: space-between; }
+  .brand { display: flex; align-items: center; gap: 12px; font-weight: 800; font-size: 16px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #10b981; box-shadow: 0 0 12px #10b981; }
+  .env { padding: 4px 12px; border-radius: 999px; background: rgba(56,189,248,0.16); border: 1px solid rgba(56,189,248,0.4); color: #7dd3fc; font-family: monospace; font-size: 13px; font-weight: 700; }
+  .main { flex: 1; display: grid; grid-template-columns: 340px 1fr; gap: 20px; padding: 22px 28px; }
+  .side { background: #111a2e; border: 1px solid #1e293b; border-radius: 14px; padding: 18px; display: flex; flex-direction: column; gap: 12px; }
+  .side-title { font-size: 13px; color: #94a3b8; font-family: monospace; font-weight: 700; letter-spacing: 0.06em; }
+  .step-btn { text-align: left; padding: 13px 14px; border-radius: 10px; background: #0b1222; border: 1.5px solid #24324c; color: #cbd5e1; cursor: pointer; display: flex; align-items: center; gap: 12px; font-size: 15px; font-weight: 700; transition: all 0.2s; }
+  .step-btn .num { width: 28px; height: 28px; border-radius: 7px; background: #1e293b; display: flex; align-items: center; justify-content: center; font-family: monospace; font-size: 13px; color: #94a3b8; }
+  .step-btn.done { border-color: #10b981; background: rgba(16,185,129,0.12); color: #ecfdf5; }
+  .step-btn.done .num { background: #10b981; color: #052e16; }
+  .step-btn.active { border-color: #38bdf8; background: rgba(56,189,248,0.15); color: #ffffff; box-shadow: 0 0 0 3px rgba(56,189,248,0.2); }
+  .step-btn.danger { border-color: #f43f5e; background: rgba(244,63,94,0.14); color: #ffe4e6; }
+  .step-btn.danger .num { background: #f43f5e; color: #fff; }
+  .panel { background: #111a2e; border: 1px solid #1e293b; border-radius: 14px; padding: 20px 24px; display: flex; flex-direction: column; gap: 16px; }
+  .p-head { display: flex; justify-content: space-between; align-items: center; }
+  .p-title { font-size: 20px; font-weight: 800; }
+  .badge { padding: 5px 12px; border-radius: 999px; font-family: monospace; font-size: 13px; font-weight: 800; background: #1e293b; color: #94a3b8; }
+  .badge.ok { background: rgba(16,185,129,0.2); color: #34d399; border: 1px solid rgba(16,185,129,0.5); }
+  .badge.err { background: rgba(244,63,94,0.2); color: #fb7185; border: 1px solid rgba(244,63,94,0.55); }
+  .term { flex: 1; background: #070b14; border: 1px solid #1e293b; border-radius: 10px; padding: 18px 20px; font-family: "JetBrains Mono", Menlo, monospace; font-size: 15px; line-height: 1.7; color: #e2e8f0; overflow: hidden; }
+  .line { margin-bottom: 6px; }
+  .c-dim { color: #64748b; }
+  .c-ok { color: #34d399; font-weight: 700; }
+  .c-info { color: #38bdf8; }
+  .c-err { color: #fb7185; font-weight: 700; }
+  .metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  .mcard { background: #0b1222; border: 1px solid #1e293b; border-radius: 10px; padding: 12px 14px; }
+  .mlbl { font-size: 12px; color: #94a3b8; }
+  .mval { font-size: 22px; font-weight: 900; font-family: monospace; margin-top: 4px; color: #f8fafc; }
+</style>
+</head>
+<body>
+  <div class="nav">
+    <div class="brand"><div class="dot"></div><span>ReleaseGate Ops Console · SOP-OPS-204</span></div>
+    <div class="env">PROD-CN-EAST · v2.4</div>
+  </div>
+  <div class="main">
+    <div class="side">
+      <div class="side-title">STANDARD RELEASE CHECKLIST</div>
+      <button id="b1" class="step-btn" onclick="run(1)"><span class="num">01</span><span>拉取生产配置快照</span></button>
+      <button id="b2" class="step-btn" onclick="run(2)"><span class="num">02</span><span>执行 Diff 白名单校验</span></button>
+      <button id="b3" class="step-btn" onclick="run(3)"><span class="num">03</span><span>启动 5% 灰度观测窗</span></button>
+      <button id="b4" class="step-btn" onclick="run(4)"><span class="num">04</span><span>确认回滚基线并放量</span></button>
+      <div class="side-title" style="margin-top:8px;color:#fb7185;">ANTI-PATTERN DEMO</div>
+      <button id="b5" class="step-btn" onclick="run(5)"><span class="num">!</span><span>错误示范：跳过校验 --force</span></button>
+    </div>
+    <div class="panel">
+      <div class="p-head">
+        <div id="ptitle" class="p-title">等待执行发布前核查流程</div>
+        <div id="pbadge" class="badge">READY</div>
+      </div>
+      <div id="term" class="term">
+        <div class="line c-dim">$ cfg status --env prod</div>
+        <div class="line c-info">Target: prod-cn-east (48 nodes) | Active Snapshot: snap-0411</div>
+        <div class="line c-dim">Waiting for operator action...</div>
+      </div>
+      <div class="metrics">
+        <div class="mcard"><div class="mlbl">CANARY TRAFFIC</div><div id="m1" class="mval">0%</div></div>
+        <div class="mcard"><div class="mlbl">5XX ERROR RATE</div><div id="m2" class="mval">0.00%</div></div>
+        <div class="mcard"><div class="mlbl">ROLLBACK READY</div><div id="m3" class="mval">PENDING</div></div>
+      </div>
+    </div>
+  </div>
+<script>
+  function setBtn(id, cls) {
+    document.querySelectorAll('.step-btn').forEach(b => b.classList.remove('active'));
+    const el = document.getElementById(id);
+    if (cls) el.classList.add(cls);
+  }
+  function run(n) {
+    const term = document.getElementById('term');
+    const pt = document.getElementById('ptitle');
+    const pb = document.getElementById('pbadge');
+    const m1 = document.getElementById('m1'), m2 = document.getElementById('m2'), m3 = document.getElementById('m3');
+    if (n === 1) {
+      setBtn('b1', 'done');
+      pt.textContent = '步骤 01 · 已拉取生产配置快照';
+      pb.className = 'badge ok'; pb.textContent = 'SNAPSHOT OK';
+      term.innerHTML = '<div class="line c-dim">$ cfg pull --env prod --tag snap-0412</div>'
+        + '<div class="line c-info">Downloading encrypted config bundle (14.2 KB)...</div>'
+        + '<div class="line c-ok">✓ SHA-256 baseline verified: 8f2a...9c14</div>';
+      m3.textContent = 'SNAP-0412'; m3.style.color = '#38bdf8';
+    } else if (n === 2) {
+      setBtn('b2', 'done');
+      pt.textContent = '步骤 02 · Diff 与白名单校验通过';
+      pb.className = 'badge ok'; pb.textContent = 'ALLOWLIST PASS';
+      term.innerHTML = '<div class="line c-dim">$ cfg diff --strict --allowlist ops.yml</div>'
+        + '<div class="line c-info">~ cache.ttl: 120s → 180s (in allowlist)</div>'
+        + '<div class="line c-info">~ rate_limit.burst: 200 → 260 (in allowlist)</div>'
+        + '<div class="line c-ok">✓ 0 unauthorized keys modified · Policy check PASSED</div>';
+    } else if (n === 3) {
+      setBtn('b3', 'done');
+      pt.textContent = '步骤 03 · 5% 灰度验证指标健康';
+      pb.className = 'badge ok'; pb.textContent = 'CANARY HEALTHY';
+      term.innerHTML = '<div class="line c-dim">$ cfg rollout --canary 5% --wait 180s</div>'
+        + '<div class="line c-info">Routing 5% traffic (3/48 nodes) to snap-0412...</div>'
+        + '<div class="line c-ok">✓ P99 Latency: 42ms (-3ms) | Error Rate: 0.01% (&lt; 0.05%)</div>';
+      m1.textContent = '5%'; m1.style.color = '#38bdf8';
+      m2.textContent = '0.01%'; m2.style.color = '#34d399';
+    } else if (n === 4) {
+      setBtn('b4', 'done');
+      pt.textContent = '步骤 04 · 回滚基线就绪并平滑全量放量';
+      pb.className = 'badge ok'; pb.textContent = 'PROMOTED 100%';
+      term.innerHTML = '<div class="line c-dim">$ cfg promote --rollback-ready</div>'
+        + '<div class="line c-ok">✓ Rollback anchor locked: snap-0411 (1-click revert &lt; 8s)</div>'
+        + '<div class="line c-ok">✓ Production rollout 100% complete · Audit log archived</div>';
+      m1.textContent = '100%'; m1.style.color = '#34d399';
+      m3.textContent = 'LOCKED ✓'; m3.style.color = '#34d399';
+    } else if (n === 5) {
+      setBtn('b5', 'danger');
+      pt.textContent = '❌ 违规操作拦截：跳过校验直接全量推送';
+      pb.className = 'badge err'; pb.textContent = 'ALERT 502 DRIFT';
+      term.innerHTML = '<div class="line c-dim">$ cfg push --force --skip-diff --all</div>'
+        + '<div class="line c-err">✗ ERROR: Unauthorized key db.pool_max overwritten (500 → 50)</div>'
+        + '<div class="line c-err">✗ CRITICAL: 502 Bad Gateway spike 4.82% across 48 prod nodes!</div>'
+        + '<div class="line c-err">✗ GATE VIOLATION: Must execute Step 01 → 04 SOP!</div>';
+      m1.textContent = '100%(!)'; m1.style.color = '#fb7185';
+      m2.textContent = '4.82%'; m2.style.color = '#fb7185';
+      m3.textContent = 'MISSING ✗'; m3.style.color = '#fb7185';
+    }
+  }
+</script>
+</body>
+</html>

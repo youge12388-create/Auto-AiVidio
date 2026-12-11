@@ -1,0 +1,5 @@
+{
+  "en_name": "Software release screencast",
+  "en_how": "Product release showcase around a real Playwright-recorded interactive dashboard (PulseBoard v2.4.0): opens with a version feature card, plays the live UI capture with cursor trails, click ripples, and 1.65x smart zoom, then closes with real scan output and explicit functional boundaries.",
+  "tech": ["HTML/CSS", "Canvas 2D", "SVG", "Playwright", "ffmpeg"]
+}

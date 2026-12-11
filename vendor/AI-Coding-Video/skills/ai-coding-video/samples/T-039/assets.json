@@ -1,0 +1,72 @@
+{
+ "items": [
+  {
+   "file": "assets/sop_console.mp4",
+   "kind": "录屏",
+   "title": "ReleaseGate 生产配置发布控制台操作录屏（Playwright 真实交互录制）",
+   "source": "https://github.com/Chans-gh/AI-Coding-Video/tree/main/samples/T-039",
+   "license": "MIT（本仓库自有交互控制台页面录制）",
+   "author": "AI Coding Video",
+   "credit": "录屏 本仓库 SOP 演示控制台"
+  },
+  {
+   "file": "assets/sop_steps.json",
+   "kind": "数据",
+   "title": "SOP-OPS-204 v2.4 四步灰度核查步骤与正反对照清单",
+   "source": "https://github.com/Chans-gh/AI-Coding-Video/tree/main/samples/T-039",
+   "license": "MIT（本仓库结构化 SOP 演示清单）",
+   "author": "AI Coding Video",
+   "credit": "数据 SOP-OPS-204 v2.4"
+  },
+  {
+   "file": "assets/vo.mp3",
+   "kind": "旁白",
+   "model": "speech-2.8-turbo",
+   "voice": "male-qn-jingying-jingpin",
+   "text": "生产配置发布前牢记四步灰度核查：拉取快照、核对白名单、百分之五灰度验证并确认回滚基线。切忌跳过校验直接全量推送，制度更新一键重渲即可同步。",
+   "params": {
+    "speed": 1.2
+   },
+   "at": 0.35,
+   "dur": 11.52,
+   "lines": [
+    {
+     "t0": 0.0,
+     "t1": 2.525,
+     "text": "生产配置发布前，牢记四步灰度核查 SOP"
+    },
+    {
+     "t0": 2.525,
+     "t1": 5.997,
+     "text": "① 拉取快照 → ② Diff 校验 → ③ 5% 灰度 → ④ 回滚基线"
+    },
+    {
+     "t0": 5.997,
+     "t1": 8.995,
+     "text": "严禁跳过校验直接全量推送（触发 502 漂移）"
+    },
+    {
+     "t0": 8.995,
+     "t1": 11.52,
+     "text": "SOP v2.4 配置驱动，制度更新可一键重渲"
+    }
+   ],
+   "license": "AI 合成（公开音色），随本仓库按 MIT 发布",
+   "credit": "旁白 AI 合成（公开音色）"
+  },
+  {
+   "file": "assets/music.mp3",
+   "kind": "配乐",
+   "title": "Menu Music",
+   "source": "https://opengameart.org/content/menu-music",
+   "download": "https://opengameart.org/sites/default/files/awesomeness.wav",
+   "license": "CC0 1.0",
+   "author": "mrpoly",
+   "credit": "配乐 mrpoly（CC0）",
+   "prep": {
+    "t": 15
+   },
+   "at": 0
+  }
+ ]
+}

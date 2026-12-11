@@ -1,0 +1,5 @@
+{
+  "en_name": "Live code execution & debugging",
+  "en_how": "Split-screen code editor and real terminal execution log: highlights calc_avg_price, displays an authentic Python ZeroDivisionError traceback captured from running demo_calc.py, applies a two-line guard patch via inline git diff, and verifies 4/4 tests passing.",
+  "tech": ["HTML/CSS", "Playwright", "ffmpeg"]
+}

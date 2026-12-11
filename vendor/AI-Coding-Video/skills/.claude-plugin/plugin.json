@@ -1,0 +1,20 @@
+{
+  "name": "ai-coding-video",
+  "description": "纯代码逐帧做动画视频的风格库：风格提示词、技术标签、选风格索引、提示词方法、配乐与旁白音色指南。",
+  "version": "0.39.1",
+  "author": {
+    "name": "Chans"
+  },
+  "homepage": "https://github.com/chans-gh/AI-Coding-Video",
+  "repository": "https://github.com/chans-gh/AI-Coding-Video",
+  "license": "MIT",
+  "keywords": [
+    "video",
+    "animation",
+    "canvas",
+    "webgl",
+    "motion-graphics",
+    "styles"
+  ],
+  "skills": "./"
+}

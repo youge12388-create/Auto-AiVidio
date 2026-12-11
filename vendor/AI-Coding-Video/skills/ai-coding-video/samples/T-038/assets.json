@@ -1,0 +1,63 @@
+{
+ "items": [
+  {
+   "file": "assets/voyager_updates.json",
+   "kind": "数据",
+   "title": "NASA JPL 旅行者一号遥测故障初报（2023-11-14）与修复更正（2024-04-20 / 06-13）公开事实记录",
+   "source": "https://www.jpl.nasa.gov/news/nasas-voyager-1-resumes-sending-engineering-updates-to-earth/",
+   "license": "公共领域（NASA JPL 公开新闻通稿事实整理）",
+   "author": "NASA JPL",
+   "credit": "事实依据 NASA JPL（Public Domain）"
+  },
+  {
+   "file": "assets/vo.mp3",
+   "kind": "旁白",
+   "model": "speech-2.8-turbo",
+   "voice": "Chinese (Mandarin)_News_Anchor",
+   "text": "新闻报道出错或进展变化怎么办？初报记录旅行者一号遥测乱码；待官方确认芯片修复后，盖上更新印章保留旧记录并同步更正事实，让追踪全程可查。",
+   "params": {
+    "speed": 1.2
+   },
+   "at": 0.35,
+   "dur": 12.513,
+   "lines": [
+    {
+     "t0": 0.0,
+     "t1": 2.503,
+     "text": "新闻进展变化如何负责任地更正？"
+    },
+    {
+     "t0": 2.503,
+     "t1": 5.72,
+     "text": "v1 初报（2023-11）：旅行者一号遥测乱码"
+    },
+    {
+     "t0": 5.72,
+     "t1": 9.653,
+     "text": "v2 更新（2024-04/06）：定位 3% 内存芯片并恢复全仪器"
+    },
+    {
+     "t0": 9.653,
+     "t1": 12.513,
+     "text": "保留旧来源与改片记录，追踪全程可核验"
+    }
+   ],
+   "license": "AI 合成（公开音色），随本仓库按 MIT 发布",
+   "credit": "旁白 AI 合成（公开音色）"
+  },
+  {
+   "file": "assets/music.mp3",
+   "kind": "配乐",
+   "title": "Insistent: background loop",
+   "source": "https://opengameart.org/content/insistent-background-loop",
+   "download": "https://opengameart.org/sites/default/files/Insistent.ogg",
+   "license": "CC0 1.0",
+   "author": "yd",
+   "credit": "配乐 yd（CC0）",
+   "prep": {
+    "t": 15
+   },
+   "at": 0
+  }
+ ]
+}

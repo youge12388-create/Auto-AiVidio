@@ -1,0 +1,10 @@
+{
+ "en_name": "Event promo and post-event recap duo",
+ "en_how": "Two-phase event showcase for Open Code Video Day: Part 1 (0-7.5s) delivers a kinetic pre-event registration promo with 3-track agenda and date cards; Part 2 (7.5-15s) transitions to a post-event recap featuring three cohesive generated conference scenes paired with impact metrics.",
+ "tech": [
+  "HTML/CSS",
+  "Canvas 2D",
+  "Playwright",
+  "ffmpeg"
+ ]
+}

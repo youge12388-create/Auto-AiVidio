@@ -1,0 +1,10 @@
+{
+ "en_name": "Personalized annual report batch generator",
+ "en_how": "Single parametric video template rendering two distinct simulated personal annual reports (52-week heatmaps, KPI cards, peak months, and rule-based badges) side-by-side and sequentially to demonstrate 1-template-to-N batch generation with explicit privacy boundaries.",
+ "tech": [
+  "HTML/CSS",
+  "SVG",
+  "Playwright",
+  "ffmpeg"
+ ]
+}

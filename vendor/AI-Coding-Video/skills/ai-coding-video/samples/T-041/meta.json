@@ -1,0 +1,10 @@
+{
+  "en_name": "PDF and slide deck course to video",
+  "en_how": "29-second structured financial course distilled from a 50-page Hong Kong Exchange earnings announcement (Tencent 2026 Q3), demonstrating multi-page content extraction and 3-step reorganization, smooth paper camera zoom with pixel-accurate multiply highlighter and red-box annotations synced to PDF coordinates, live analytical charts (segment growth bars, Non-IFRS profit bridge, 5x CapEx surge), and synced Mandarin narration across 16:9 and 9:16.",
+  "extended": true,
+  "tech": [
+    "Canvas 2D",
+    "Playwright",
+    "ffmpeg"
+  ]
+}

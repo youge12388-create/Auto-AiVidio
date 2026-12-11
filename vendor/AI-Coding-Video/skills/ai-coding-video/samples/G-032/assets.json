@@ -1,0 +1,70 @@
+{
+ "items": [
+  {
+   "file": "assets/ro_diagram.svg",
+   "kind": "生图",
+   "model": "handcrafted-svg",
+   "prompt": "Clean flat Kurzgesagt-inspired cross-section vector blueprint of a Reverse Osmosis (RO) water purification chamber: high-pressure raw saltwater chamber on left, pure water chamber on right, vertical 0.0001 micron dashed semi-permeable membrane in center, inlet/concentrate/pure pipes, dark ocean-navy palette.",
+   "license": "AI 助手编写的原创矢量素材，随本仓库按 MIT 发布",
+   "credit": "矢量 原创手写 SVG"
+  },
+  {
+   "file": "assets/vo.mp3",
+   "kind": "语音合成",
+   "model": "speech-2.8-turbo",
+   "voice": "Chinese (Mandarin)_Gentleman",
+   "text": "盐水如何变成直饮纯水？施加零点六兆帕高压克服自然渗透压，推动水分子穿过万分之一微米反渗透膜，拦截盐离子与杂质随浓水排出。比例为教学示意。",
+   "params": {
+    "speed": 1.18
+   },
+   "at": 0.35,
+   "show": {
+    "零点六兆帕": "0.6 MPa",
+    "万分之一微米": "0.0001 μm"
+   },
+   "license": "AI 合成（公开音色），随本仓库按 MIT 发布",
+   "dur": 11.494,
+   "lines": [
+    {
+     "t0": 0.036,
+     "t1": 1.302,
+     "text": "盐水如何变成直饮纯水？"
+    },
+    {
+     "t0": 1.302,
+     "t1": 3.941,
+     "text": "施加 0.6 MPa 高压克服自然渗透压"
+    },
+    {
+     "t0": 3.941,
+     "t1": 6.834,
+     "text": "推动水分子穿过 0.0001 μm 反渗透膜"
+    },
+    {
+     "t0": 6.834,
+     "t1": 9.618,
+     "text": "拦截盐离子与杂质随浓水排出"
+    },
+    {
+     "t0": 9.618,
+     "t1": 11.137,
+     "text": "比例为教学示意"
+    }
+   ]
+  },
+  {
+   "file": "assets/music.mp3",
+   "kind": "配乐",
+   "title": "Doodle menu like song",
+   "source": "https://opengameart.org/content/doodle-menu-like-song",
+   "download": "https://opengameart.org/sites/default/files/doodle_0.mp3",
+   "license": "CC0 1.0",
+   "author": "StumpyStrust",
+   "credit": "配乐 StumpyStrust（CC0）",
+   "prep": {
+    "t": 15
+   },
+   "at": 0
+  }
+ ]
+}

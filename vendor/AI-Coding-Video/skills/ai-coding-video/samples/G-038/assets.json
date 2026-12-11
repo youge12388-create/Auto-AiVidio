@@ -1,0 +1,78 @@
+{
+ "items": [
+  {
+   "file": "assets/style_paper.jpg",
+   "kind": "生图",
+   "model": "Doubao-Seedream-4.5",
+   "prompt": "Exquisite handcrafted layered cut-paper diorama illustration in warm cream, sage green, terracotta, and sky-blue textured cardstock: cross-section of a lush urban rain garden beside a city sidewalk, cut-paper raindrops falling onto layered green native plants, porous pebble soil bed, and glowing turquoise underground clean water flow, soft studio shadows showing real paper depth, tactile miniature craft art, strictly no text, no numbers, no labels, no watermark.",
+   "params": {
+    "aspect_ratio": "16:9"
+   },
+   "license": "AI 生成，随本仓库按 MIT 发布",
+   "credit": "纸艺画风 AI 生成"
+  },
+  {
+   "file": "assets/style_cinema.mp4",
+   "kind": "生视频",
+   "model": "grok-imagine-video-1.5",
+   "prompt": "Cinematic sunlit architectural documentary shot moving slowly forward along a lush modern urban rain garden bioswale beside a clean stone city sidewalk after a fresh spring shower, crystal raindrops glistening on green ferns and irises, clear rainwater gently trickling into smooth river pebbles, natural shallow depth of field, 35mm film aesthetic, strictly no text, no logos, no watermark.",
+   "params": {
+    "duration": 5,
+    "aspect_ratio": "16:9",
+    "grok_mode": "text-to-video"
+   },
+   "license": "AI 生成，随本仓库按 MIT 发布",
+   "credit": "写实影像画风 AI 生成"
+  },
+  {
+   "file": "assets/vo.mp3",
+   "kind": "语音合成",
+   "model": "speech-2.8-turbo",
+   "voice": "Chinese (Mandarin)_Gentleman",
+   "text": "同一句事实脚本，三种完全独立画风：暴雨冲刷路面，城市雨水花园借由植被与砾石层自然下渗，可削减百分之六十五地表径流，只换表达，不改事实。",
+   "params": {
+    "speed": 1.2
+   },
+   "at": 0.35,
+   "dur": 13.427,
+   "lines": [
+    {
+     "t0": 0.0,
+     "t1": 2.648,
+     "text": "同一事实脚本，三种独立视觉表达"
+    },
+    {
+     "t0": 2.648,
+     "t1": 6.619,
+     "text": "风格一（扁平信息图）：雨水花园削减 65% 地表径流"
+    },
+    {
+     "t0": 6.619,
+     "t1": 10.212,
+     "text": "风格二（分层纸艺）：植被与砾石层自然过滤下渗"
+    },
+    {
+     "t0": 10.212,
+     "t1": 13.427,
+     "text": "风格三（写实影像）：只换表达方法，不改任何事实"
+    }
+   ],
+   "license": "AI 合成（公开音色），随本仓库按 MIT 发布",
+   "credit": "旁白 AI 合成（公开音色）"
+  },
+  {
+   "file": "assets/music.mp3",
+   "kind": "配乐",
+   "title": "Doodle menu like song",
+   "source": "https://opengameart.org/content/doodle-menu-like-song",
+   "download": "https://opengameart.org/sites/default/files/doodle_0.mp3",
+   "license": "CC0 1.0",
+   "author": "StumpyStrust",
+   "credit": "配乐 StumpyStrust（CC0）",
+   "prep": {
+    "t": 15
+   },
+   "at": 0
+  }
+ ]
+}

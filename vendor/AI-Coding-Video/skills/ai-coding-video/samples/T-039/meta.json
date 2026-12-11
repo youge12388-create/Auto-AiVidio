@@ -1,0 +1,11 @@
+{
+ "en_name": "Enterprise SOP training and error comparison",
+ "en_how": "Interactive enterprise release-gate SOP training combining genuine Playwright ops-console screen capture with a 4-step structured checklist, red-vs-green anti-pattern comparison (--force skip-diff 502 spike), and config-driven v2.4 re-render badge.",
+ "tech": [
+  "HTML/CSS",
+  "Canvas 2D",
+  "SVG",
+  "Playwright",
+  "ffmpeg"
+ ]
+}

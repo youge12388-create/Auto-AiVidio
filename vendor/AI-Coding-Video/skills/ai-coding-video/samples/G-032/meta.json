@@ -1,0 +1,5 @@
+{
+  "en_name": "MG science mechanism animation",
+  "en_how": "Kurzgesagt-style vector motion graphics explaining Reverse Osmosis water purification: animates hydraulic pressure overcoming osmotic pressure, deterministic H2O molecules passing a 0.0001 micron membrane while salt ions bounce off, a 1000x nano-pore magnifying lens cutaway, and a 3-step summary with explicit simplification boundaries.",
+  "tech": ["HTML/CSS", "SVG", "Playwright", "ffmpeg"]
+}

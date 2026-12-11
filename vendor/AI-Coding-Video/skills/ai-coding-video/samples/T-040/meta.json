@@ -1,0 +1,11 @@
+{
+ "en_name": "Long interview multi-topic short clips",
+ "en_how": "Podcast and interview repurposing showcase slicing a 54s public-domain NASA astronaut interview into 3 complete, context-preserving thematic clips (0-4.85s, 5.0-10.35s, 45.2-50.0s) with 1:1 native speech audio, top full-timeline waveform brackets, face-tracked vertical framing, and bilingual captions.",
+ "tech": [
+  "HTML/CSS",
+  "Canvas 2D",
+  "SVG",
+  "Playwright",
+  "ffmpeg"
+ ]
+}

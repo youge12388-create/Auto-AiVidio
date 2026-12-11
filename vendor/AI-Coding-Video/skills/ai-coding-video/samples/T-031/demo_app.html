@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>PulseBoard v2.4 — 服务延迟诊断台</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", sans-serif;
+    background: radial-gradient(circle at 80% 10%, #1d1b4b 0%, #090e1c 48%, #050811 100%);
+    color: #f8fafc; height: 100vh; overflow: hidden; display: flex;
+  }
+  aside {
+    width: 224px; background: rgba(11, 16, 30, 0.88); border-right: 1px solid rgba(148, 163, 184, 0.14);
+    padding: 22px 16px; display: flex; flex-direction: column; gap: 6px;
+  }
+  .logo {
+    display: flex; align-items: center; gap: 10px; padding: 4px 10px 22px;
+    font-size: 18px; font-weight: 800; letter-spacing: -0.02em;
+  }
+  .logo-dot {
+    width: 26px; height: 26px; border-radius: 8px;
+    background: linear-gradient(135deg, #6366f1, #22d3ee);
+    box-shadow: 0 0 18px rgba(99, 102, 241, 0.55);
+    display: flex; align-items: center; justify-content: center; font-size: 13px;
+  }
+  .ver-pill {
+    font-family: ui-monospace, monospace; font-size: 11px; color: #5eead4;
+    background: rgba(20, 184, 166, 0.14); border: 1px solid rgba(45, 212, 191, 0.35);
+    padding: 2px 8px; border-radius: 999px; margin-left: auto;
+  }
+  .tab-btn {
+    display: flex; align-items: center; gap: 10px; width: 100%; text-align: left;
+    background: transparent; color: #94a3b8; border: 1px solid transparent;
+    padding: 11px 14px; border-radius: 10px; font-size: 14px; font-weight: 600;
+    cursor: pointer; transition: all 0.2s;
+  }
+  .tab-btn.active {
+    background: rgba(99, 102, 241, 0.2); color: #ffffff;
+    border-color: rgba(129, 140, 248, 0.45);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+  .sidebar-foot {
+    margin-top: auto; padding: 12px; border-radius: 10px;
+    background: rgba(15, 23, 42, 0.7); border: 1px solid rgba(148, 163, 184, 0.14);
+    font-size: 11.5px; color: #94a3b8; line-height: 1.55;
+  }
+  .main {
+    flex: 1; display: flex; flex-direction: column; padding: 22px 28px; gap: 18px; overflow: hidden;
+  }
+  .topbar {
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .h-kicker {
+    font-family: ui-monospace, monospace; font-size: 11px; letter-spacing: 0.1em;
+    color: #818cf8; text-transform: uppercase;
+  }
+  .h-title { font-size: 22px; font-weight: 800; margin-top: 3px; letter-spacing: -0.01em; }
+  .h-sub { font-size: 13px; color: #94a3b8; margin-top: 3px; }
+  .actions { display: flex; gap: 12px; align-items: center; }
+  .btn-primary {
+    background: linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%);
+    color: #fff; border: 1px solid rgba(196, 181, 253, 0.4);
+    padding: 11px 22px; border-radius: 10px; font-size: 14px; font-weight: 700;
+    cursor: pointer; box-shadow: 0 8px 26px rgba(99, 102, 241, 0.42);
+    transition: transform 0.15s, box-shadow 0.2s;
+  }
+  .btn-secondary {
+    background: rgba(30, 41, 59, 0.85); color: #e2e8f0;
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    padding: 11px 18px; border-radius: 10px; font-size: 14px; font-weight: 600;
+    cursor: pointer; transition: all 0.2s;
+  }
+  .btn-secondary.ready {
+    background: rgba(16, 185, 129, 0.18); border-color: #34d399; color: #6ee7b7;
+    box-shadow: 0 0 20px rgba(16, 185, 129, 0.28);
+  }
+  .kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .kpi {
+    position: relative; background: rgba(15, 23, 42, 0.76);
+    border: 1px solid rgba(148, 163, 184, 0.16); border-radius: 14px;
+    padding: 16px 18px; overflow: hidden;
+  }
+  .kpi::before {
+    content: ""; position: absolute; left: 0; top: 14px; bottom: 14px; width: 3px; border-radius: 3px;
+    background: var(--accent, #38bdf8);
+  }
+  .kpi-top { display: flex; justify-content: space-between; align-items: center; }
+  .kpi-label { font-size: 12.5px; color: #94a3b8; font-weight: 600; }
+  .kpi-chip {
+    font-family: ui-monospace, monospace; font-size: 11px; padding: 2px 8px;
+    border-radius: 999px; background: rgba(56, 189, 248, 0.14); color: #7dd3fc;
+  }
+  .kpi-val {
+    font-family: ui-monospace, monospace; font-size: 32px; font-weight: 800;
+    margin: 8px 0 6px; letter-spacing: -0.02em;
+  }
+  .spark { width: 100%; height: 30px; display: block; }
+  .panel {
+    flex: 1; background: rgba(15, 23, 42, 0.78);
+    border: 1px solid rgba(148, 163, 184, 0.16); border-radius: 14px;
+    padding: 18px 20px; display: flex; flex-direction: column; gap: 12px;
+  }
+  .panel-hdr { display: flex; justify-content: space-between; align-items: center; }
+  .panel-title { font-size: 15px; font-weight: 700; color: #e2e8f0; }
+  .status-pill {
+    font-size: 12px; font-weight: 600; padding: 4px 12px; border-radius: 999px;
+    background: rgba(56, 189, 248, 0.14); color: #38bdf8;
+    border: 1px solid rgba(56, 189, 248, 0.3);
+  }
+  .status-pill.warn {
+    background: rgba(244, 63, 94, 0.16); color: #fda4af; border-color: rgba(244, 63, 94, 0.45);
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  th {
+    text-align: left; color: #64748b; font-size: 12px; font-weight: 600;
+    padding: 8px 10px; border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+  }
+  td {
+    padding: 11px 10px; border-bottom: 1px solid rgba(30, 41, 59, 0.8);
+    font-family: ui-monospace, monospace; color: #e2e8f0;
+  }
+  tr.row-warn { background: rgba(244, 63, 94, 0.12); }
+  .bar-bg { width: 120px; height: 7px; border-radius: 99px; background: #1e293b; overflow: hidden; }
+  .bar-fill { height: 100%; border-radius: 99px; background: linear-gradient(90deg, #38bdf8, #34d399); }
+  .bar-fill.hot { background: linear-gradient(90deg, #fb7185, #f43f5e); }
+  .badge-ok {
+    background: rgba(16, 185, 129, 0.16); color: #34d399;
+    padding: 3px 9px; border-radius: 6px; font-size: 11.5px; font-weight: 700;
+  }
+  .badge-hot {
+    background: rgba(244, 63, 94, 0.2); color: #fda4af; border: 1px solid rgba(244, 63, 94, 0.45);
+    padding: 3px 9px; border-radius: 6px; font-size: 11.5px; font-weight: 700;
+  }
+  .export-toast {
+    display: none; align-items: center; justify-content: space-between;
+    background: linear-gradient(90deg, rgba(16, 185, 129, 0.18), rgba(15, 23, 42, 0.92));
+    border: 1px solid rgba(52, 211, 153, 0.5); border-radius: 10px;
+    padding: 11px 16px; font-family: ui-monospace, monospace; font-size: 12.5px; color: #6ee7b7;
+  }
+  .export-toast.show { display: flex; }
+</style>
+</head>
+<body>
+<aside>
+  <div class="logo">
+    <div class="logo-dot">⚡</div>
+    <span>PulseBoard</span>
+    <span class="ver-pill">v2.4</span>
+  </div>
+  <button class="tab-btn active" data-tab="overview">◉ &nbsp;总览看板</button>
+  <button class="tab-btn" data-tab="latency">◎ &nbsp;延迟诊断</button>
+  <button class="tab-btn" data-tab="topology">◇ &nbsp;节点拓扑</button>
+  <button class="tab-btn" data-tab="rules">▤ &nbsp;能力边界</button>
+  <div class="sidebar-foot">
+    <div style="color:#fbbf24;font-weight:700;margin-bottom:4px">功能边界声明</div>
+    仅支持本地 JSON/CSV 离线诊断 · 单次上限 100,000 行 · 不含云端实时告警推送
+  </div>
+</aside>
+
+<section class="main">
+  <div class="topbar">
+    <div>
+      <div class="h-kicker" id="kicker">LOCAL WORKSPACE · OFFLINE SAMPLE</div>
+      <div class="h-title" id="view-title">全局服务状态（本地样本集）</div>
+      <div class="h-sub" id="view-sub">已载入 4 个服务节点离线日志 · 点击右侧按钮执行分位数诊断</div>
+    </div>
+    <div class="actions">
+      <button class="btn-primary" id="btn-run-diag">⚡ 一键执行巡检</button>
+      <button class="btn-secondary" id="btn-export">导出诊断快照</button>
+    </div>
+  </div>
+
+  <div class="kpis">
+    <div class="kpi" style="--accent:#38bdf8">
+      <div class="kpi-top"><span class="kpi-label">样本日志行数</span><span class="kpi-chip">JSON / CSV</span></div>
+      <div class="kpi-val" style="color:#f8fafc">24,800</div>
+      <svg class="spark" viewBox="0 0 220 30"><polyline fill="none" stroke="#38bdf8" stroke-width="2.5" points="0,24 30,20 65,22 100,14 140,16 180,9 220,11"/></svg>
+    </div>
+    <div class="kpi" style="--accent:#a78bfa">
+      <div class="kpi-top"><span class="kpi-label">P95 响应耗时</span><span class="kpi-chip" id="p95-chip">基线 ≤ 60 ms</span></div>
+      <div class="kpi-val" id="m-p95" style="color:#34d399">48 ms</div>
+      <svg class="spark" viewBox="0 0 220 30"><polyline id="p95-line" fill="none" stroke="#34d399" stroke-width="2.5" points="0,22 35,21 70,19 110,20 150,18 185,17 220,18"/></svg>
+    </div>
+    <div class="kpi" style="--accent:#fb7185">
+      <div class="kpi-top"><span class="kpi-label">慢查询预警节点</span><span class="kpi-chip" id="warn-chip">阈值 120 ms</span></div>
+      <div class="kpi-val" id="m-warn" style="color:#94a3b8">0</div>
+      <svg class="spark" viewBox="0 0 220 30"><polyline id="warn-line" fill="none" stroke="#64748b" stroke-width="2.5" points="0,24 55,24 110,24 165,24 220,24"/></svg>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-hdr">
+      <span class="panel-title">服务节点延迟明细</span>
+      <span class="status-pill" id="scan-status">待执行巡检</span>
+    </div>
+    <table>
+      <thead>
+        <tr><th>节点 ID</th><th>接口路径</th><th>P95 延迟</th><th>负载条</th><th>错误率</th><th>状态</th></tr>
+      </thead>
+      <tbody id="node-rows">
+        <tr><td>api-gw-01</td><td>/v2/orders/query</td><td>38 ms</td><td><div class="bar-bg"><div class="bar-fill" style="width:28%"></div></div></td><td>0.02%</td><td><span class="badge-ok">待检</span></td></tr>
+        <tr><td>auth-core-02</td><td>/v2/session/verify</td><td>24 ms</td><td><div class="bar-bg"><div class="bar-fill" style="width:18%"></div></div></td><td>0.00%</td><td><span class="badge-ok">待检</span></td></tr>
+        <tr><td>report-agg-03</td><td>/v2/metrics/rollup</td><td>52 ms</td><td><div class="bar-bg"><div class="bar-fill" style="width:36%"></div></div></td><td>0.04%</td><td><span class="badge-ok">待检</span></td></tr>
+        <tr><td>search-idx-04</td><td>/v2/catalog/filter</td><td>49 ms</td><td><div class="bar-bg"><div class="bar-fill" style="width:34%"></div></div></td><td>0.01%</td><td><span class="badge-ok">待检</span></td></tr>
+      </tbody>
+    </table>
+    <div class="export-toast" id="export-box"></div>
+  </div>
+</section>
+
+<script>
+const tabs = document.querySelectorAll('.tab-btn');
+tabs.forEach(btn => {
+  btn.addEventListener('click', () => {
+    tabs.forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    if (btn.dataset.tab === 'latency') {
+      document.getElementById('kicker').textContent = 'LATENCY DIAGNOSTICS · P95 THRESHOLD 120MS';
+      document.getElementById('view-title').textContent = '延迟诊断模式 · 分位数瓶颈定位';
+      document.getElementById('view-sub').textContent = '已开启慢查询高亮规则（P95 > 120 ms 自动标红预警）';
+    }
+  });
+});
+
+document.getElementById('btn-run-diag').addEventListener('click', () => {
+  const st = document.getElementById('scan-status');
+  st.textContent = '巡检完成 · 检出 1 处慢查询预警';
+  st.classList.add('warn');
+  document.getElementById('m-p95').textContent = '142 ms';
+  document.getElementById('m-p95').style.color = '#fb7185';
+  document.getElementById('p95-chip').textContent = '超出阈值 +22 ms';
+  document.getElementById('p95-chip').style.background = 'rgba(244,63,94,0.18)';
+  document.getElementById('p95-chip').style.color = '#fda4af';
+  document.getElementById('p95-line').setAttribute('stroke', '#fb7185');
+  document.getElementById('p95-line').setAttribute('points', '0,22 35,21 70,19 110,16 145,11 185,5 220,4');
+  document.getElementById('m-warn').textContent = '1';
+  document.getElementById('m-warn').style.color = '#fb7185';
+  document.getElementById('warn-line').setAttribute('stroke', '#fb7185');
+  document.getElementById('warn-line').setAttribute('points', '0,24 60,24 120,24 160,8 220,6');
+  document.getElementById('node-rows').innerHTML = `
+    <tr><td>api-gw-01</td><td>/v2/orders/query</td><td>38 ms</td><td><div class="bar-bg"><div class="bar-fill" style="width:28%"></div></div></td><td>0.02%</td><td><span class="badge-ok">正常</span></td></tr>
+    <tr><td>auth-core-02</td><td>/v2/session/verify</td><td>24 ms</td><td><div class="bar-bg"><div class="bar-fill" style="width:18%"></div></div></td><td>0.00%</td><td><span class="badge-ok">正常</span></td></tr>
+    <tr class="row-warn"><td style="color:#fda4af;font-weight:700">report-agg-03</td><td>/v2/metrics/rollup</td><td style="color:#fb7185;font-weight:800">142 ms</td><td><div class="bar-bg"><div class="bar-fill hot" style="width:94%"></div></div></td><td style="color:#fda4af">0.18%</td><td><span class="badge-hot">慢查询预警</span></td></tr>
+    <tr><td>search-idx-04</td><td>/v2/catalog/filter</td><td>49 ms</td><td><div class="bar-bg"><div class="bar-fill" style="width:34%"></div></div></td><td>0.01%</td><td><span class="badge-ok">正常</span></td></tr>
+  `;
+});
+
+document.getElementById('btn-export').addEventListener('click', () => {
+  const btn = document.getElementById('btn-export');
+  btn.classList.add('ready');
+  btn.textContent = '✓ 已导出快照';
+  const box = document.getElementById('export-box');
+  box.classList.add('show');
+  box.innerHTML = '<span>✓ pulseboard-v2.4.0-diag.json 已生成 · 24,800 行 · 3 正常 · 1 预警 (report-agg-03: 142 ms)</span><span>LOCAL ONLY</span>';
+});
+</script>
+</body>
+</html>
