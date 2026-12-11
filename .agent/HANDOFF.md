@@ -77,6 +77,15 @@
 
 ---
 
+## 2026-12-11 深夜更新（黑话词库扩充至四库 1333 条）
+
+- GitHub 调研并融入两个 MIT 项目（游sir 批准）：
+  - **Rylaispirit/cinematic-video-prompt-skill**（★239，700+ 电影摄影术语）→ 全量 722 条经中文翻译后入库 `assets/visual_library/cinematic_lexicon.json`（七大分类：机位景别 60 / 运镜 55 / 布光 75 / 构图 68 / 镜头胶片技术 131 / 风格色彩情绪 186 / 材质天气姿态 147），每条含中英标准译名、中文释义、中英提示词，保留越南语原解释 `vi_note` 溯源；
+  - **Chans-gh/AI-Coding-Video**（MIT，代码驱动视频风格库）→ 提取全部 299 条风格（canvas 88 / footage 41 / generated 47 / webgl 50 / svg_html 58 / framework 13 / external 1 / terminal 1）入库 `assets/visual_library/code_video_styles.json`（含可直接复制的风格提示词与适合题材）；核心代码与规范（packs 的 STYLE.md/meta.json/pack.js/sound_kit.py 等，约 7MB，媒体已裁剪）沉淀至 `vendor/AI-Coding-Video/`。
+- `make_video.py lexicon` 升级为四库联合检索：新增 `--cin-cats` / `--cin-category` / `--code-cats` / `--code-category`，`--get` 支持 `cx029`（电影黑话）与 `C-001`（代码风格）编号；`resolve_lexicon_refs` 与 `--suggest-for` 均已接入两个新库。
+- 专项测试扩至 14 项（新增电影黑话检索/代码风格检索/四库汇总断言），全绿。
+- 排除项目：joelfreeman3d/design-glossary（GPL-3.0 不可并入）、ismaileneskirli/whats-it-called（无许可证）。
+
 ## 2026-12-11 晚更新（端到端测试与本地提交）
 
 - 完成真实选题端到端测试片《为什么聪明人开始让 AI 记工作台账》（`projects/e2e_worklog_voice`，32.4s，QA 91 分 0 阻断）：TTS → 语音骨架（138 词级时间戳）→ 画面稿 7 幕 15 锚点 → `ctx.cue("词")` 卡词 → 三层混合制（真视频 47%/摄影 11%/画布 42%）→ 预审拦截旧素材实战生效。

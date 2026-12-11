@@ -61,7 +61,7 @@
 - **零约束自由画布运行时**：`templates/{canvas_stage.html,canvas_kit.js,lottie_plugin.js}`、`templates/vendor/{three.min.js,lottie.min.js}`
 - **预处理与粗剪**：`src/koubo/{probe,silence,asr,face,roughcut}.py`
 - **素材色温分析、原创概念预演、剪辑决策与纯时间轴骨架**：`src/koubo/{lookdev,editorial,matcher,planner,scaffold,component_hub,ext_engines}.py`
-- **语音骨架、专业黑话词典与声画同步导演画面稿**：`src/koubo/{speech_sync,lexicon,visual_script}.py` + `assets/visual_library/{motion_prompt_catalog,film_history_styles}.json`
+- **语音骨架、专业黑话词典与声画同步导演画面稿**：`src/koubo/{speech_sync,lexicon,visual_script}.py` + `assets/visual_library/{motion_prompt_catalog,film_history_styles,cinematic_lexicon,code_video_styles}.json`（四库共 1333 条）+ 参考组件 `vendor/AI-Coding-Video/`
 - **多轨合成、清晰度画框、虚拟镜头与剪映导出**：`src/koubo/{graphics,media,framecache,camera,stock,receipts,compose,jianying,studio}.py`
 - **人声配音、真实 BGM 与峰值对齐音效**：`src/koubo/{tts,audio,sfx,audio_qa}.py`
 - **防复用台账与物理/视觉 QA**：`src/koubo/{ledger,qa}.py`

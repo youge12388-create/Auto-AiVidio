@@ -137,5 +137,6 @@ description: >-
 - 导演叙事与留存编排：`docs/director-playbook.md`
 - 3D 引擎积木参考：`vibe/README.md`、`vibe/vibe_kit.js`
 - 峰值对齐音效与多源检索：`skills/sound/SKILL.md`
-- 专业视觉黑话词典（264 动效/运镜/布光/画风 + 48 套影像史流派）：用 `make_video.py lexicon` 检索 `assets/visual_library/` 两大词库
+- 专业视觉黑话词典（共 1333 条）：用 `make_video.py lexicon` 检索 `assets/visual_library/` 四大词库——
+  264 条动效/运镜/布光/UI/画风/图解黑话（motion_prompt_catalog）· 48 套影像史流派（film_history_styles）· 722 条电影摄影与导演黑话（cinematic_lexicon，机位/运镜/布光/构图/镜头技术/风格色彩情绪/材质天气姿态）· 299 条代码驱动视频风格（code_video_styles，含可直接复制的风格提示词）
 - 声画同步导演画面稿工作流：`make_video.py script init/validate/compile` + `output/speech_skeleton.json` 语音骨架（词级时间戳/气口/重音峰）
