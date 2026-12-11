@@ -232,6 +232,37 @@ def get_retired_broll_hashes(library_dir: str | Path | None = None) -> dict[str,
     return retired
 
 
+def get_library_broll_hashes(library_dir: str | Path | None = None) -> dict[str, str]:
+    """返回共享空镜库 index.json 中所有已登记公共素材的 SHA-256 -> 相对路径映射（用于防止拷进 assets/own/ 伪装自有素材）。"""
+    base_dir = Path(library_dir) if library_dir else ASSETS_BROLL_LIBRARY_DIR
+    idx_file = base_dir / "index.json"
+    if not idx_file.is_file():
+        return {}
+    try:
+        raw_idx = json.loads(idx_file.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    items = raw_idx.get("assets", []) if isinstance(raw_idx, dict) else raw_idx
+    if not isinstance(items, list):
+        return {}
+    known: dict[str, str] = {}
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        rel = str(it.get("file", "")).replace("\\", "/").lstrip("./")
+        digest = str(it.get("sha256", "")).strip().lower()
+        if not digest and rel:
+            fp = base_dir / rel
+            if fp.is_file():
+                try:
+                    digest = _sha256_path(fp).lower()
+                except Exception:
+                    digest = ""
+        if digest:
+            known[digest] = rel or digest[:12]
+    return known
+
+
 def list_local_library_assets(kind: str = "all", *, include_retired: bool = False) -> list[dict[str, Any]]:
     """扫描全局共享素材池 assets/broll_library/，合并可选 index.json 元数据（默认跳过 retired 停用条目）。"""
     if not ASSETS_BROLL_LIBRARY_DIR.exists():

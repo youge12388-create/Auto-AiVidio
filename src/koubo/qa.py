@@ -48,6 +48,7 @@ from .probe import probe_video
 from .stock import (
     DEFAULT_BROLL_COOLDOWN_PROJECTS,
     _sha256_path,
+    get_library_broll_hashes,
     get_recent_broll_usage,
     get_retired_broll_hashes,
     has_video_sources_ready,
@@ -621,6 +622,58 @@ def run_qa_audit(
             "先查看 output/assets_sheet.jpg 填写 visual_reviews(1-5分与真实评语)，精炼 scenes[].data 文案并删除 _needs_polish 后重检",
         ))
 
+    # --- 0b. 声画同步导演画面稿与专业黑话校验（有 visual_script.json 或引用 lexicon_refs 时强检） ---
+    vs_file = proj / "visual_script.json"
+    if vs_file.is_file():
+        try:
+            from .visual_script import validate_visual_script as _validate_vs
+
+            vs_res = _validate_vs(proj)
+            metrics["visual_script_validation"] = vs_res
+            if not vs_res["ok"]:
+                checks.append(_check_item(
+                    "visual_script_sync",
+                    "editorial",
+                    "fail",
+                    f"声画同步导演画面稿未通过校验（{len(vs_res['errors'])} 项）: " + "；".join(vs_res["errors"][:3]),
+                    "请补齐 visual_script.json 中的美术世界观、逐幕画面构思、有效专业黑话与语音触发点后重新运行 script compile",
+                ))
+            elif vs_res.get("warnings"):
+                checks.append(_check_item(
+                    "visual_script_sync",
+                    "editorial",
+                    "warn",
+                    f"声画同步画面稿基本完备，有 {len(vs_res['warnings'])} 条提示: " + "；".join(vs_res["warnings"][:2]),
+                    "检查挂靠词与语音骨架拼写是否一致，以获得精确到帧的声画同步",
+                ))
+            else:
+                checks.append(_check_item(
+                    "visual_script_sync",
+                    "editorial",
+                    "pass",
+                    f"声画同步导演画面稿校验通过（{vs_res['shots_count']} 幕，引用 {vs_res['total_lexicon_refs']} 项专业黑话，绑定 {vs_res['total_speech_cues']} 个语音动作锚点）",
+                ))
+        except Exception as exc:
+            checks.append(_check_item("visual_script_sync", "editorial", "warn", f"读取 visual_script.json 校验异常: {exc}"))
+    else:
+        bad_lex: list[str] = []
+        all_sb_lex: list[str] = []
+        for sc in (storyboard.get("scenes") or []):
+            if isinstance(sc, dict) and isinstance(sc.get("lexicon_refs"), list):
+                all_sb_lex.extend(str(x) for x in sc["lexicon_refs"] if str(x).strip())
+        if all_sb_lex:
+            from .lexicon import resolve_lexicon_refs as _resolve_lex
+
+            bad_lex = _resolve_lex(all_sb_lex).get("unresolved") or []
+        if bad_lex:
+            checks.append(_check_item(
+                "visual_script_sync",
+                "editorial",
+                "fail",
+                f"分镜引用了黑话词库中不存在的编号/流派: {', '.join(bad_lex[:4])}",
+                "运行 make_video.py lexicon search 核对有效编号后更新 lexicon_refs",
+            ))
+
     # --- 1. 自由画布实现完整性与视觉多样性门禁（彻底解除固定模板/固定主题束缚） ---
     scenes = sorted(storyboard.get("scenes") or [], key=lambda s: float(s.get("start", 0.0)))
 
@@ -755,7 +808,13 @@ def run_qa_audit(
         checks.append(_check_item("footage_reuse", "broll", "pass", "SHA-256 防复用台账校验通过（全片零素材重复）"))
 
     # 跨片非自有 B-roll 硬冷却（近 4 片）与已停用素材硬阻断
+    # 防绕过铁律：
+    # 1. retired 停用黑名单对所有目录（包括 assets/own/）与 allow_cross_project_reuse 无条件硬拦截；
+    # 2. 命中共享空镜库哈希的素材即使被拷进 assets/own/ 伪装自有素材，仍强制按近 4 片冷却拦截；
+    # 3. 同时扫描 media_clips 与 scenes[].data 内嵌媒体路径，不留盲区；
+    # 4. allow_cross_project_reuse 必须填写非空 reuse_reason（>=4字），豁免时强制告警留痕。
     retired_hashes = get_retired_broll_hashes(library_dir=library_dir)
+    library_hashes = get_library_broll_hashes(library_dir=library_dir)
     recent_broll = get_recent_broll_usage(
         recent_n=DEFAULT_BROLL_COOLDOWN_PROJECTS,
         ledger_path=broll_ledger_path,
@@ -763,18 +822,60 @@ def run_qa_audit(
     )
     retired_hits: list[str] = []
     cooldown_hits: list[str] = []
+    unjustified_bypass_hits: list[str] = []
+    exempted_reuse_warns: list[str] = []
     seen_checked_hash: set[str] = set()
+
+    check_targets: list[dict[str, Any]] = []
     for raw_clip in (storyboard.get("media_clips") or []):
         if not isinstance(raw_clip, dict):
             continue
-        if bool(raw_clip.get("allow_cross_project_reuse", False)):
-            continue
         raw_src = str(raw_clip.get("src") or "").strip().replace("\\", "/")
+        if not raw_src:
+            continue
         src_origin = str(raw_clip.get("source") or "").strip().lower()
         is_own = (src_origin == "own") or raw_src.lower().startswith("assets/own/") or "/assets/own/" in raw_src.lower()
-        if is_own or not raw_src:
-            continue
-        resolved_fp = resolve_media_path(proj, raw_src)
+        check_targets.append({
+            "raw_src": raw_src,
+            "is_own": is_own,
+            "allow_reuse": bool(raw_clip.get("allow_cross_project_reuse", False)),
+            "reuse_reason": str(raw_clip.get("reuse_reason") or "").strip(),
+            "origin_tag": "media_clip",
+        })
+
+    # 同时采集 scenes[].data 中内嵌引用的图片/视频路径，防止把旧图塞进 scene.data 绕过跨片检查
+    def _walk_scene_media(obj: Any, sc_allow: bool, sc_reason: str) -> None:
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                if str(k).lower() in _TEXT_ONLY_DATA_KEYS:
+                    continue
+                _walk_scene_media(v, sc_allow, sc_reason)
+        elif isinstance(obj, list):
+            for v in obj:
+                _walk_scene_media(v, sc_allow, sc_reason)
+        elif isinstance(obj, str):
+            low = obj.lower().strip()
+            if any(low.endswith(ext) for ext in _MEDIA_EXTS) and not low.startswith(("http://", "https://")):
+                norm_s = obj.strip().replace("\\", "/")
+                is_own = norm_s.lower().startswith("assets/own/") or "/assets/own/" in norm_s.lower()
+                check_targets.append({
+                    "raw_src": norm_s,
+                    "is_own": is_own,
+                    "allow_reuse": sc_allow,
+                    "reuse_reason": sc_reason,
+                    "origin_tag": "scene_embed",
+                })
+
+    for sc in (storyboard.get("scenes") or []):
+        if isinstance(sc, dict):
+            _walk_scene_media(
+                sc.get("data") or {},
+                bool(sc.get("allow_cross_project_reuse", False)),
+                str(sc.get("reuse_reason") or "").strip(),
+            )
+
+    for tgt in check_targets:
+        resolved_fp = resolve_media_path(proj, tgt["raw_src"])
         if resolved_fp is None or not resolved_fp.is_file():
             continue
         try:
@@ -784,34 +885,65 @@ def run_qa_audit(
         if digest in seen_checked_hash:
             continue
         seen_checked_hash.add(digest)
+
         label = resolved_fp.name
+        is_own = bool(tgt["is_own"])
+        in_shared_library = digest in library_hashes
+
+        # 规则 1：停用黑名单无条件硬拦截（即使放进 assets/own/ 或加了 allow_cross_project_reuse）
         if digest in retired_hashes:
-            retired_hits.append(f"{label}（{retired_hashes[digest]['reason']}）")
-        elif digest in recent_broll:
+            disguise_note = "（放进 assets/own/ 仍不可绕过停用黑名单）" if is_own else ""
+            retired_hits.append(f"{label}（{retired_hashes[digest]['reason']}）{disguise_note}")
+            continue
+
+        # 规则 2：真正未入共享空镜库的自有实拍允许豁免跨片冷却；若命中共享库哈希则视同公共空镜，禁止伪装 own 绕过
+        if is_own and not in_shared_library:
+            continue
+
+        if digest in recent_broll:
             projs_txt = "/".join(recent_broll[digest][:3])
-            cooldown_hits.append(f"{label}（近期用于: {projs_txt}）")
+            if tgt["allow_reuse"]:
+                if len(tgt["reuse_reason"]) >= 4:
+                    exempted_reuse_warns.append(f"{label}（近期用于: {projs_txt}；豁免理由: {tgt['reuse_reason'][:36]}）")
+                else:
+                    unjustified_bypass_hits.append(f"{label}（设置了 allow_cross_project_reuse 但缺少 >=4 字 reuse_reason）")
+            else:
+                disguise_tag = " [共享库素材伪装于 assets/own/]" if (is_own and in_shared_library) else ""
+                emb_tag = " [scene.data内嵌]" if tgt["origin_tag"] == "scene_embed" else ""
+                cooldown_hits.append(f"{label}（近期用于: {projs_txt}）{disguise_tag}{emb_tag}")
 
     metrics["cross_project_broll_retired_hits"] = retired_hits
     metrics["cross_project_broll_cooldown_hits"] = cooldown_hits
-    if retired_hits or cooldown_hits:
+    metrics["cross_project_broll_exempted"] = exempted_reuse_warns
+    if retired_hits or cooldown_hits or unjustified_bypass_hits:
         parts: list[str] = []
         if retired_hits:
             parts.append(f"已停用素材 {len(retired_hits)} 份: {'; '.join(retired_hits[:3])}")
         if cooldown_hits:
             parts.append(f"近 {DEFAULT_BROLL_COOLDOWN_PROJECTS} 片重复使用 {len(cooldown_hits)} 份: {'; '.join(cooldown_hits[:3])}")
+        if unjustified_bypass_hits:
+            parts.append(f"无理由绕过豁免 {len(unjustified_bypass_hits)} 份: {'; '.join(unjustified_bypass_hits[:3])}")
         checks.append(_check_item(
             "cross_project_broll_reuse",
             "broll",
             "fail",
             "跨片素材硬拦截 — " + " | ".join(parts),
-            "替换为全新贴题实拍/录屏，或生成专属定制视觉图（自有 assets/own/ 素材自动豁免）",
+            "替换为全新贴题实拍/录屏，或生成专属定制视觉图（禁止把共享库旧素材拷进 assets/own/ 绕过检查）",
+        ))
+    elif exempted_reuse_warns:
+        checks.append(_check_item(
+            "cross_project_broll_reuse",
+            "broll",
+            "warn",
+            f"存在 {len(exempted_reuse_warns)} 份显式豁免的跨片复用素材: {'; '.join(exempted_reuse_warns[:3])}",
+            "建议仅在系列续集强连贯场景保留显式豁免，其余替换为新素材",
         ))
     else:
         checks.append(_check_item(
             "cross_project_broll_reuse",
             "broll",
             "pass",
-            f"跨片素材防复用校验通过（零停用素材，且近 {DEFAULT_BROLL_COOLDOWN_PROJECTS} 片非自有素材零重复）",
+            f"跨片素材防复用校验通过（零停用素材、零伪装复用，且近 {DEFAULT_BROLL_COOLDOWN_PROJECTS} 片非自有素材零重复）",
         ))
 
     # 亚像素静图推镜速度硬上限 (<= 2.0%/s)
