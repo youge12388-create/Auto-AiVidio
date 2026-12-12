@@ -38,7 +38,7 @@ from koubo.lexicon import (  # noqa: E402
     search_motion_prompts,
     suggest_for_speech,
 )
-from koubo.qa import run_qa_audit  # noqa: E402
+from koubo.qa import _motion_samples, run_qa_audit  # noqa: E402
 from koubo.speech_sync import build_speech_skeleton, locate_phrase_time  # noqa: E402
 from koubo.stock import _sha256_path, record_project_broll_usage  # noqa: E402
 from koubo.visual_script import (  # noqa: E402
@@ -90,6 +90,92 @@ def _find_check(report: dict, check_id: str) -> dict:
         if item.get("id") == check_id:
             return item
     raise AssertionError(f"Missing QA check: {check_id}")
+
+
+class AttentionTests(unittest.TestCase):
+    def test_repeated_word_half_open_scene(self):
+        sk = {"lines": [{"words": [{"word": "再", "start": t, "end": t + .1} for t in (.9, 1., 2., 3.)]}]}
+        def find(n):
+            return locate_phrase_time(sk, "再", window_start=1., window_end=3., occurrence=n)
+        self.assertEqual(find(None)["t"], 1.)
+        self.assertEqual(find(2)["t"], 2.)
+        self.assertIsNone(find(3))
+        self.assertIsNone(find(0))
+
+    def test_script_sync_and_idempotent_scaffold(self):
+        from koubo.scaffold import generate_scaffold
+        with tempfile.TemporaryDirectory() as td:
+            p = _make_minimal_project(Path(td), "case", {"audio": {"sfx_cues": [{"sfx": "ui_click", "t": .1}]},
+                "scenes": [{"id": "demo", "media_clip_id": "clip", "data": {"x": 2}}]},
+                [{"start": 0., "end": 5., "text": "打开门再打开窗"}])
+            cue = {"id": "second", "at_word": "打开", "occurrence": 2, "action": "窗户打开", "sfx": "wood_tap"}
+            shot = {"id": "demo", "start": 0., "end": 5., "speech_cues": [cue],
+                    "attention": dict(expect="能看见谁", focus="窗户", before="合拢", after="看到人", handoff="来人", cue="second"),
+                    "lexicon_refs": ["#001"], "visual_vision": "左侧门扉依次打开，右侧的窗户打开露出来人"}
+            vs = {"art_direction": {"concept": "日光下实景"}, "shots": [shot]}
+            def compile_case():
+                (p / "visual_script.json").write_text(json.dumps(vs), encoding="utf-8")
+                compile_visual_script(p, strict=True)
+                return json.loads((p / "storyboard.json").read_text(encoding="utf-8"))
+            sb = compile_case()
+            (p / "scenes.js").write_text("// custom")
+            generate_scaffold(p)
+            self.assertEqual((p / "scenes.js").read_text(), "// custom")
+            self.assertEqual(sb, json.loads((p / "storyboard.json").read_text(encoding="utf-8")))
+            self.assertEqual(sb["scenes"][0]["media_clip_id"], "clip")
+            self.assertTrue(validate_visual_script(p, storyboard=sb)["ok"])
+            sb["scenes"][0]["speech_cues"].clear()
+            self.assertFalse(validate_visual_script(p, storyboard=sb)["ok"])
+            t = sb["audio"]["sfx_cues"][-1]["t"]
+            cue["occurrence"] = 1
+            sb = compile_case()
+            self.assertLess(sb["audio"]["sfx_cues"][-1]["t"], t)
+            self.assertEqual(len(sb["audio"]["sfx_cues"]), 2)
+            for patch in (dict(occurrence=3), dict(at_word="错词", t=1), dict(offset_ms=9999)):
+                original = cue.copy()
+                cue.update(patch)
+                with self.assertRaises(ValueError):
+                    compile_case()
+                cue.clear()
+                cue.update(original)
+            shot["attention"]["cue"] = "missing"
+            self.assertFalse(validate_visual_script(p, script_data=vs)["ok"])
+
+    def test_shared_prop_keeps_audit_trail_and_rejects_duplicate(self):
+        from koubo.ledger import build_footage_ledger
+        with tempfile.TemporaryDirectory() as td:
+            src = "assets/own/prop.png"
+            sb = {"meta": {"duration": 4, "no_presenter": True}, "scenes": [
+                dict(id="a", start=0, end=2, data={"props": {"lens": src}}),
+                dict(id="b", start=2, end=4, prop_refs=["a/lens"])]}
+            p = _make_minimal_project(Path(td), "prop", sb)
+            _write_img(p / src, (30, 60, 70))
+            ledger = build_footage_ledger(p)
+            self.assertEqual(ledger["assets"][0]["usages"][0]["continuations"][0]["scene"], "b")
+            sb["scenes"][1]["data"] = {"image": src}
+            (p / "storyboard.json").write_text(json.dumps(sb))
+            self.assertEqual(build_footage_ledger(p)["summary"]["reuse_violation_count"], 1)
+            sb["scenes"][1]["prop_refs"] = ["missing/ref"]
+            (p / "storyboard.json").write_text(json.dumps(sb))
+            with self.assertRaises(ValueError):
+                build_footage_ledger(p)
+
+    def test_dynamic_sampling_and_camera_coverage(self):
+        sc = dict(id="x", renderer="x", start=0., end=4., attention={"cue": "cut"},
+                  speech_cues=[dict(id="cut", t=1., duration=.6)])
+        self.assertEqual(_motion_samples(sc, False, 30), [(.9, "BEFORE"), (1.27, "ACTION"), (1.68, "AFTER")])
+        self.assertEqual(_motion_samples(sc, True, 30)[0], (0., "OPEN"))
+        with tempfile.TemporaryDirectory() as td:
+            sb = {"meta": {"duration": 4, "no_presenter": True}, "scenes": [sc]}
+            p = _make_minimal_project(Path(td), "check", sb)
+            (p / "scenes.js").write_text("// scale(1)")
+            report = run_qa_audit(p, mode="plan")
+            self.assertEqual(report["metrics"]["camera_motion_coverage"], 0)
+            sc["no_edit"] = True
+            self.assertEqual(_motion_samples(sc, True, 30), [])
+            (p / "storyboard.json").write_text(json.dumps(sb))
+            report = run_qa_audit(p, mode="plan")
+            self.assertIsNone(report["metrics"]["camera_motion_coverage"])
 
 
 class LexiconTests(unittest.TestCase):
@@ -412,6 +498,15 @@ class CanvasCueApiTests(unittest.TestCase):
                     ],
                 }
                 page.evaluate("sb => window.loadStoryboard(sb)", sb)
+                sequence = page.evaluate("""() => {
+                    const kc = window.KouboCanvas, sc = kc.getStoryboard().scenes[0];
+                    sc.data = {props:{lens:"lens.png"}};
+                    if (!kc.prop("s1","lens").endsWith("lens.png")) throw new Error("missing lens");
+                    sc.speech_cues.push({id:"again", at_word:"全绿通过", local_t:1.5, duration:.6});
+                    return [kc.getCueTime(sc, "全绿通过"), kc.evalCue(sc, 2, "missing"),
+                            ...[6.2, 4, 5.3, 6.2].map(t => kc.beat(t, "s1", "again", x => x))];
+                }""")
+                np.testing.assert_allclose(sequence, [.5, 0, 1, 0, .5, 1])
                 before = page.evaluate("t => { window.renderAt(t); return document.querySelector('#scenes-layer').innerText; }", 3.9)
                 after = page.evaluate("t => { window.renderAt(t); return document.querySelector('#scenes-layer').innerText; }", 5.0)
             finally:

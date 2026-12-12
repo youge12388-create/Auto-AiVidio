@@ -141,6 +141,14 @@
     return base + "/" + clean;
   }
 
+  // 跨幕道具只在首次出场的 data.props 中登记一次，其他幕引用同一对象。
+  function prop(sceneId, name) {
+    const owner = (_storyboard?.scenes || []).find(sc => sc.id === sceneId);
+    const path = owner?.data?.props?.[name];
+    if (typeof path !== "string" || !path) throw new Error("Unknown prop: " + sceneId + "/" + name);
+    return resolveAsset(path);
+  }
+
   function getStageVideoFrame(src, tSec) {
     const svMap = _storyboard && _storyboard._stage_video;
     if (!svMap || !src) return null;
@@ -247,8 +255,8 @@
           : (c.t != null ? Number(c.t) - st : null);
         if (lt == null || Number.isNaN(lt)) continue;
         if (c.id) out[String(c.id)] = lt;
-        if (c.at_word) out[String(c.at_word)] = lt;
-        if (c.word) out[String(c.word)] = lt;
+        if (c.at_word && out[c.at_word] == null) out[c.at_word] = lt;
+        if (c.word && out[c.word] == null) out[c.word] = lt;
       }
     }
     return out;
@@ -261,8 +269,7 @@
     if (!sp || !Array.isArray(sp.words) || !sp.words.length) return null;
     const st = Number(sc ? sc.start : 0) || 0;
     const ed = Number(sc ? sc.end : st + 9999) || (st + 9999);
-    const inWin = sp.words.filter((w) => Number(w.s || 0) >= st - 0.35 && Number(w.s || 0) <= ed + 0.35);
-    const pool = inWin.length ? inWin : sp.words;
+    const pool = sp.words.filter((w) => Number(w.s) >= st && Number(w.s) < ed);
     let flat = "";
     const charToIdx = [];
     for (let i = 0; i < pool.length; i++) {
@@ -297,8 +304,21 @@
   }
 
   function evalCue(sc, localT, keyOrWord, durSec, easeFn, fallbackLocalT) {
-    const at = getCueTime(sc, keyOrWord, fallbackLocalT);
-    return stepProgress(localT, at, durSec != null ? durSec : 0.38, easeFn);
+    const at = getCueTime(sc, keyOrWord, fallbackLocalT ?? NaN);
+    if (!Number.isFinite(at)) return 0;
+    const list = Array.isArray(sc?.speech_cues) ? sc.speech_cues : [];
+    const cue = list.find(c => c.id === keyOrWord) || list.find(c => c.at_word === keyOrWord);
+    return stepProgress(localT, at, durSec ?? cue?.duration ?? 0.38, easeFn);
+  }
+
+  // 共享同一次动作的全片进度。跨幕时仍用原始词的时间，随机抽帧不依赖上一帧。
+  function beat(t, sceneId, cueId, easeFn) {
+    const scene = (_storyboard?.scenes || []).find(sc => sc.id === sceneId);
+    const cue = Array.isArray(scene?.speech_cues) && scene.speech_cues.find(c => c.id === cueId);
+    if (!cue) throw new Error("Unknown speech cue: " + sceneId + "/" + cueId);
+    const at = getCueTime(scene, cueId, NaN);
+    if (!Number.isFinite(at)) throw new Error("Missing cue time: " + sceneId + "/" + cueId);
+    return stepProgress(t - Number(scene.start || 0), at, cue.duration ?? 0.38, easeFn);
   }
 
   function getSpeechAt(tSec, sc) {
@@ -503,6 +523,7 @@
     getStoryboard,
     _setStoryboard,
     resolveAsset,
+    prop,
     getStageVideoFrame,
     getMediaBox,
     getSafeArea,
@@ -511,6 +532,7 @@
     getSceneCues,
     getCueTime,
     evalCue,
+    beat,
     lottie: renderLottie,
   };
 

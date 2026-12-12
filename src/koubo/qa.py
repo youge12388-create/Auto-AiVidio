@@ -628,7 +628,7 @@ def run_qa_audit(
         try:
             from .visual_script import validate_visual_script as _validate_vs
 
-            vs_res = _validate_vs(proj)
+            vs_res = _validate_vs(proj, storyboard=storyboard)
             metrics["visual_script_validation"] = vs_res
             if not vs_res["ok"]:
                 checks.append(_check_item(
@@ -654,7 +654,7 @@ def run_qa_audit(
                     f"声画同步导演画面稿校验通过（{vs_res['shots_count']} 幕，引用 {vs_res['total_lexicon_refs']} 项专业黑话，绑定 {vs_res['total_speech_cues']} 个语音动作锚点）",
                 ))
         except Exception as exc:
-            checks.append(_check_item("visual_script_sync", "editorial", "warn", f"读取 visual_script.json 校验异常: {exc}"))
+            checks.append(_check_item("visual_script_sync", "editorial", "fail", f"读取 visual_script.json 校验异常: {exc}"))
     else:
         bad_lex: list[str] = []
         all_sb_lex: list[str] = []
@@ -1147,17 +1147,14 @@ def run_qa_audit(
         checks.append(_check_item("camera_flicker", "camera", "pass", "机位切换无异常闪现"))
 
     # 镜头推进/拉远运镜覆盖率检测（避免全片沦为静态贴图 PPT）
-    custom_js_blob = "\n".join(
-        p.read_text(encoding="utf-8", errors="ignore")
-        for p in plugin_js
-        if p.is_file() and p.parent == proj
-    )
     active_motion_modes = {"push_in", "pull_out", "settle_push", "macro_focus"}
     camera_cues = normalize_camera_track(storyboard)
     metrics["focus_zoom_count"] = len(camera_cues)
     eval_scenes = [
         sc for sc in scenes
-        if str(sc.get("template") or "").strip() not in ("", "none", "chapter_bumper")
+        if any(sc.get(k) for k in ("renderer", "scene", "html", "html_src", "template"))
+        and sc.get("template") not in ("none", "chapter_bumper")
+        and not sc.get("no_edit")
         and (float(sc.get("end", 0.0)) - float(sc.get("start", 0.0))) >= 1.2
     ]
     dynamic_count = 0
@@ -1192,27 +1189,19 @@ def run_qa_audit(
                 if float(nc.get("ken_burns_rate", 0.0)) >= 0.012:
                     has_cam = True
                     break
-        if not has_cam and custom_js_blob and ("scale(" in custom_js_blob or "translate3d(" in custom_js_blob):
-            has_cam = True
         if has_cam:
             dynamic_count += 1
 
-    motion_cov = (dynamic_count / len(eval_scenes)) if eval_scenes else 1.0
-    metrics["camera_motion_coverage"] = round(motion_cov, 3)
-    if eval_scenes and motion_cov < 0.60:
-        checks.append(_check_item(
-            "camera_motion_coverage",
-            "camera",
-            "warn",
-            f"有效推拉/镜头运镜覆盖率偏低: {dynamic_count}/{len(eval_scenes)} 幕 ({motion_cov:.0%} < 60%)，观感易显静态",
-            "为镜头交替配置 scene.camera_motion（push_in / pull_out / settle_push）或为画框补充 box_keys 推拉",
-        ))
+    motion_cov = dynamic_count / len(eval_scenes) if eval_scenes else None
+    metrics["camera_motion_coverage"] = round(motion_cov, 3) if motion_cov is not None else None
+    metrics["camera_scenes_evaluated"] = len(eval_scenes)
+    if motion_cov is None:
+        checks.append(_check_item("camera_motion_coverage", "camera", "warn",
+                                  "无适用镜头，运镜覆盖率未测"))
     else:
         checks.append(_check_item(
-            "camera_motion_coverage",
-            "camera",
-            "pass",
-            f"镜头推拉运镜覆盖率良好: {dynamic_count}/{len(eval_scenes)} 幕 ({motion_cov:.0%})",
+            "camera_motion_coverage", "camera", "warn" if motion_cov < 0.60 else "pass",
+            f"显式运镜配置 {dynamic_count}/{len(eval_scenes)} 幕 ({motion_cov:.0%})，脚本内动作与叙事效果需审看实帧",
         ))
 
     # --- 4b. 剪辑手法克制与粗剪接缝校验（融合 Editing Craft / kelip-edit 统计红线） ---
@@ -1861,6 +1850,68 @@ def generate_assets_sheet(
     }
 
 
+def _motion_samples(sc: dict, opening: bool, fps: int) -> list[tuple[float, str]]:
+    """抽检开场和导演指定的主动作。夹在幕内，避免切镜被误读成物体运动。"""
+    start, end = float(sc["start"]), float(sc["end"])
+    if sc.get("no_edit") or end - start < 3 / fps:
+        return []
+    att = sc.get("attention") or {}
+    key = att.get("cue") if isinstance(att, dict) else None
+    cues = [c for c in sc.get("speech_cues") or [] if isinstance(c, dict)]
+    cue = next((c for c in cues if key and c.get("id") == key), None)
+    if not cue and not opening:
+        return []
+    if not cue and cues:
+        cue = min(cues, key=lambda c: float(c.get("local_t") or 0))
+    points = [(start, "OPEN")] if opening else []
+    if cue and (cue.get("t") is not None or cue.get("local_t") is not None):
+        at = float(cue["t"]) if cue.get("t") is not None else start + float(cue["local_t"])
+        dur = float(cue.get("duration", 0.38))
+        points.extend([(at - 0.10, "BEFORE"), (at + dur * 0.45, "ACTION"), (at + dur + 0.08, "AFTER")])
+    elif opening:
+        points.extend([(start + min(0.5, (end - start) / 3), "HOOK"),
+                       (start + min(2.0, (end - start) * 0.8), "HOLD")])
+    if opening and cues:
+        starts = [float(c["t"]) for c in cues if c.get("t") is not None]
+        if starts:
+            points.append((min(end - 1 / fps, max(starts) + .35), "HOOK"))
+    used = {}
+    for t, phase in points:
+        if start <= t < end and all(abs(t - u) >= 1 / fps for u in used):
+            used[round(t, 3)] = phase
+    return list(used.items())
+
+
+def export_motion_excerpt(project_dir: Path, at: float) -> Path:
+    """预审用的局部动态样本，最多三秒，取原片声音，不渲染全片或写成片。"""
+    proj = Path(project_dir).resolve()
+    sb, _, cut = _load_project_inputs(proj, allow_missing_cut_if_no_presenter=True)
+    duration = float(probe_video(cut)["duration"]) if cut else _estimate_storyboard_duration_from_dict(sb)
+    if not 0 <= at < duration:
+        raise ValueError("抽检位置超出片长")
+    fps = 12
+    start = max(0.0, at - 0.8)
+    count = int(min(3.0, duration - start) * fps)
+    if count < 2:
+        raise ValueError("片段过短")
+    folder = proj / "output" / "preview_check"
+    folder.mkdir(parents=True, exist_ok=True)
+    times = [start + i / fps for i in range(count)]
+    stills = export_stills(proj, times, stills_dir_override=folder / "frames")
+    if len(stills) != count:
+        raise RuntimeError("预审抽帧不完整")
+    ffmpeg, _ = resolve_ffmpeg_binaries()
+    cmd = [ffmpeg, "-y", "-v", "error", "-f", "image2pipe", "-framerate", str(fps), "-i", "-"]
+    voice = proj / "voice_master.wav"
+    source = voice if voice.is_file() else cut
+    if source:
+        cmd.extend(["-ss", str(start), "-i", str(source), "-map", "0:v", "-map", "1:a?", "-c:a", "aac"])
+    path = folder / f"motion_{at:.3f}.mp4"
+    cmd.extend(["-t", str(count / fps), "-vf", "scale=960:-2", "-pix_fmt", "yuv420p", "-c:v", "libx264", str(path)])
+    subprocess.run(cmd, input=b"".join(p.read_bytes() for p in stills), check=True)
+    return path
+
+
 def generate_contact_sheet(
     project_dir: str | Path,
     from_final: bool = False,
@@ -1910,17 +1961,20 @@ def generate_contact_sheet(
             or f"scene_{idx_sc + 1:02d}"
         ).strip()
         t_rep = round(min(duration - 0.1, max(0.05, st + (ed - st) * 0.65)), 2)
-        slots.append({
-            "start": st,
-            "end": ed,
-            "t": t_rep,
-            "template": lbl,
-            "theme": str(sc.get("mood") or sc.get("theme") or "free"),
-            "aesthetic": art_dir_name,
-            "person": _person_label_at(storyboard, t_rep),
-            "media_tags": _active_media_tags_at(norm_clips, t_rep),
-            "said": _said_around(subtitles, t_rep),
-        })
+        points = _motion_samples(sc, idx_sc == 0, int(meta.get("fps") or 30))
+        if not any(abs(t - t_rep) < 0.10 for t, _ in points):
+            points.append((t_rep, ""))
+        for t, phase in points:
+            slots.append({
+                "start": st, "end": ed, "t": t,
+                "template": f"{lbl} {phase}".strip(),
+                "phase": phase, "scene_index": idx_sc,
+                "theme": str(sc.get("mood") or sc.get("theme") or "free"),
+                "aesthetic": art_dir_name,
+                "person": _person_label_at(storyboard, t),
+                "media_tags": _active_media_tags_at(norm_clips, t),
+                "said": _said_around(subtitles, t),
+            })
 
     # 补充未落在现有抽帧附近的 media_clips 高光中点，确保每段 B-roll 都被审片覆盖
     for c in norm_clips:
@@ -1998,17 +2052,29 @@ def generate_contact_sheet(
     sheet_img = np.full((grid_h, grid_w, 3), 22, dtype=np.uint8)
 
     html_rows: list[str] = []
+    previous = {}
+    if len(frame_paths) != len(slots):
+        raise RuntimeError("审片抽帧不完整，请检查画布渲染")
     for i, (slot, fp) in enumerate(zip(slots, frame_paths)):
         img = _imread_unicode(fp)
         if img is None:
-            continue
+            raise RuntimeError(f"无法读取审片帧 {fp}")
+        if slot.get("phase"):
+            # 排除底部字幕带。只描述实测差异，不从像素变化推断语义或留存。
+            crop = cv2.resize(img[:int(img.shape[0] * 0.8)], (160, 72), interpolation=cv2.INTER_AREA)
+            idx = slot["scene_index"]
+            if idx in previous:
+                diff = cv2.absdiff(previous[idx], crop)
+                ratio = float(np.mean(diff.max(axis=2) > 12))
+                slot["change"] = f"上部画面显著变化 {ratio:.1%}" if ratio else "未测到明显变化，请回看"
+            previous[idx] = crop
         thumb = cv2.resize(img, (tile_w, tile_h), interpolation=cv2.INTER_AREA)
         html_thumb = thumb if (tile_w == html_w and tile_h == html_h) else cv2.resize(img, (html_w, html_h), interpolation=cv2.INTER_AREA)
         r = i // cols
         c = i % cols
         x0 = pad + c * (tile_w + pad)
         y0 = pad + r * (tile_h + header_h + footer_h + pad)
-        label = f"#{slot['idx']:02d} {slot['t']:.1f}s | {slot['template']}"
+        label = f"#{slot['idx']:02d} {slot['t']:.2f}s | {slot['template']}"
         max_lbl = 28 if is_portrait else (44 if compact else 56)
         font_scale = 0.39 if is_portrait else (0.43 if compact else 0.48)
         cv2.putText(sheet_img, label[:max_lbl], (x0 + 4, y0 + header_h - 9), cv2.FONT_HERSHEY_SIMPLEX, font_scale, (240, 240, 240), 1, cv2.LINE_AA)
@@ -2037,6 +2103,7 @@ def generate_contact_sheet(
                 f"<div><div class='meta'><span class='tc'>#{slot['idx']:02d} · {slot['start']:.1f}s–{slot['end']:.1f}s (@{slot['t']:.1f}s)</span>"
                 f"<span class='tag'>{html.escape(slot['template'])}</span>"
                 f"<span class='tag'>人像:{html.escape(slot['person'])}</span>{m_badges}</div>"
+                f"<div>{html.escape(slot.get('change', ''))}</div>"
                 f"<p class='said'>「{html.escape(slot['said'] or '（无字幕/过渡）')}」</p></div></li>"
             )
 
@@ -2049,7 +2116,7 @@ def generate_contact_sheet(
     sheet_html_str: str | None = None
     if write_html:
         qa_banner = ""
-        for qname in ("qa_report.json", "qa_preflight.json"):
+        for qname in (("qa_report.json",) if from_final else ("qa_preflight.json",)):
             qp = out_dir / qname
             if qp.is_file():
                 qdata = json.loads(qp.read_text(encoding="utf-8"))

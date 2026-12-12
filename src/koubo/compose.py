@@ -1803,6 +1803,14 @@ def render_final_video(
     total_frames = max(1, int(round(duration * fps)))
     times = [i / fps for i in range(total_frames)]
 
+    # AAC 编码可能重建出高于 PCM 母带的真峰。仅按项目显式配置限峰，补偿前瞻延迟。
+    audio_filters = []
+    peak = (storyboard.get("audio") or {}).get("aac_peak_limit")
+    if peak is not None:
+        if not 0.0625 <= float(peak) <= 1:
+            raise ValueError("audio.aac_peak_limit 应在 0.0625 到 1 之间")
+        audio_filters = ["-af", f"alimiter=limit={float(peak)}:attack=4:release=50:level=0:latency=1"]
+
     out_dir = proj / "output"
     assets_dir = out_dir / "assets"
     assets_dir.mkdir(parents=True, exist_ok=True)
@@ -1915,6 +1923,7 @@ def render_final_video(
             *enc_args,
             "-pix_fmt",
             "yuv420p",
+            *audio_filters,
             "-c:a",
             "aac",
             "-b:a",

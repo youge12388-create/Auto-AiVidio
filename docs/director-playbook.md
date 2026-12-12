@@ -9,6 +9,8 @@
 
 ## 〇、 语音与文案驱动的声画同步创作总则（Voice-First）
 
+先读[视觉注意力导演指南](../skills/visual-attention/SKILL.md)，用同一主体的变化解释文案。开场和转折先复听，预审对照动作前中后，读得清结果再切镜。
+
 口播视频的语音永远先于画面存在，画面必须**跟着语音与文案走**，而不是按文案硬凑秒数：
 1. **先听骨架再写画面**：`make_video.py speech projects/<name>` 提取语音骨架（词级时间戳、气口停顿、人声重音峰、粗剪接缝），`brief` 已自动附带骨架简报；
 2. **先写画面稿再动工**：`make_video.py script init projects/<name>` 生成《声画同步导演画面稿》，AI 逐幕写实 `art_direction`（整片美术世界观）/ `visual_vision`（该句语音的画面主体与构图分层）/ `anchor_word`（换镜挂靠词）/ `speech_cues`（念到「某词」瞬间的幕内动作 + 黑话编号）/ `asset_needs`（本幕组建需求），`script validate` 校验通过后才 `script compile` 编译组建；

@@ -185,12 +185,14 @@
         cues,
         cue: (keyOrWord, durSec, easeFn, fallbackLocalT) =>
           KC.evalCue ? KC.evalCue(sc, localT, keyOrWord, durSec, easeFn, fallbackLocalT) : M.stepProgress(localT, fallbackLocalT || 0, durSec, easeFn),
+        beat: (sceneId, cueId, easeFn) => KC.beat(t, sceneId, cueId, easeFn),
         cueTime: (keyOrWord, fallbackLocalT) =>
           KC.getCueTime ? KC.getCueTime(sc, keyOrWord, fallbackLocalT) : Number(fallbackLocalT || 0),
         math: M,
         el: KC.el,
         svg: KC.svg,
         resolveAsset: KC.resolveAsset,
+        prop: KC.prop,
         getVideoFrame: KC.getStageVideoFrame,
         lottie: KC.lottie,
       },

@@ -73,6 +73,7 @@ description: >-
    ```
    读 `brief` 的字幕与语音骨架简报（prep/tts 已自动生成 `output/speech_skeleton.json`：词级时间戳、气口停顿、人声重音峰与粗剪接缝），以及 `output/lookdev/material_brief.json` 的真实素材色温档案，并目视检查 `output/assets_sheet.jpg` 剔除低质或不贴题素材。
 2. **Step 2 · 语音+文案驱动写《声画同步导演画面稿》→ 【硬停闸口 1】概念样帧 + 完整策划案拍板**
+   - 先读 [视觉注意力导演指南](../visual-attention/SKILL.md)。原声复核开场、转折、回收，关键幕填写 `attention` 里的预期、焦点、前态、触发动作 id、结果与下一镜衔接，避免提前亮答案。纯配音在画面稿 `meta` 标记 `no_presenter: true`。
    - **先查专业黑话再动笔**：`<PY> make_video.py lexicon --suggest-for "<开篇句>"` 与 `lexicon "<关键词>" --show-spec` 检索 264 条动效/运镜/布光/画风黑话与 48 套影像史流派（含精确到毫秒/像素/弹簧公式的物理参数）；
    - **生成带语音锚点的初始画面稿**：`<PY> make_video.py script init projects/<name> --pacing curated --editing-style <节奏预设>`（产出 `visual_script.json` + 人读审阅版 `visual_script.md`）；
    - **严禁直接开写全片 scenes.js！** AI 必须先把《声画同步导演画面稿》逐幕写实：
@@ -88,12 +89,12 @@ description: >-
      ```
    - 先自己目视检查 `output/style_preview.jpg` 与 `visual_script.md` 确保概念样帧品质惊艳、画面稿无占位空壳；再用通俗大白话向用户呈报 `output/style_preview.jpg`、原创美术方向、剪辑节奏、音乐音效和逐幕画面构思，并用 `ask_question` 请用户拍板。**STOP 并等待用户回复！**
 3. **Step 3 · 编译画面稿 + 生成纯时间轴骨架 + 逐幕自由原创画面制作**
-   - 用户拍板后先编译画面稿（解析挂靠词精确帧号与幕内 ctx.cue 语音锚点、透传黑话物理参数、产出定向组建清单）：`<PY> make_video.py script compile projects/<name>`（画稿校验不过加 `--strict` 硬停）；
+   - 用户拍板后先编译画面稿（解析挂靠词精确帧号与幕内 ctx.cue 语音锚点、透传黑话物理参数、产出定向组建清单）：`<PY> make_video.py script compile projects/<name> --strict`；
    - 如为精剪长片，可先用 `editplan resolve` 精确解析挂词帧号与停顿吸附：
      ```bash
      <PY> make_video.py editplan resolve projects/<name> --plan projects/<name>/edit_plan.json
      ```
-   - 生成纯时间轴与高清素材占位底稿及空白 `scenes.js` / `scenes.css`：
+   - 保留编译后的分镜，仅补缺失的画布入口，按组建清单将素材轨绑定到已确认的分镜：
      ```bash
      <PY> make_video.py scaffold projects/<name> --aspect 16:9 --pacing curated --editing-style <节奏预设>
      ```
@@ -103,7 +104,7 @@ description: >-
    <PY> make_video.py preflight projects/<name> --strict
    <PY> make_video.py editplan check projects/<name> --style <节奏预设>
    ```
-   先 AI 内部目视检查 `output/contact_sheet.jpg`（发现疑似穿帮、裁切、文字溢出、对比度不足或色彩杂乱立即修代码重跑 `preflight`），确认达到发布级审美后再**展示 `output/contact_sheet.jpg` 并 STOP 等待用户明确批准渲染**。
+   查看开场与主动作前中后帧，必要时用 `--motion-at <秒>` 抽听原声短片。核对结果是否抢跑、动作有无语义和收尾，注意未测项。先 AI 内部目视检查 `output/contact_sheet.jpg`（发现疑似穿帮、裁切、文字溢出、对比度不足或色彩杂乱立即修代码重跑 `preflight`），确认达到发布级审美后再**展示 `output/contact_sheet.jpg` 并 STOP 等待用户明确批准渲染**。
 5. **Step 5 · 获批后完整渲染 + 剪映草稿 + 极简交付**
    ```bash
    <PY> make_video.py render projects/<name> --with-draft --draft-name "<草稿名>" --verify --approved

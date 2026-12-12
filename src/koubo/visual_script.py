@@ -88,6 +88,14 @@ def _extract_candidate_cue_words(lines_slice: list[dict[str, Any]]) -> list[dict
                     "t": None,
                     "reason": "数字/专有名词实体",
                 })
+    # 换镜选实体，镜内动作还要考虑改变状态的词和反转。
+    changes = []
+    for ln in lines_slice:
+        for m in re.finditer(r"反过来|但是|还是|结果|却|其实|拆成|拆开|放进|倒回|勾选|删掉|翻倍|变成|消失|拉开|合上|打开|只剩", str(ln.get("text", ""))):
+            if not any(x["at_word"] == m[0] for x in changes):
+                changes.append({"at_word": m[0], "reason": "状态改变或转折"})
+    if changes:
+        cands = changes + [x for x in cands if x["at_word"] not in {v["at_word"] for v in changes}]
     if not cands:
         # 兜底：该幕既无重音峰也无数字/英文实体时，从文案中挑 2-4 字语义关键词作为候选触发词
         norm_text = re.sub(r"[\s，,。.、！!？?：:；;]+", "", "".join(str(ln.get("text") or "") for ln in lines_slice))
@@ -202,9 +210,14 @@ def init_visual_script(
 
         # 默认把每幕重音/实体词作为起手 speech_cues 占位，方便 AI 直接填上精确画面动作
         speech_cues: list[dict[str, Any]] = []
-        for c_idx, cc in enumerate(cue_cands[:2]):
+        for cc in cue_cands:
             hit = locate_phrase_time(skeleton, cc["at_word"], window_start=st, window_end=ed, snap_pause=False)
-            t_hit = hit["t"] if hit else round(st + 0.35 + c_idx * 0.9, 3)
+            if not hit:
+                continue
+            c_idx = len(speech_cues)
+            if c_idx >= 2:
+                break
+            t_hit = hit["t"]
             speech_cues.append({
                 "id": f"cue_{c_idx + 1}",
                 "at_word": cc["at_word"],
@@ -231,6 +244,7 @@ def init_visual_script(
             "lexicon_refs": [m["id"] for m in hints["motions"][:2]],
             "suggested_lexicon": [f"{m['id']} {m['name_zh']} ({m['name_en']})" for m in hints["motions"]],
             "camera_and_lighting": "待 AI 用专业镜头/布光黑话描写（如推镜/变焦/轮廓光/景深层次）",
+            "attention": {"expect": "", "focus": "", "before": "", "after": "", "handoff": "", "cue": ""},
             "speech_cues": speech_cues,
             "asset_needs": [
                 {
@@ -291,10 +305,68 @@ def init_visual_script(
     }
 
 
+def _resolve_shots(script_data: dict, skeleton: dict, duration: float) -> list[dict]:
+    # 第一遍：解析每幕换镜挂靠词（带停顿吸附）
+    raw_shots = list(script_data.get("shots") or [])
+    resolved_shots: list[dict[str, Any]] = []
+    for idx, sh in enumerate(raw_shots, start=1):
+        sc = dict(sh)
+        sid = str(sc.get("id") or f"s{idx:02d}")
+        st = float(sc.get("start", 0.0))
+        ed = float(sc.get("end", st + 2.5))
+        anchor = str(sc.get("anchor_word") or "").strip()
+        anchor_hit = None
+        if anchor and idx > 1:
+            anchor_hit = locate_phrase_time(
+                skeleton,
+                anchor,
+                window_start=st,
+                window_end=ed,
+                snap_pause=True,
+            )
+            if anchor_hit is not None:
+                st = float(anchor_hit["t"])
+        sc["id"] = sid
+        sc["start"] = round(st, 3)
+        sc["end"] = round(ed, 3)
+        sc["_anchor_resolved"] = anchor_hit
+        resolved_shots.append(sc)
+
+    # 保证相邻幕时间首尾无缝衔接（除手动留空白外，前一幕 end 对齐后一幕 start）
+    for idx in range(len(resolved_shots) - 1):
+        nxt_st = resolved_shots[idx + 1]["start"]
+        if nxt_st > resolved_shots[idx]["start"] + 0.35:
+            resolved_shots[idx]["end"] = round(nxt_st, 3)
+    if resolved_shots and duration > resolved_shots[-1]["start"] + 0.35:
+        resolved_shots[-1]["end"] = round(max(resolved_shots[-1]["end"], duration), 3)
+
+    return resolved_shots
+
+
+def _resolve_cue(cue: dict, skeleton: dict, st: float, ed: float, index: int) -> dict:
+    word = str(cue.get("at_word") or cue.get("word") or "").strip()
+    key = str(cue.get("id") or word or f"cue_{index}").strip()
+    hit = locate_phrase_time(skeleton, word, window_start=st, window_end=ed,
+                             occurrence=cue.get("occurrence"), offset_ms=float(cue.get("offset_ms") or 0))
+    if hit:
+        at = hit["t"]
+    elif cue.get("t") is not None:
+        at = float(cue["t"])
+    elif cue.get("local_t") is not None:
+        at = st + float(cue["local_t"])
+    else:
+        at = None
+    return {**cue, "id": key, "at_word": word, "matched_speech": bool(hit),
+            "t": round(at, 3) if at is not None else None,
+            "local_t": round(at - st, 3) if at is not None else None,
+            "matches": hit["matches_in_window"] if hit else 0}
+
+
 def validate_visual_script(
     project_dir: str | Path,
     script_data: dict[str, Any] | None = None,
     skeleton: dict[str, Any] | None = None,
+    storyboard: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """校验《声画同步导演画面稿》是否写实、语音锚点是否真实存在、专业黑话是否合法。"""
     proj = Path(project_dir).resolve()
@@ -329,7 +401,12 @@ def validate_visual_script(
         if fs_res["unresolved"]:
             errors.append(f"art_direction.film_style_refs 存在无效风格编号: {', '.join(fs_res['unresolved'])}")
 
-    shots = script_data.get("shots") or []
+    duration = float(skeleton.get("duration") or (script_data.get("meta") or {}).get("duration") or 0)
+    shots = _resolve_shots(script_data, skeleton, duration)
+    actual = storyboard.get("scenes", []) if storyboard is not None else []
+    if storyboard is not None and len(actual) != len(shots):
+        errors.append("实际分镜数与画面稿不同，请重新编译")
+    seen_ids = set()
     if not shots:
         errors.append("shots 不能为空")
 
@@ -337,6 +414,9 @@ def validate_visual_script(
     total_cues = 0
     for idx, sh in enumerate(shots, start=1):
         sid = str(sh.get("id") or f"s{idx:02d}")
+        if sid in seen_ids:
+            errors.append(f"{sid}: 幕号重复")
+        seen_ids.add(sid)
         vision = str(sh.get("visual_vision") or "").strip()
         if _is_placeholder_text(vision) or len(vision) < 12:
             errors.append(f"{sid}: visual_vision 画面效果描写缺失或过于简略（至少写清主体、构图层次与动势）")
@@ -352,28 +432,66 @@ def validate_visual_script(
         st = float(sh.get("start", 0.0))
         ed = float(sh.get("end", st + 1.0))
         anchor = str(sh.get("anchor_word") or "").strip()
-        if anchor and (skeleton.get("lines") or []):
-            hit = locate_phrase_time(skeleton, anchor, window_start=st, window_end=ed, snap_pause=True)
-            if hit is None:
-                warnings.append(f"{sid}: 换镜挂靠词「{anchor}」在语音骨架中未命中，将保留手工 start={st:.2f}s")
-
+        if idx > 1 and anchor and not sh["_anchor_resolved"]:
+            warnings.append(f"{sid}: 换镜挂靠词「{anchor}」未命中，保留手工起点 {st:.2f}s")
+        if not 0 <= st < ed or (idx > 1 and st < shots[idx - 2]["end"]):
+            errors.append(f"{sid}: 解析后时间区间无效或与前幕重叠")
         cues = sh.get("speech_cues") or []
-        for c_idx, cue in enumerate(cues, start=1):
-            if not isinstance(cue, dict):
+        expected = []
+        ids = set()
+        for c_idx, raw in enumerate(cues, start=1):
+            label = f"{sid} cue#{c_idx}"
+            if not isinstance(raw, dict):
+                errors.append(f"{label}: 动作格式无效")
                 continue
             total_cues += 1
+            try:
+                cue = _resolve_cue(raw, skeleton, st, ed, c_idx)
+                dur = float(cue.get("duration", 0.38))
+            except (TypeError, ValueError):
+                errors.append(f"{label}: 时间格式错误")
+                continue
+            expected.append(cue)
             if _is_placeholder_text(cue.get("action")):
-                errors.append(f"{sid} cue#{c_idx}: action 仍为占位文字，请写清该词出口时的具体画面变化")
-            c_word = str(cue.get("at_word") or cue.get("word") or "").strip()
-            if c_word and (skeleton.get("lines") or []):
-                hit = locate_phrase_time(skeleton, c_word, window_start=st, window_end=ed, snap_pause=False)
-                if hit is None:
-                    warnings.append(f"{sid} cue#{c_idx}: 触发词「{c_word}」未在语音中精确命中")
+                errors.append(f"{label}: 请写清该词出口时的具体画面变化")
+            if not cue["id"] or cue["id"] in ids:
+                errors.append(f"{label}: 动作 id 为空或重复，重复词应使用独立 id")
+            ids.add(cue["id"])
+            if cue["at_word"] and not cue["matched_speech"]:
+                errors.append(f"{label}: 触发词「{cue['at_word']}」或指定次数未在本幕命中")
+            elif cue["matches"] > 1 and "occurrence" not in cue:
+                warnings.append(f"{label}: 重复词默认第一次，建议指定 occurrence")
+            elif not cue["at_word"] and cue["t"] is not None:
+                warnings.append(f"{label}: 使用手工时刻，未与语音匹配")
+            if cue["t"] is None or not st <= cue["t"] < ed or not 0 < dur <= ed - st:
+                errors.append(f"{label}: 缺失时间、动作越界或时长无效")
+            elif cue["t"] + dur > ed - 0.5:
+                warnings.append(f"{label}: 动作后留白不足半秒，请检查是否被切断")
             c_lex = str(cue.get("lexicon") or "").strip()
             if c_lex:
                 c_res = resolve_lexicon_refs([c_lex])
                 if c_res["unresolved"]:
                     errors.append(f"{sid} cue#{c_idx}: 无效黑话编号 {c_lex}")
+
+        att = sh.get("attention") or {}
+        if att and not isinstance(att, dict):
+            errors.append(f"{sid}: attention 应为对象")
+        elif any(att.values()):
+            missing = [k for k in ("expect", "focus", "before", "after", "handoff") if _is_placeholder_text(att.get(k))]
+            if missing:
+                errors.append(f"{sid}: 补全视觉叙事 {', '.join(missing)}")
+            if not sh.get("no_edit") and att.get("cue") not in ids:
+                errors.append(f"{sid}: attention.cue 必须指向本幕动作 id")
+        elif "attention" in sh and not sh.get("no_edit"):
+            warnings.append(f"{sid}: 未规划视线与结果，需人工复核")
+        if idx <= len(actual):
+            sc = actual[idx - 1]
+            keys = ("id", "at_word", "t", "local_t", "action", "duration")
+            def signature(items):
+                return [tuple(c.get(k) for k in keys) for c in items]
+            if (any(sc.get(k) != sh.get(k) for k in ("id", "start", "end", "attention"))
+                    or signature(sc.get("speech_cues") or []) != signature(expected)):
+                errors.append(f"{sid}: 实际分镜的时间、动作或视觉叙事与画面稿不同，请重新编译")
 
     if shots and total_lex_refs == 0:
         errors.append("全片未引用任何专业视觉黑话（请先用 lexicon search/suggest 挑选并填入 lexicon_refs）")
@@ -429,6 +547,9 @@ def render_visual_script_markdown(
             said = f"**[挂词: {_esc_md(anchor)}]**<br>{said}"
 
         vision = _esc_md(sh.get("visual_vision") or "")
+        att = sh.get("attention") or {}
+        if isinstance(att, dict) and any(att.values()):
+            vision += "<br>" + " → ".join(_esc_md(att.get(k, "")) for k in ("expect", "focus", "before", "cue", "after", "handoff"))
         cam = _esc_md(sh.get("camera_and_lighting") or "")
         if cam:
             vision = f"{vision}<br>_运镜/布光：{cam}_"
@@ -509,11 +630,11 @@ def _build_guided_scenes_js(resolved: dict[str, Any]) -> str:
         for c in cues:
             if isinstance(c, dict):
                 lines.append(
-                    f"  // 语音锚点 ctx.cue({json.dumps(c.get('at_word') or c.get('id') or '', ensure_ascii=False)}, 0.38) "
+                    f"  // 语音锚点 ctx.cue({json.dumps(c.get('id') or c.get('at_word') or '', ensure_ascii=False)}, 0.38) "
                     f"@ localT={float(c.get('local_t') or 0):.2f}s -> {str(c.get('action') or '')[:56]}"
                 )
         first_cue_key = (
-            str(cues[0].get("at_word") or cues[0].get("id") or "")
+            str(cues[0].get("id") or cues[0].get("at_word") or "")
             if cues and isinstance(cues[0], dict)
             else ""
         )
@@ -558,39 +679,7 @@ def compile_visual_script(
     art_styles = resolve_lexicon_refs(art.get("film_style_refs") or [])
     art["film_styles_resolved"] = art_styles["styles"]
 
-    # 第一遍：解析每幕换镜挂靠词（带停顿吸附）
-    raw_shots = list(script_data.get("shots") or [])
-    resolved_shots: list[dict[str, Any]] = []
-    for idx, sh in enumerate(raw_shots, start=1):
-        sc = dict(sh)
-        sid = str(sc.get("id") or f"s{idx:02d}")
-        st = float(sc.get("start", 0.0))
-        ed = float(sc.get("end", st + 2.5))
-        anchor = str(sc.get("anchor_word") or "").strip()
-        anchor_hit = None
-        if anchor and idx > 1:
-            anchor_hit = locate_phrase_time(
-                skeleton,
-                anchor,
-                window_start=st,
-                window_end=ed,
-                snap_pause=True,
-            )
-            if anchor_hit is not None:
-                st = float(anchor_hit["t"])
-        sc["id"] = sid
-        sc["start"] = round(st, 3)
-        sc["end"] = round(ed, 3)
-        sc["_anchor_resolved"] = anchor_hit
-        resolved_shots.append(sc)
-
-    # 保证相邻幕时间首尾无缝衔接（除手动留空白外，前一幕 end 对齐后一幕 start）
-    for idx in range(len(resolved_shots) - 1):
-        nxt_st = resolved_shots[idx + 1]["start"]
-        if nxt_st > resolved_shots[idx]["start"] + 0.35:
-            resolved_shots[idx]["end"] = round(nxt_st, 3)
-    if resolved_shots and duration > resolved_shots[-1]["start"] + 0.35:
-        resolved_shots[-1]["end"] = round(max(resolved_shots[-1]["end"], duration), 3)
+    resolved_shots = _resolve_shots(script_data, skeleton, duration)
 
     # 第二遍：解析每幕黑话物理规格、幕内 speech_cues 精确秒数、以及定向组建清单
     asset_build_list: list[dict[str, Any]] = []
@@ -607,40 +696,10 @@ def compile_visual_script(
         for c_idx, raw_cue in enumerate(sh.get("speech_cues") or [], start=1):
             if not isinstance(raw_cue, dict):
                 continue
-            cue = dict(raw_cue)
-            c_word = str(cue.get("at_word") or cue.get("word") or "").strip()
-            c_id = str(cue.get("id") or c_word or f"cue_{c_idx}").strip()
-            offset_ms = float(cue.get("offset_ms") or 0.0)
-            hit = locate_phrase_time(
-                skeleton,
-                c_word,
-                window_start=st,
-                window_end=ed,
-                snap_pause=False,
-                offset_ms=offset_ms,
-            ) if c_word else None
-            if hit is not None:
-                t_abs = float(hit["t"])
-                local_t = round(max(0.0, t_abs - st), 3)
-                matched = True
-            elif cue.get("t") is not None:
-                t_abs = round(float(cue["t"]), 3)
-                local_t = round(max(0.0, t_abs - st), 3)
-                matched = False
-            elif cue.get("local_t") is not None:
-                local_t = round(max(0.0, float(cue["local_t"])), 3)
-                t_abs = round(st + local_t, 3)
-                matched = False
-            else:
-                local_t = round(min(max(0.0, ed - st - 0.5), 0.25 + (c_idx - 1) * 0.75), 3)
-                t_abs = round(st + local_t, 3)
-                matched = False
-
-            cue["id"] = c_id
-            cue["at_word"] = c_word
-            cue["t"] = t_abs
-            cue["local_t"] = local_t
-            cue["matched_speech"] = matched
+            cue = _resolve_cue(raw_cue, skeleton, st, ed, c_idx)
+            if cue["t"] is None:
+                continue  # 非严格模式保留校验错误，绝不编造触发时刻
+            c_word, c_id, t_abs = cue["at_word"], cue["id"], cue["t"]
             c_lex = str(cue.get("lexicon") or "").strip()
             if c_lex and c_lex not in lex_refs:
                 lex_refs.append(c_lex)
@@ -650,6 +709,7 @@ def compile_visual_script(
             if sfx_name:
                 derived_sfx_cues.append({
                     "t": t_abs,
+                    "visual_cue": f"{sh['id']}/{c_id}",
                     "sfx": sfx_name,
                     "gain": 0.75,
                     "align": "peak",
@@ -717,10 +777,7 @@ def compile_visual_script(
     if write_storyboard:
         existing_sb: dict[str, Any] = {}
         if sb_path.is_file():
-            try:
-                existing_sb = json.loads(sb_path.read_text(encoding="utf-8"))
-            except Exception:
-                existing_sb = {}
+            existing_sb = json.loads(sb_path.read_text(encoding="utf-8"))
 
         ex_meta = dict(existing_sb.get("meta") or {})
         vs_meta = resolved["meta"]
@@ -744,6 +801,8 @@ def compile_visual_script(
             },
             "no_edit": resolved["no_edit"],
         })
+        if "no_presenter" in vs_meta:
+            ex_meta["no_presenter"] = bool(vs_meta["no_presenter"])
         if isinstance(art.get("palette"), dict) and any(art["palette"].values()):
             ex_meta["palette"] = art["palette"]
 
@@ -768,8 +827,11 @@ def compile_visual_script(
                 "visual_vision": sh.get("visual_vision", ""),
                 "camera_and_lighting": sh.get("camera_and_lighting", ""),
                 "lexicon_refs": sh.get("lexicon_refs") or [],
+                "attention": sh.get("attention"),
+                "no_edit": bool(sh.get("no_edit")),
                 "speech_cues": [
                     {
+                        **{k: c[k] for k in ("matched_speech", "occurrence", "duration") if k in c},
                         "id": c["id"],
                         "at_word": c["at_word"],
                         "t": c["t"],
@@ -781,6 +843,8 @@ def compile_visual_script(
                 ],
                 "data": base.get("data") if isinstance(base.get("data"), dict) else {},
             })
+            if "no_edit" not in sh and "no_edit" in old_scene_map.get(sid, {}):
+                base["no_edit"] = old_scene_map[sid]["no_edit"]
             if not validation["ok"]:
                 base["_needs_polish"] = True
             else:
@@ -792,8 +856,8 @@ def compile_visual_script(
             "master_profile": "editorial_cinema",
             "sfx_policy": vs_meta.get("pacing", "curated"),
         })
-        if not audio_cfg.get("sfx_cues") and derived_sfx_cues:
-            audio_cfg["sfx_cues"] = derived_sfx_cues
+        manual = [c for c in audio_cfg.get("sfx_cues") or [] if not c.get("visual_cue")]
+        audio_cfg["sfx_cues"] = manual + derived_sfx_cues
 
         cut_exists = (proj / "cut.mp4").is_file()
         default_person = [{"t": 0.0, "mode": "hidden"}] if (ex_meta.get("no_presenter") or not cut_exists) else [{"t": 0.0, "mode": "full"}]

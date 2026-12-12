@@ -86,6 +86,7 @@ from koubo.probe import probe_video  # noqa: E402
 from koubo.qa import (  # noqa: E402
     generate_assets_sheet,
     generate_contact_sheet,
+    export_motion_excerpt,
     run_qa_audit,
 )
 from koubo.receipts import capture_topic_receipt, capture_web_receipt  # noqa: E402
@@ -536,6 +537,9 @@ def cmd_scaffold(args: argparse.Namespace) -> None:
         write=True,
         overwrite_scenes_js=bool(getattr(args, "overwrite", False)),
     )
+    if res["compiled"]:
+        print("[scaffold] 保留已编译的分镜、语音锚点和素材轨，仅处理画布入口。请按组建清单绑定素材。")
+        return
     print(
         f"[scaffold] 已生成零模板纯时间轴分镜骨架:\n"
         f"           分镜结构: {res['storyboard_path']}（{res['scenes_count']} 幕自由画面占位 / {res['media_clips_count']} 段素材轨）\n"
@@ -579,6 +583,8 @@ def cmd_preflight(args: argparse.Namespace) -> None:
     else:
         print("[preflight 3/3 · sheet] 已跳过 (--no-sheet)")
 
+    if getattr(args, "motion_at", None) is not None:
+        print("局部动态抽检（原声或静音，不含最终混音）", export_motion_excerpt(proj, args.motion_at))
     has_ledger_err = ls["reuse_violation_count"] > 0 or ls["missing_count"] > 0
     if args.strict and (has_ledger_err or qa_res["status"] != "pass"):
         sys.exit(2)
@@ -1698,6 +1704,8 @@ def cmd_script(args: argparse.Namespace) -> None:
             f"     审阅拍板版  : {res['visual_script_md_path']}\n"
             f"     定向组建清单: {res['asset_build_list_path']} ({res['asset_needs_count']} 项)"
         )
+        for issue in res["validation"]["errors"] + res["validation"]["warnings"]:
+            print(f"     [校验] {issue}")
         if res["storyboard_path"]:
             print(f"     已同步分镜  : {res['storyboard_path']} ({res['shots_count']} 幕，语音锚点已解析)")
         if res["scenes_js_path"]:
@@ -1996,6 +2004,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_pre = sub.add_parser("preflight", help="一键串联 ledger + verify(plan) + sheet，将渲染前三检合并为单轮执行")
     p_pre.add_argument("project", help="项目目录，如 projects/my_video")
+    p_pre.add_argument("--motion-at", type=float, help="围绕指定秒数额外生成至多三秒的原声动态抽检片段")
     p_pre.add_argument("--strict", action="store_true", help="台账违规或 QA 未通过时返回非零退出码（仍可先生成接触表便于定位）")
     p_pre.add_argument("--no-sheet", action="store_true", help="仅跑台账与 QA 预检，暂不渲染接触表")
     p_pre.add_argument("--hd-sheet", action="store_true", help="接触表使用高清尺寸而非紧凑版")

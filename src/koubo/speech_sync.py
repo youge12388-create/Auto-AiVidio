@@ -433,6 +433,7 @@ def locate_phrase_time(
     *,
     window_start: float | None = None,
     window_end: float | None = None,
+    occurrence: int | None = None,
     snap_pause: bool = False,
     offset_ms: float = 0.0,
 ) -> dict[str, Any] | None:
@@ -490,19 +491,21 @@ def locate_phrase_time(
     if not matches:
         return None
 
-    picked = matches[0]
-    if window_start is not None or window_end is not None:
-        w_lo = float(window_start) - 0.45 if window_start is not None else -1e9
-        w_hi = float(window_end) + 0.45 if window_end is not None else 1e9
-        in_win = [m for m in matches if w_lo <= m["raw_start"] <= w_hi]
-        if in_win:
-            if window_start is not None and window_end is not None:
-                mid = (float(window_start) + float(window_end)) * 0.5
-                in_win.sort(key=lambda m: abs(m["raw_start"] - mid))
-            picked = in_win[0]
-        else:
-            # 指定了时间窗口但窗口内无命中：返回 None，避免误挂到其他句子的同名短语
+    # 幕内动作严格使用半开区间。换镜允许微小的提前量，优先选择距切点最近的词。
+    pad = 0.45 if snap_pause else 0.0
+    lo = float(window_start) - pad if window_start is not None else -1e9
+    hi = float(window_end) + pad if window_end is not None else 1e9
+    in_win = [m for m in matches if lo <= m["raw_start"] < hi]
+    if not in_win:
+        return None
+    if occurrence is not None:
+        if type(occurrence) is not int or not 1 <= occurrence <= len(in_win):
             return None
+        picked = in_win[occurrence - 1]
+    elif snap_pause and window_start is not None:
+        picked = min(in_win, key=lambda m: abs(m["raw_start"] - window_start))
+    else:
+        picked = in_win[0]
 
     t_resolved = picked["raw_start"]
     snapped_to_pause = False
@@ -520,6 +523,7 @@ def locate_phrase_time(
     t_resolved = round(max(0.0, t_resolved + float(offset_ms) / 1000.0), 3)
     return {
         **picked,
+        "matches_in_window": len(in_win),
         "t": t_resolved,
         "snapped_to_pause": snapped_to_pause,
     }
@@ -585,6 +589,7 @@ def build_stage_speech_payload(
                         window_start=st,
                         window_end=ed,
                         snap_pause=False,
+                        occurrence=cue.get("occurrence"),
                         offset_ms=float(cue.get("offset_ms") or 0.0),
                     )
                     if hit is not None:

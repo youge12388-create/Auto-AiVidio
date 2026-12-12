@@ -156,6 +156,12 @@ def generate_scaffold(
 ) -> dict[str, Any]:
     """生成纯时间轴 + 真实素材占位的无模板分镜底稿（storyboard.json + 空白 scenes.js/css）。"""
     proj = Path(project_dir).resolve()
+    sb_path = proj / "storyboard.json"
+    if sb_path.is_file():
+        existing = json.loads(sb_path.read_text(encoding="utf-8"))
+        if (existing.get("meta") or {}).get("visual_script"):
+            # 编译稿已经确定时间、挂词和素材关系。只补画布入口，禁止再次按字幕分幕。
+            return _write_scaffold(proj, existing, write, overwrite_scenes_js, compiled=True)
     sub_path = proj / "subtitles.json"
     cut_path = proj / "cut.mp4"
     ep_path = proj / "edit_plan.resolved.json"
@@ -322,14 +328,21 @@ def generate_scaffold(
         },
     }
 
+    return _write_scaffold(proj, storyboard, write, overwrite_scenes_js, compiled=False)
+
+
+def _write_scaffold(proj: Path, storyboard: dict[str, Any], write: bool,
+                    overwrite_scenes_js: bool, *, compiled: bool) -> dict[str, Any]:
+    scenes = storyboard["scenes"]
     sb_path = proj / "storyboard.json"
     scenes_js_path = proj / "scenes.js"
     scenes_css_path = proj / "scenes.css"
     written_files: list[str] = []
 
     if write:
-        sb_path.write_text(json.dumps(storyboard, ensure_ascii=False, indent=2), encoding="utf-8")
-        written_files.append(str(sb_path))
+        if not compiled:
+            sb_path.write_text(json.dumps(storyboard, ensure_ascii=False, indent=2), encoding="utf-8")
+            written_files.append(str(sb_path))
         if overwrite_scenes_js or not scenes_js_path.is_file():
             scenes_js_path.write_text(_build_starter_scenes_js(scenes), encoding="utf-8")
             written_files.append(str(scenes_js_path))
@@ -343,7 +356,8 @@ def generate_scaffold(
         "scenes_js_path": str(scenes_js_path),
         "scenes_css_path": str(scenes_css_path),
         "scenes_count": len(scenes),
-        "media_clips_count": len(media_clips),
+        "media_clips_count": len(storyboard.get("media_clips") or []),
+        "compiled": compiled,
         "written_files": written_files,
         "storyboard": storyboard,
     }

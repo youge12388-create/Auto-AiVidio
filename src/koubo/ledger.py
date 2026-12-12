@@ -127,6 +127,8 @@ def _load_storyboard_reviews(proj: Path, storyboard: dict[str, Any]) -> tuple[di
 def _collect_scene_embedded_media(proj: Path, storyboard: dict[str, Any]) -> list[dict[str, Any]]:
     """提取 scenes[*].data 中内嵌引用的图片/视频路径及其时间段。"""
     usages: list[dict[str, Any]] = []
+    # 共享道具沿用首幕的素材登记。保留每次接续的幕号及时间，普通图片重复粘贴仍单独计次。
+    props = {}
     for idx, sc in enumerate(storyboard.get("scenes") or []):
         st = float(sc.get("start", 0.0))
         ed = float(sc.get("end", st))
@@ -162,7 +164,17 @@ def _collect_scene_embedded_media(proj: Path, storyboard: dict[str, Any]) -> lis
                         "score": sc.get("broll_score"),
                     })
 
+        start_idx = len(usages)
         walk(sc.get("data") or {}, "")
+        for usage in usages[start_idx:]:
+            prefix = f"scene_{idx:02d}:{tpl}:props."
+            if usage["ref_id"].startswith(prefix):
+                key = f"{sc.get('id')}/{usage['ref_id'][len(prefix):]}"
+                props[key] = usage
+        for key in sc.get("prop_refs") or []:
+            if key not in props:
+                raise ValueError(f"未找到已登记的跨幕道具 {key}")
+            props[key].setdefault("continuations", []).append({"scene": sc.get("id"), "start": st, "end": ed})
     return usages
 
 
@@ -300,6 +312,8 @@ def build_footage_ledger(
             "trim_start": u["trim_start"],
             "trim_end": u["trim_end"],
         }
+        if u.get("continuations"):
+            usage_entry["continuations"] = u["continuations"]
         sha_to_asset[sha]["usages"].append(usage_entry)
         sha_to_usages[sha].append(usage_entry)
         if u.get("score") is not None:
