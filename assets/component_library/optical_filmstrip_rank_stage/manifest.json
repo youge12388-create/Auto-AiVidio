@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "id": "optical_filmstrip_rank_stage",
+  "kind": "stage_plugin",
+  "template_id": "optical_filmstrip_rank_stage",
+  "title": "2.5D光学画廊流 · 排名锁亮",
+  "description": "2.5D透视倾斜画廊横向匀速巡游，叠加光学上下浅景深虚化、标题荧光笔划词与底部独立排名胶囊锁亮",
+  "concepts": [
+    "text",
+    "focus",
+    "data",
+    "cards"
+  ],
+  "uses": [
+    "images",
+    "data"
+  ],
+  "tags": [
+    "画廊",
+    "光学",
+    "景深",
+    "排名",
+    "横移",
+    "卡片",
+    "2.5D",
+    "榜单",
+    "多图",
+    "评测"
+  ],
+  "aspects": "both",
+  "energy": "mid",
+  "native_duration_s": null,
+  "entry": "plugin.js",
+  "entry_css": null,
+  "scene_name": null,
+  "preview": null,
+  "sample_data": null,
+  "adaptation": "在 storyboard.json 场景中直接设置 template='optical_filmstrip_rank_stage'，无需拷贝 JS/CSS 即可全局直出渲染。",
+  "source_origin": "project:five_ai_weekly_flywheel",
+  "files": [
+    {
+      "path": "plugin.js",
+      "size": 3411,
+      "sha256": "ba65e820a1bb0b63190cab1efff8fbe85cb8eb93e06b92b71dff576cc13f526b"
+    }
+  ],
+  "created_at": "2026-12-12T17:52:24+00:00",
+  "updated_at": "2026-12-12T17:52:24+00:00"
+}

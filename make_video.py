@@ -419,7 +419,7 @@ def cmd_render(args: argparse.Namespace) -> None:
         pass
     # 仅对仓库 projects/ 下的正式项目自动归档至 output/finished_videos/ 并刷新中文备注清单
     try:
-        projects_root = (ROOT / "projects").resolve()
+        projects_root = (ROOT_DIR / "projects").resolve()
         if proj.parent.resolve() == projects_root:
             arch = sync_finished_videos_archive(projects_root=projects_root, only_project=proj.name)
             print(f"[archive] 成片已自动归档至统一成品库: {arch['archive_dir']} (共 {arch['count']} 支)")
