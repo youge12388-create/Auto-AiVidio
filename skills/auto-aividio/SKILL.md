@@ -47,16 +47,20 @@ description: >-
 
 - **定位引擎目录 `<ENGINE_DIR>`**：当前目录含 `make_video.py` → 环境变量 `AUTO_AIVIDIO_HOME` → 本技能相对根目录 `../../`。
 - **Python 解释器 `<PY>`**：Windows 用 `<ENGINE_DIR>\.venv\Scripts\python.exe`，macOS/Linux 用 `<ENGINE_DIR>/.venv/bin/python`。
-- **路线选择**：
-  - 有口播原片 / TTS 配音、需要真人出镜 + 实拍 B-roll + AI 原创自由动态画面 + 剪映草稿 → **路线 A（`make_video.py`）**；
-  - 纯 BGM 卡点、强 3D WebGL 动效短片或 60fps AR 人物景深夹心 → **路线 B（`vibe.py`）**。
+- **路线选择（三轨矩阵，按片型选引擎，不再把文案锁死在 2D 混剪）**：
+  - **路线 A1 · 口播三层混合制（`make_video.py`, `meta.production_mode: "hybrid_talking_head"` 默认）**：真人出镜 + 实拍/录屏素材 + AI 原创信息图/动效 + 剪映草稿（保留 55%/60% 混合比例护栏）；
+  - **路线 A2 · 纯动态图形 / 自由视觉叙事（`make_video.py`, `meta.production_mode: "pure_motion"`）**：纯动画/信息图/概念可视化短片，**彻底免除纯代码占比上限与强制空镜要求（允许 100% 自由代码画面）**，改以实帧像素变化、开场钩子、动态运镜覆盖率（≥ 70%）与 9 项音频体检作为硬门禁；
+  - **路线 B · 电影级微缩 3D / 一镜到底 / AR 夹心（`vibe.py`, `cinema_3d`）**：**同时原生支持“纯文案 AI 配音词级同步”与“纯 BGM 卡点 / 真人 AR 夹心”**——用 `vibe.py voice` 生成 Doubao 干声与词级语音骨架，直接进入 60fps Three.js WebGL 2.0 光学舞台（`VibeKit.Speech` 词级触发 + PMREM 棚拍光影 + 跟踪软阴影 + HDR 物理浅景深 + 倒角实体 3D + 挤压拉伸物理 + 浅色毛玻璃高透字幕 + 真实 BGM 自动闪避 + 0ms 峰值微音效）。
+  - **文案创作闸口 1 默认策略**：当用户只提供文案且未指定具体表现形式时，在硬停闸口 1 出 2–3 套原创概念对比图（`output/style_preview.jpg`）时，**必须默认包含至少 1 套真实的电影级微缩 3D 光学概念方向**，供用户直观拍板。
 
 ---
 
 ## 2. 路线 A：口播三层混合制 × 自由画布 SOP（`make_video.py`）
 
 ### 质量与工程底线
-1. **三层混合制与真实影像优先**：真人出镜 20%–30%（纯配音设 `meta.no_presenter: true`）+ 自有实录/高清真视频/摄影/少量网页证据 40%–50% + AI 原创动态画面 20%–30%；纯代码硬上限：长片 ≥ 60s ≤ 55%（真视频 ≥ 15%），短片 20–59s ≤ 60%（建议 ≤ 55%，真视频 ≥ 12%）；网页证据建议 ≤ 22%（硬上限 35%）；无贴题高清真视频时优先用文生图生成专属定制视觉图（配亚像素缓推）或自由原创画面/Cloud3D，严禁老空镜硬凑。
+1. **按片型分级适用画面比例护栏**：
+   - `hybrid_talking_head`（真人出镜/实拍混剪默认）：真人出镜 20%–30%（纯配音设 `meta.no_presenter: true`）+ 自有实录/高清真视频/摄影/少量网页证据 40%–50% + AI 原创动态画面 20%–30%；纯代码硬上限：长片 ≥ 60s ≤ 55%（真视频 ≥ 15%），短片 20–59s ≤ 60%（建议 ≤ 55%，真视频 ≥ 12%）；网页证据建议 ≤ 22%（硬上限 35%）；无贴题高清真视频时优先用文生图生成专属定制视觉图（配亚像素缓推）或自由原创画面/Cloud3D，严禁老空镜硬凑。
+   - `pure_motion` / `cinema_3d` / `motion_graphics`（纯动画/纯动态视觉片型，在 `script init --mode pure_motion` 或 `meta.production_mode` 声明）：**豁免纯代码占比上限、真视频空镜占比与最低 B-roll 数量要求（允许最高 100% 原创自由代码/3D 画面）**，自动等效无出镜；但严守反静态 PPT 硬门禁（实帧像素变化 `attention_motion_alive`、动态运镜覆盖率 ≥ 70%、开场钩子、9 项声学体检）。
 2. **清晰度护栏 × 自由叠合**：非 `ambient_bg` 媒体放大硬上限 **`≤ 1.25×`**（低清/跨幅面/截图用 `layout: "auto"`, `frame: "auto"`，竖图进横屏路由 `device_phone`）；原生透明通道素材（Blender ProRes 4444 `.mov` / Manim `.mov` / 透明 `.png`）自动保留 Alpha；`hetongxue`/`mediastorm` 拿到原生 ≥ 1080p 实拍允许裸全屏直出（`layout: "full"`, `allow_fullbleed: true`, `frame: "none"`）；画框与字幕配色由 `meta.palette` / `meta.subtitle` / `clip.palette` 自由设定；自由画布代码可用 `ctx.mediaBox` 精确对齐实拍边框做 `layer: "media_sandwich"` / `"over_person"` / `"ar_sandwich"` 透明前景排版；需要把画面突然平移放大看清细节时，按需调用 `camera_track` / `scene.focus_zooms`。
 3. **剪辑节奏铁律（详见 `skills/editing-craft/SKILL.md`）**：先定节奏基准（`xiaolin` / `hetongxue` / `mediastorm` / `koubo_pip`）；72%–91% 的剪辑挂在具体实体词/数字/转折词上，严禁每行字幕翻页 PPT；停顿后词早 `~120ms` 切进停顿、句中词卡 Whisper 开口 `~0ms`；换镜 87%–95% 用硬切、80%–90% 低能量；字/图停留 `≥ 1.0s`，最后动作离下一刀 `≥ 0.5s`；登记 `no_edit` 留白句与每刀 `why`；粗剪接缝帧级掩盖；口播提速（1.03–1.10×）只能前置加速人声与时间轴。
 4. **声音与画后 Sound Skill 精修**：前期只定音乐骨架（17 首真实 BGM 风格、响度档位与金句留白），**不在画面未画完前盲猜零碎音效**；等全片画面定型出接触表后，独立运行画后 Sound Skill 精修（`make_video.py sound brief` → 对照接触表材质与精确毫秒动作点编排 → `make_video.py sound polish` 联动 44 槽实录 + 按需联网 Sound Skill 搜选 + 预混音 9 项体检，**切回主讲默认不加音效**，详见 `skills/sound/SKILL.md`）。
@@ -98,14 +102,16 @@ description: >-
      ```bash
      <PY> make_video.py scaffold projects/<name> --aspect 16:9 --pacing curated --editing-style <节奏预设>
      ```
-   - **核心创作阶段**：基于用户拍板的视觉方向，在 `projects/<name>/scenes.js` & `scenes.css`（或单幕独立 `scenes/sXX.html`）中**为每一幕量身编写高质量自由画面代码**（充分利用 `KouboCanvas` 的数学弹簧、SVG 路径动画、Canvas/Three.js、`ctx.mediaBox` 实拍坐标对齐、Lottie、Manim、文生图与 Cloud3D）；**严禁盲猜动画秒数**——幕内动画一律用 `ctx.cue("触发词", 0.38, M.easeOutCubic)` 绑定人声出口点（或读 `ctx.speech.energy` 做人声能量响应），并对照 `visual_script.resolved.json` 中该幕 `lexicon_resolved` 的物理参数落动画曲线；同时在 `storyboard.json` 中完善 `meta.art_direction`、`meta.palette`、`meta.subtitle` 自由配色与 `meta.visual_reviews` 真实审片打分，完成后删除 `_needs_polish`（本阶段聚焦把画面做到极致，具体实录音效留待 Step 4B 画面定型后统一精修）。
+   - **核心创作阶段**：基于用户拍板的视觉方向，在 `projects/<name>/scenes.js` & `scenes.css`（或单幕独立 `scenes/sXX.html`）中**为每一幕量身编写高质量自由画面代码**（充分利用 `KouboCanvas` 的连续镜头推进 `ctx.camera` / `ctx.cameraFrame`、层间视差 `ctx.parallax`、空间重排 `ctx.reflow`、盖章砸落大字 `ctx.stampText`、声画联动动态字幕 `ctx.kineticSubtitle`、滚停数字 `ctx.rollingNumber`、对话流 `ctx.dialogueStream`、常驻进度条 `ctx.progressRail`、跨幕共享进度 `ctx.beat`、跨幕共享道具 `ctx.prop`、`ctx.mediaBox` 实拍坐标对齐、SVG/Canvas/Three.js/Lottie/Manim/文生图与 Cloud3D）；**严禁盲猜动画秒数**——幕内动画一律用 `ctx.cue("动作id")`（自动沿用画面稿时长）绑定人声出口点，并对照 `visual_script.resolved.json` 中该幕 `lexicon_resolved` 的物理参数落动画曲线；同时在 `storyboard.json` 中完善 `meta.art_direction`、`meta.palette`、`meta.subtitle`（按需开启 `emphasis_scale` / `auto_numbers` 重点词温和放大提亮）与 `meta.visual_reviews` 真实审片打分，完成后删除 `_needs_polish`（本阶段聚焦把画面做到极致，具体实录音效留待 Step 4B 画面定型后统一精修）。
 4. **Step 4 · 画面预审 + 画后 Sound Skill 声音精修 → 【硬停闸口 2】接触表与声音摘要交用户验收**
-   - **4A · 画面物理预审与接触表自检**：
+   - **4A · 画面物理预审、动态抽帧与接触表自检**：
      ```bash
      <PY> make_video.py preflight projects/<name> --strict
+     # 重点转折/开场动作可附加 --motion-at <秒> 导出至多 3 秒原声动态短片复核：
+     # <PY> make_video.py preflight projects/<name> --motion-at 3.5 --strict
      <PY> make_video.py editplan check projects/<name> --style <节奏预设>
      ```
-     先 AI 内部目视检查 `output/contact_sheet.jpg`（发现穿帮、裁切、文字溢出、对比度不足或色彩杂乱立即修代码重跑 `preflight`），确保全片画面全部定型。
+     核对 `output/contact_sheet.jpg` 的开场与主动作前中后帧（确认每格下方 `d=xx.x%` 实测变化正常、无 `STATIC 0.0%!` 静态 PPT 阻断，无抢跑、穿帮、裁切、文字溢出或对比度不足；有问题立即修代码重跑 `preflight`），确保全片画面全部定型。
    - **4B · 画后 Sound Skill 独立声音精修（对照已定型预览图 + 毫秒级动作点）**：
      ```bash
      <PY> make_video.py sound brief projects/<name>
@@ -124,21 +130,40 @@ description: >-
 
 ---
 
-## 3. 路线 B：3D 动效 / 纯 BGM 卡点 / AR 夹心 SOP（`vibe.py`）
+## 3. 路线 B：电影级微缩 3D / 纯文案配音 3D / 纯 BGM 卡点 / AR 夹心 SOP（`vibe.py`）
 
-1. **Step 1 · 音频/BGM/素材深度分析（只读，不写视频代码）**
-   - 运行 `<PY> vibe.py analyze projects/<name> --input "<原片.mp4 或 音乐.mp3/.wav>"`，分析 BPM、节拍与乐段结构。
-2. **Step 2 · 【硬停闸口 1】原创美术与 3D 镜头策划确认**
-   - 输出完整原创视觉方向（自由色彩光影方案、绝不套固定主题包）、音乐卡点分段与逐幕 3D 镜头/文案设计，用 `ask_question` 确认，**STOP 等待用户拍板**。
+1. **Step 1 · 语音 / 原片 / BGM 深度分析（只读或配音建基，不写整片代码）**
+   - **纯文案 / 配音驱动 3D（推荐用于纯动画展示、产品概念片、知识可视化短片）**：
+     ```bash
+     <PY> vibe.py voice projects/<name> --script projects/<name>/script.md --voice yunzhou --style blogger_sharp
+     # 或已有外部配音干声 WAV：
+     # <PY> vibe.py analyze projects/<name> --voice "<配音.wav>"
+     ```
+     自动生成 Doubao Seed Audio 1.5 纯人声干声 `voice_master.wav` + 字幕 `subtitles.json` + 词级语音骨架 `output/speech_skeleton.json` + `output/speech_stage_data.js`（零黑屏视频、零无效抠像），供 3D 舞台通过 `ctx.speech.cue(t, "关键词", ...)` 实现毫秒级声画同步；
+   - **真人 AR 夹心 / 纯 BGM 卡点**：运行 `<PY> vibe.py analyze projects/<name> --input "<原片.mp4 或 音乐.mp3/.wav>"`，分析词级时间轴 / BPM、节拍与乐段结构。
+2. **Step 2 · 【硬停闸口 1】原创美术与 3D 镜头策划确认（严禁套皮）**
+   - 严禁把上一部片的主题世界（例如 macOS 桌面/终端套壳）直接换贴图套皮复用！必须围绕本片文案情绪从零设计专属 3D 空间世界观、主角/道具隐喻、材质色板与镜头动线；
+   - 从 `docs/research/benchmark_videos_1_3.md`、`benchmark_videos_4_7.md`、`benchmark_videos_8_14.md` 与同目录 `benchmark_audio_rhythm.md` 中实读相似片段。按关键动作在项目画面稿记录「来源时间或帧号 → 观察到的手法 → 本片怎么变 → 连续画面里看什么」；没有匹配项时说明原创依据；
+   - 渲染 2–3 套真正拉开空间与材质差距的真实 3D 光学概念样帧（`output/style_preview.jpg`），连同构图、文案/旁白、镜头节拍及声音计划一并呈报，按 §0 **STOP 等待用户拍板**。
 3. **Step 3 · 自由编写 `projects/<name>/film.js` + 渲染关键帧预览拼图**
-   - 直接按确认的原创配色与光影配方调用 `VibeKit` 3D 积木（如 `applyTheme({ bg, ink, accent, ... })`、`applyCameraMove`、`applyLightingPreset`、自定义 Three.js 几何与着色器）编写 `film.js`；
-   - 运行 `<PY> vibe.py preview projects/<name> --times "<覆盖各幕关键时间点>"`。
-4. **Step 4 · 【硬停闸口 2】AI 目视自检精修 + 发 `output/preview_sheet.jpg` 给用户验收并 STOP**。
+   - 直接按确认的原创配色与光影配方调用 `VibeKit` 3D 积木编写 `film.js`：
+     - 配音驱动 3D 在 `meta` 中设 `audioMode: "voice"`、`bgm: "bgm_groove_tech"`（可选 `bgmSilenceRanges: [[t0, t1]]` 金句留白）、`masterProfile: "viral_explainer"`、`subtitleStyle: "light_glass"`（亮调微缩场景）或 `"cinema_clean"` / `"dark_pill"` / `"none"`，省略 `subtitles` 或写 `subtitles: "auto"` 即可自动挂接精准字幕；
+     - 幕内 3D 镜位、角色弹跳、实体卡片出现一律优先用 `ctx.speech.cue(t, "关键触发词", 0.42, { stiffness: 260, damping: 18 })` 与 `ctx.speech.energy(t)` 绑定人声，严禁盲猜秒数；
+   - **微缩 3D / 一镜到底 / 实体 UI 电影质感四项默认硬门槛（Cinema Micro-3D）**：当片子走电影级微缩 3D / 纯动画展示时，**严禁只摆无阴影的平贴片（`PlaneGeometry`）和无虚化死锐镜头**！必须完整启用：
+     1. 棚拍柔光箱反射 + 动态软接触阴影：`scene.environment = VibeKit.createStudioEnvMap(renderer, ...)` + `VibeKit.enableStudioShadows(studio)` & 逐帧 `studio.setShadowCenter(...)`；
+     2. 光学浅景深 + 泛光 + ACES + 线性快门拖影：`studio.configureOptical({ aperture, maxBlur, bloom, exposure })` + `renderPass(..., { optical: true, shutter, shutterSamples: 8 })`；
+     3. 真厚度倒角实体建模：`VibeKit.Geo.*` 或自定义 `ExtrudeGeometry`（斜角倒角 + PBR `MeshPhysicalMaterial` clearcoat / roughness 分层材质）；
+     4. 体积守恒挤压拉伸物理 + 自动跟焦一镜到底机位：`VibeKit.Physics.*`（`evalJumpTrack` / `evalCameraRig`）+ 词级语音触发同步（配音片）；
+   - 运行 `<PY> vibe.py preview projects/<name> --times "<动作前、触点、离开及各幕关键时刻>"`；对照画面稿逐项检查近远景视差、实体厚度、阴影跟随、文字可读性与字幕遮挡。
+4. **Step 4 · 【硬停闸口 2】动作与混音一起验收**
+   - 跑 `make_video.py sound brief projects/<name>` 核对逐句旁白与 3D 物理动作窗口；将需验收的核心动作写入 `film.meta.soundActions`；
+   - 重跑 `vibe.py preview` 生成带完整最终混音的 `output/mixed_audio_preview.wav` 并刷新有声交互预览 `preview.html`；再跑 `make_video.py sound polish projects/<name> --strict` 确认 9 项音频体检全通过；
+   - 将 `output/preview_sheet.jpg`、有声预览与简短声音摘要一并呈报用户。**STOP 等待明确批准**。
 5. **Step 5 · 获用户明确批准后，60fps 锁帧渲染交付**
    ```bash
    <PY> vibe.py render projects/<name> --fps 60 --workers 4 --approved
    ```
-   默认只向用户交付最终成片 `output/final.mp4` 完整路径。
+   引擎会自动完成 `output/final.mp4` 封装并同步归档至 `output/finished_videos/`；默认只向用户交付最终成片 `output/final.mp4` 完整路径。
 
 ---
 

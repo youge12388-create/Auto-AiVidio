@@ -6,6 +6,7 @@ import concurrent.futures
 import json
 import os
 import queue
+import re
 import subprocess
 import threading
 import time
@@ -549,6 +550,8 @@ class _SubtitleRenderer:
         accent_rgb: tuple[int, int, int] = (214, 194, 255),
         card_rgb: tuple[int, int, int] = (248, 248, 250),
         ink_rgb: tuple[int, int, int] = (24, 23, 26),
+        accent_scale: float = 1.0,
+        auto_numbers: bool = False,
     ) -> None:
         self.canvas_w = canvas_w
         self.canvas_h = canvas_h
@@ -561,6 +564,8 @@ class _SubtitleRenderer:
         self.accent_rgb = accent_rgb
         self.card_rgb = card_rgb
         self.ink_rgb = ink_rgb
+        self.accent_scale = float(_clamp(float(accent_scale or 1.0), 1.0, 1.38))
+        self.auto_numbers = bool(auto_numbers)
         is_capsule = self.style in ("pill", "capsule_dark", "capsule_light")
         if font_size is not None and int(font_size) >= 18:
             self.font_size = int(_clamp(float(font_size), 22.0, 88.0))
@@ -568,17 +573,40 @@ class _SubtitleRenderer:
             self.font_size = 44 if is_capsule else 46
         else:
             self.font_size = 41 if is_capsule else 43
+        self.accent_font_size = int(round(self.font_size * self.accent_scale))
         if Path(font_path).is_file():
             self.font = ImageFont.truetype(font_path, self.font_size)
+            self.accent_font = (
+                ImageFont.truetype(font_path, self.accent_font_size)
+                if self.accent_font_size > self.font_size
+                else self.font
+            )
         else:
             self.font = ImageFont.load_default()
+            self.accent_font = self.font
         self._last_text: str | None = None
         self._last_patch: tuple[int, int, np.ndarray, np.ndarray] | None = None
 
     def _split_accent_spans(self, line: str) -> list[tuple[str, bool]]:
-        if not self.accent_words or not line:
-            return [(line, False)]
+        if not line:
+            return [("", False)]
+        # 支持行内 **关键词** 显式强调标记，兼容常规 accent_words 与可选 auto_numbers（数字+单位自动提亮放大）
+        if "**" in line:
+            raw_parts = re.split(r"(\*\*[^*]+\*\*)", line)
+            spans_marked: list[tuple[str, bool]] = []
+            for part in raw_parts:
+                if not part:
+                    continue
+                if part.startswith("**") and part.endswith("**") and len(part) > 4:
+                    spans_marked.append((part[2:-2], True))
+                else:
+                    spans_marked.extend(self._split_accent_spans(part))
+            return spans_marked
+
         words = sorted(self.accent_words, key=len, reverse=True)
+        num_re = re.compile(r"\d+(?:[.,]\d+)?(?:\s*(?:%|倍|万|亿|元|块|秒|分钟|小时|条|个|帧|fps|x|×|k|m|b))?", re.IGNORECASE)
+        if not words and not self.auto_numbers:
+            return [(line, False)]
         spans: list[tuple[str, bool]] = []
         i = 0
         n = len(line)
@@ -589,6 +617,10 @@ class _SubtitleRenderer:
                 if line[i : i + len(w)].lower() == w.lower():
                     matched = line[i : i + len(w)]
                     break
+            if matched is None and self.auto_numbers:
+                nm = num_re.match(line, i)
+                if nm and nm.group(0):
+                    matched = nm.group(0)
             if matched:
                 if buf:
                     spans.append(("".join(buf), False))
@@ -601,6 +633,23 @@ class _SubtitleRenderer:
         if buf:
             spans.append(("".join(buf), False))
         return spans
+
+    def _measure_styled_lines(self, dd: ImageDraw.ImageDraw, lines: list[str], spacing: int = 10) -> tuple[int, int]:
+        max_w = 0.0
+        total_h = 0.0
+        for idx, line in enumerate(lines):
+            lw = 0.0
+            lh = float(self.font_size)
+            for seg, is_acc in self._split_accent_spans(line):
+                if not seg:
+                    continue
+                fnt = self.accent_font if is_acc else self.font
+                sb = dd.textbbox((0, 0), seg, font=fnt)
+                lw += max(0.0, float(sb[2] - sb[0]))
+                lh = max(lh, float(sb[3] - sb[1]))
+            max_w = max(max_w, lw)
+            total_h += lh + (spacing if idx < len(lines) - 1 else 0)
+        return int(round(max_w)), int(round(total_h))
 
     def _draw_styled_lines(
         self,
@@ -616,39 +665,53 @@ class _SubtitleRenderer:
     ) -> None:
         cur_y = top_y
         for line in lines:
-            lb = draw.textbbox((0, 0), line, font=self.font)
-            line_w = lb[2] - lb[0]
-            line_h = max(self.font_size, lb[3] - lb[1])
-            cur_x = center_x - line_w / 2.0 - lb[0]
-            for seg, is_acc in self._split_accent_spans(line):
-                if not seg:
-                    continue
+            spans = [(seg, is_acc) for seg, is_acc in self._split_accent_spans(line) if seg]
+            line_w = 0.0
+            line_h = float(self.font_size)
+            span_metrics: list[tuple[str, bool, Any, tuple[int, int, int, int], float]] = []
+            for seg, is_acc in spans:
+                fnt = self.accent_font if is_acc else self.font
+                sb = draw.textbbox((0, 0), seg, font=fnt)
+                sw = max(0.0, float(sb[2] - sb[0]))
+                sh = float(sb[3] - sb[1])
+                line_w += sw
+                line_h = max(line_h, sh)
+                span_metrics.append((seg, is_acc, fnt, sb, sw))
+            cur_x = center_x - line_w / 2.0
+            for seg, is_acc, fnt, sb, sw in span_metrics:
                 fill = accent_fill if is_acc else base_fill
-                kwargs: dict[str, Any] = {"font": self.font, "fill": fill}
+                # 放大词与常规词底基线对齐，保证整体底部字幕稳态不跳行
+                seg_h = float(sb[3] - sb[1])
+                y_draw = cur_y + (line_h - seg_h) * 0.72 - sb[1]
+                kwargs: dict[str, Any] = {"font": fnt, "fill": fill}
                 if stroke_width > 0 and stroke_fill is not None:
                     kwargs["stroke_width"] = stroke_width
                     kwargs["stroke_fill"] = stroke_fill
-                draw.text((cur_x, cur_y - lb[1]), seg, **kwargs)
-                sb = draw.textbbox((0, 0), seg, font=self.font)
-                cur_x += max(0.0, float(sb[2] - sb[0]))
+                draw.text((cur_x - sb[0], y_draw), seg, **kwargs)
+                cur_x += sw
             cur_y += line_h + spacing
 
     def _wrap_text(self, dd: ImageDraw.ImageDraw, text: str) -> str:
-        """在竖屏或窄画幅下防止超宽裁切：超过安全宽时智能对半折行。"""
+        """在竖屏或窄画幅下防止超宽裁切：超过安全宽时智能对半折行（不切断 **强调词** 标记）。"""
         max_w = int(self.canvas_w - (150 if self.is_portrait else 180))
-        bbox = dd.textbbox((0, 0), text, font=self.font)
-        if (bbox[2] - bbox[0]) <= max_w or len(text) <= 8 or "\n" in text:
+        tw, _ = self._measure_styled_lines(dd, [text])
+        if tw <= max_w or len(text) <= 8 or "\n" in text:
             return text
+        plain = text.replace("**", "")
         mid = len(text) // 2
         best_pos = mid
-        for delta in range(0, min(5, mid)):
+        for delta in range(0, min(6, mid)):
             for cand in (mid - delta, mid + delta):
                 if 1 <= cand < len(text) - 1 and text[cand] in " ，,、：:；;":
-                    best_pos = cand + 1
-                    break
+                    # 保证切点左侧 ** 数量为偶数，避免拆断强调标记
+                    if text[: cand + 1].count("**") % 2 == 0:
+                        best_pos = cand + 1
+                        break
             else:
                 continue
             break
+        if text[:best_pos].count("**") % 2 != 0:
+            return plain
         return (text[:best_pos].strip() + "\n" + text[best_pos:].strip()).strip()
 
     def render_overlay(self, frame: np.ndarray, text: str | None) -> None:
@@ -660,12 +723,16 @@ class _SubtitleRenderer:
             dd = ImageDraw.Draw(dummy)
             render_text = self._wrap_text(dd, text)
             lines = render_text.split("\n")
-            if "\n" in render_text:
+            if self.accent_font_size > self.font_size or "**" in render_text:
+                tw, th = self._measure_styled_lines(dd, lines, spacing=10)
+            elif "\n" in render_text:
                 bbox = dd.multiline_textbbox((0, 0), render_text, font=self.font, spacing=10, align="center")
+                tw = int(round(bbox[2] - bbox[0]))
+                th = int(round(bbox[3] - bbox[1]))
             else:
                 bbox = dd.textbbox((0, 0), render_text, font=self.font)
-            tw = int(round(bbox[2] - bbox[0]))
-            th = int(round(bbox[3] - bbox[1]))
+                tw = int(round(bbox[2] - bbox[0]))
+                th = int(round(bbox[3] - bbox[1]))
             acc_rgba = (self.accent_rgb[0], self.accent_rgb[1], self.accent_rgb[2], 255)
 
             if self.style in ("cinema", "minimal_low"):
@@ -844,6 +911,9 @@ def _build_subtitle_renderer(cw: int, ch: int, meta: dict[str, Any], aesthetic: 
     raw_yo = sub_cfg.get("y_offset", meta.get("subtitle_y_offset", 0))
     y_offset = int(raw_yo) if raw_yo is not None and str(raw_yo).strip() != "" else 0
     hidden = bool(sub_cfg.get("hidden", meta.get("subtitle_hidden", False)))
+    raw_scale = sub_cfg.get("emphasis_scale", sub_cfg.get("accent_scale", meta.get("subtitle_emphasis_scale", 1.0)))
+    accent_scale = float(raw_scale) if raw_scale is not None and str(raw_scale).strip() != "" else 1.0
+    auto_numbers = bool(sub_cfg.get("auto_numbers", meta.get("subtitle_auto_numbers", False)))
     return _SubtitleRenderer(
         cw,
         ch,
@@ -856,6 +926,8 @@ def _build_subtitle_renderer(cw: int, ch: int, meta: dict[str, Any], aesthetic: 
         accent_rgb=accent_rgb,
         card_rgb=card_rgb,
         ink_rgb=ink_rgb,
+        accent_scale=accent_scale,
+        auto_numbers=auto_numbers,
     )
 
 

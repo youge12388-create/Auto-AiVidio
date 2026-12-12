@@ -453,8 +453,9 @@ def _print_qa_summary(qa_res: dict, *, verbose: bool = False) -> None:
     )
     vm = (qa_res.get("metrics") or {}).get("visual_mix")
     if vm:
+        pm_lbl = str((qa_res.get("metrics") or {}).get("production_mode") or "hybrid_talking_head")
         print(
-            f"  [画面构成] 真人 {vm['person_talking_ratio']:.0%} | 真视频B-roll {vm['real_video_ratio']:.0%} | "
+            f"  [画面构成 | 片型={pm_lbl}] 真人 {vm['person_talking_ratio']:.0%} | 真视频B-roll {vm['real_video_ratio']:.0%} | "
             f"摄影与证据 {vm['photo_or_receipt_ratio']:.0%} | 纯代码 {vm['pure_code_ratio']:.0%} "
             f"(其中网页证据 {vm['receipt_ratio']:.0%})"
         )
@@ -588,6 +589,7 @@ def cmd_preflight(args: argparse.Namespace) -> None:
     qa_res = run_qa_audit(proj, mode="plan", strict=False)
     _print_qa_summary(qa_res, verbose=args.verbose)
 
+    has_motion_err = False
     if not args.no_sheet:
         print("[preflight 3/3 · sheet] 生成全片审片接触表...")
         cs_res = generate_contact_sheet(proj, from_final=False, compact=not args.hd_sheet)
@@ -595,6 +597,15 @@ def cmd_preflight(args: argparse.Namespace) -> None:
             f"  接触表 ({cs_res['slots_count']} 镜): {cs_res['contact_sheet_jpg']}\n"
             f"  交互网页: {cs_res['contact_sheet_html']}"
         )
+        m_audit = cs_res.get("motion_audit") or {}
+        frozen = list(m_audit.get("frozen_scenes") or [])
+        if frozen:
+            has_motion_err = True
+            print(f"  ✗ [静态 PPT 阻断] 开场/主动作画面实测几乎静止 (<0.5% 变化): {', '.join(frozen)}")
+            # 重跑一次极速 plan QA 使 qa_preflight.json 同步写入 attention_motion_alive 阻断结果
+            qa_res = run_qa_audit(proj, mode="plan", strict=False)
+        elif m_audit.get("scenes"):
+            print(f"  ✓ [实帧动态验证] {len(m_audit['scenes'])} 幕开场与主动作均测得真实像素变化")
         as_jpg = proj / "output" / "assets_sheet.jpg"
         if not as_jpg.is_file():
             as_res = generate_assets_sheet(proj)
@@ -606,7 +617,7 @@ def cmd_preflight(args: argparse.Namespace) -> None:
     if getattr(args, "motion_at", None) is not None:
         print("局部动态抽检（原声或静音，不含最终混音）", export_motion_excerpt(proj, args.motion_at))
     has_ledger_err = ls["reuse_violation_count"] > 0 or ls["missing_count"] > 0
-    if args.strict and (has_ledger_err or qa_res["status"] != "pass"):
+    if args.strict and (has_ledger_err or has_motion_err or qa_res["status"] != "pass"):
         sys.exit(2)
 
 
@@ -1765,6 +1776,7 @@ def cmd_script(args: argparse.Namespace) -> None:
             pacing=args.pacing,
             aspect=args.aspect or "16:9",
             editing_style=getattr(args, "editing_style", "") or "",
+            production_mode=getattr(args, "mode", "hybrid_talking_head") or "hybrid_talking_head",
             overwrite=bool(args.overwrite),
         )
         if not res["created"]:
@@ -2376,6 +2388,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_script_init.add_argument("--pacing", default="curated", choices=["curated", "rich", "ultra"], help="节奏档位")
     p_script_init.add_argument("--aspect", default="16:9", help="画幅 16:9 或 9:16")
     p_script_init.add_argument("--editing-style", default="", help="剪辑节奏预设（xiaolin/hetongxue/mediastorm/koubo_pip）")
+    p_script_init.add_argument(
+        "--mode",
+        default="hybrid_talking_head",
+        choices=["hybrid_talking_head", "pure_motion", "cinema_3d", "motion_graphics"],
+        help="片型制作模式（pure_motion/cinema_3d 免除纯代码占比与强制空镜门槛）",
+    )
     p_script_init.add_argument("--overwrite", action="store_true", help="覆盖已存在的 visual_script.json")
     p_script_init.set_defaults(func=cmd_script)
 

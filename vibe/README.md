@@ -8,9 +8,9 @@
 
 ## 3 个核心文件
 
-- `vibe/vibe_kit.js` — 轻量级 3D 与物理积木库（自适应非 1080p 画幅 `VibeKit.W/H`、10 套双极性主题令牌 `VibeKit.TOKENS` / `applyTheme(id, polarity)`、解析阻尼弹簧 `spring()`、手势路径样条 `samplePath()`、真双面 3D 翻牌 `createFlipCardMesh()`、逐字 3D 动态文字 `createKineticText()`、画框媒体/锁帧视频卡与外部 HUD `createFramedMediaCard()`、3D 节点星座图谱 `createNodeGraph()`、液态铬/虹彩/磨砂玻璃 Shader、3D 挤出棱柱条、4 采样 GPU 快门动态模糊、`depthLayer: "auto"` 自动前后景人物夹心分层）。
-- `vibe/stage.html` — 通用多幅面双模舞台（读取 `window.__VIBE_VIEWPORT` 与 URL `?w=&h=`，原生支持 16:9 与 9:16 竖屏）：双击项目内 `preview.html` 可在浏览器 60fps 实时拖动预览；无头渲染模式下按 `window.__vibeRender(t, pass)` 绝对锁帧，数学上 0 掉帧。
-- `vibe.py` — 3 命令极简 CLI（复用本机 Whisper、ONNX 人物抠图、`koubo.framecache` 确定性视频抽帧、RTX WebGL 2.0、NVENC 硬件编码、STFT 降噪、真实 BGM 路由与峰值对齐微音效）。
+- `vibe/vibe_kit.js` — 轻量级 3D 与物理积木库（自适应非 1080p 画幅 `VibeKit.W/H`、自由主题令牌 `applyTheme()`、解析阻尼弹簧 `spring()`、手势路径样条 `samplePath()`、真双面 3D 翻牌 `createFlipCardMesh()`、逐字 3D 动态文字 `createKineticText()`、画框媒体/锁帧视频卡与外部 HUD `createFramedMediaCard()`、3D 节点星座图谱 `createNodeGraph()`、液态铬/虹彩/磨砂玻璃 Shader、3D 挤出棱柱条、4 采样透明快门模糊、`depthLayer: "auto"` 自动前后景人物夹心分层；**Cinema Micro-3D 光学与实体物理管线**：棚拍软箱环境反射 `createStudioEnvMap()`、动态跟随软阴影 `enableStudioShadows()` + `studio.setShadowCenter()`、HDR + `DepthTexture` 32-tap Vogel 螺旋光学浅景深虚化 + 柔光泛光 + ACES Filmic + N 采样线性 HDR 物理快门动态模糊 `studio.configureOptical()`、倒角实体 3D 桌面/窗口/按钮/通知条/文件图标工厂 `VibeKit.Geo.*`、挤压拉伸跳跃物理 + 程序坞连带波浪 + 一镜到底自动跟焦机位 `VibeKit.Physics.*`、以及**词级语音同步控制器 `VibeKit.Speech`**）。
+- `vibe/stage.html` — 通用多幅面双模舞台（读取 `window.__VIBE_VIEWPORT`、`window.__VIBE_SPEECH`、`window.__VIBE_SUBTITLES` 与 URL `?w=&h=&speechData=`，原生支持 16:9 与 9:16 竖屏，内置 `dark_pill` / `light_glass` / `cinema_clean` / `none` 多风格适配字幕）：双击项目内 `preview.html` 可在浏览器 60fps 实时拖动预览；无头渲染模式下按 `window.__vibeRender(t, pass)` 绝对锁帧，数学上 0 掉帧。
+- `vibe.py` — 极简 CLI（`voice` / `analyze` / `preview` / `render`，原生打通 Doubao Seed Audio 1.5 配音、词级语音骨架、本机 Whisper、ONNX 人物抠图、`koubo.framecache` 确定性视频抽帧、RTX WebGL 2.0、NVENC 硬件编码、STFT 降噪、真实 BGM 自动闪避、0ms 峰值对齐微音效与自动归档）。
 
 ## 端到端 5 步人机协同工作流（含双硬停交互闸口）
 
@@ -45,6 +45,24 @@ AI 对照确认后的方案与时间轴，调用 `VibeKit.defineFilm({...})` 编
 .venv\Scripts\python.exe vibe.py render projects/<name> --fps 60 --workers 4 --approved
 ```
 输出 `projects/<name>/output/final.mp4`（1920×1080 @ 60fps，`h264_nvenc` + 降噪人声或直通立体声 BGM + 0ms 采样级微音效）。仅当用户原话明确要求“跳过确认直接渲染出片”时，才允许使用 `--skip-gate`。
+
+## 纯文案配音直通 60fps 电影级 3D（Script-Driven Voiceover 3D）
+
+无需拍摄真人视频原片，直接用文案生成高质量纯人声干声 + 词级语音骨架，驱动 60fps 电影级微缩 3D 动画：
+
+```powershell
+# 1) 一键生成豆包纯人声干声 + 字幕 + 词级语音骨架（零黑屏视频、零无效抠像）
+.venv\Scripts\python.exe vibe.py voice projects/<name> --script projects/<name>/script.md --voice yunzhou --style blogger_sharp
+# 或导入已有外部配音 WAV：
+# .venv\Scripts\python.exe vibe.py analyze projects/<name> --voice "<配音.wav>"
+```
+
+在 `projects/<name>/film.js` 中即可直接调用：
+- `meta`: `{ audioMode: "voice", bgm: "bgm_groove_tech", bgmSilenceRanges: [[10.5, 12.2]], masterProfile: "viral_explainer", subtitleStyle: "light_glass" }`（省略 `subtitles` 或设 `"auto"` 即自动载入 `subtitles.json`）；
+- `ctx.speech.cue(t, "关键词", 0.42, { stiffness: 260, damping: 18 })`：念到该词瞬间确定性触发 3D 镜头/物理动画；
+- `ctx.speech.wordTime("关键词", { snapPause: true })`：读取精确起止秒数（可选提前 120ms 吸进气口停顿）；
+- `ctx.speech.energy(t)`：读取 20Hz 人声能量（`0..1`）驱动 3D 主角说话弹跳、波形或呼吸光效；
+- `subtitleStyle` 支持 `"dark_pill"`（默认深色胶囊）、`"light_glass"`（适合亮调苹果/皮克斯微缩 3D 的瓷白毛玻璃）、`"cinema_clean"`（极简电影无框字）、`"none"` 及自定义对象覆写。
 
 ## Route A：2D 二次元 / 随机虚拟角色模式（零抠图毛边 + 提速 3–4×）
 

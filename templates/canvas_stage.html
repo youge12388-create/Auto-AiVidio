@@ -193,6 +193,15 @@
         svg: KC.svg,
         resolveAsset: KC.resolveAsset,
         prop: KC.prop,
+        camera: (stops) => KC.evalCamera(stops, localT),
+        cameraFrame: KC.cameraFrame,
+        parallax: KC.parallaxLayer,
+        reflow: KC.reflowSplit,
+        stampText: (tokens, opts) => KC.stampText(tokens, localT, opts),
+        rollingNumber: KC.rollingNumber,
+        kineticSubtitle: (opts) => KC.kineticSubtitle({ t, localT, speech }, opts),
+        dialogueStream: (lines, opts) => KC.dialogueStream(lines, localT, opts),
+        progressRail: KC.progressRail,
         getVideoFrame: KC.getStageVideoFrame,
         lottie: KC.lottie,
       },
@@ -304,15 +313,32 @@
     const cmRaw = sc.camera_motion;
     if (!cmRaw || cmRaw === "none") return node;
     const cmObj = typeof cmRaw === "object" ? cmRaw : { kind: String(cmRaw) };
-    const cmKind = String(cmObj.kind || "none").trim().toLowerCase();
+    const cmKind = String(cmObj.kind || (Array.isArray(cmObj.stops) ? "keyframes" : "none")).trim().toLowerCase();
     if (!cmKind || cmKind === "none") return node;
 
     const sStart = Number(sc.start || 0);
     const sDur = Math.max(0.2, Number(sc.end || sStart + 1) - sStart);
-    const u = M.clamp((t - sStart) / sDur, 0, 1);
+    const localT = Math.max(0, t - sStart);
+    const u = M.clamp(localT / sDur, 0, 1);
     const outCubic = M.easeOutCubic(u);
     const inOutCubic = M.easeInOutCubic(u);
+
+    // 1. 多关键帧自由镜头轨道（推进/平摇/页面漫游/透视偏转）
+    if (cmKind === "keyframes" && Array.isArray(cmObj.stops) && cmObj.stops.length && KC.evalCamera) {
+      const cam = KC.evalCamera(cmObj.stops, localT);
+      const camWrap = document.createElement("div");
+      camWrap.className = "koubo-scene-cam koubo-cam-keyframes";
+      camWrap.style.cssText = `position:absolute;inset:0;transform-origin:50% 50%;overflow:hidden;transform:${cam.transform};`;
+      camWrap.appendChild(node);
+      return camWrap;
+    }
+
     let camSc = 1.0;
+    let tx = 0.0;
+    let ty = 0.0;
+    let rot = 0.0;
+    let tiltX = 0.0;
+    let tiltY = 0.0;
 
     if (cmKind === "push_in") {
       const f = Number.isFinite(Number(cmObj.from)) ? Number(cmObj.from) : 0.96;
@@ -331,15 +357,45 @@
       const f = Number.isFinite(Number(cmObj.from)) ? Number(cmObj.from) : 0.98;
       const to = Number.isFinite(Number(cmObj.to)) ? Number(cmObj.to) : 1.13;
       camSc = M.lerp(f, to, inOutCubic);
+    } else if (cmKind === "pan_push" || cmKind === "pan_zoom") {
+      const f = Number.isFinite(Number(cmObj.from)) ? Number(cmObj.from) : 1.0;
+      const to = Number.isFinite(Number(cmObj.to)) ? Number(cmObj.to) : 1.12;
+      const fromXY = Array.isArray(cmObj.from_xy) ? cmObj.from_xy : [0, 0];
+      const toXY = Array.isArray(cmObj.to_xy)
+        ? cmObj.to_xy
+        : [Number(cmObj.dx || -48), Number(cmObj.dy || -18)];
+      camSc = M.lerp(f, to, inOutCubic);
+      tx = M.lerp(Number(fromXY[0] || 0), Number(toXY[0] || 0), inOutCubic);
+      ty = M.lerp(Number(fromXY[1] || 0), Number(toXY[1] || 0), inOutCubic);
+      rot = M.lerp(Number(cmObj.from_rotate || 0), Number(cmObj.to_rotate || cmObj.rotate || 0), inOutCubic);
+    } else if (cmKind === "pull_reveal") {
+      const f = Number.isFinite(Number(cmObj.from)) ? Number(cmObj.from) : 1.18;
+      const to = Number.isFinite(Number(cmObj.to)) ? Number(cmObj.to) : 0.92;
+      camSc = M.lerp(f, to, inOutCubic);
+      tiltX = M.lerp(Number(cmObj.from_tilt_x || 0), Number(cmObj.tilt_x != null ? cmObj.tilt_x : 6), inOutCubic);
+      tiltY = M.lerp(Number(cmObj.from_tilt_y || 0), Number(cmObj.tilt_y != null ? cmObj.tilt_y : -8), inOutCubic);
+    } else if (cmKind === "dolly_drift") {
+      const amp = Number.isFinite(Number(cmObj.amp)) ? Number(cmObj.amp) : 14;
+      camSc = M.lerp(1.01, 1.05, inOutCubic);
+      tx = Math.sin(u * Math.PI) * amp;
+      ty = Math.sin(u * Math.PI * 0.8) * (amp * 0.45);
     }
 
-    if (Math.abs(camSc - 1.0) <= 0.0005) return node;
+    const isIdentity = Math.abs(camSc - 1.0) <= 0.0005 && Math.abs(tx) <= 0.05 && Math.abs(ty) <= 0.05 && Math.abs(rot) <= 0.01 && Math.abs(tiltX) <= 0.01 && Math.abs(tiltY) <= 0.01;
+    if (isIdentity) return node;
     const camWrap = document.createElement("div");
     camWrap.className = "koubo-scene-cam";
     const orig = Array.isArray(cmObj.origin) && cmObj.origin.length === 2
       ? `${(Number(cmObj.origin[0]) * 100).toFixed(1)}% ${(Number(cmObj.origin[1]) * 100).toFixed(1)}%`
       : "50% 50%";
-    camWrap.style.cssText = `position:absolute;inset:0;transform-origin:${orig};overflow:hidden;transform:scale(${camSc.toFixed(4)});`;
+    const parts = [];
+    if (Math.abs(tiltX) > 0.01 || Math.abs(tiltY) > 0.01) parts.push("perspective(1400px)");
+    if (Math.abs(tx) > 0.05 || Math.abs(ty) > 0.05) parts.push(`translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0)`);
+    parts.push(`scale(${camSc.toFixed(4)})`);
+    if (Math.abs(rot) > 0.01) parts.push(`rotate(${rot.toFixed(3)}deg)`);
+    if (Math.abs(tiltX) > 0.01) parts.push(`rotateX(${tiltX.toFixed(3)}deg)`);
+    if (Math.abs(tiltY) > 0.01) parts.push(`rotateY(${tiltY.toFixed(3)}deg)`);
+    camWrap.style.cssText = `position:absolute;inset:0;transform-origin:${orig};overflow:hidden;transform:${parts.join(" ")};`;
     camWrap.appendChild(node);
     return camWrap;
   }

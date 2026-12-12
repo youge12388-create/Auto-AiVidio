@@ -347,6 +347,488 @@
     };
   }
 
+  /* ── 2c. 连续镜头推进、视差层、空间重排与动态排版原语（反 PPT 核心引擎）── */
+  const _EASE_BY_NAME = {
+    linear: (u) => clamp(u, 0, 1),
+    easeOutCubic,
+    easeInCubic,
+    easeInOutCubic,
+    easeOutQuart,
+    easeOutExpo,
+    easeOutBack,
+  };
+
+  function _resolveEase(ease) {
+    if (typeof ease === "function") return ease;
+    if (typeof ease === "string" && _EASE_BY_NAME[ease]) return _EASE_BY_NAME[ease];
+    return easeInOutCubic;
+  }
+
+  function _normalizeCamStop(raw) {
+    const o = raw && typeof raw === "object" ? raw : {};
+    const zoom = Number.isFinite(Number(o.zoom)) ? Math.max(0.2, Number(o.zoom)) : 1.0;
+    let x = Number.isFinite(Number(o.x)) ? Number(o.x) : 0;
+    let y = Number.isFinite(Number(o.y)) ? Number(o.y) : 0;
+    // 若提供焦点坐标 focusX/focusY（0..1 归一化或像素），自动计算将焦点推至画面中心的镜头平移
+    if (o.focusX != null || o.focusY != null) {
+      const fxRaw = o.focusX != null ? Number(o.focusX) : 0.5;
+      const fyRaw = o.focusY != null ? Number(o.focusY) : 0.5;
+      const fx = Math.abs(fxRaw) <= 1.05 ? fxRaw * _stageW : fxRaw;
+      const fy = Math.abs(fyRaw) <= 1.05 ? fyRaw * _stageH : fyRaw;
+      x += (_stageW * 0.5 - fx) * zoom;
+      y += (_stageH * 0.5 - fy) * zoom;
+    }
+    return {
+      t: Number(o.t || 0),
+      x,
+      y,
+      zoom,
+      rotate: Number(o.rotate || 0),
+      tiltX: Number(o.tiltX || 0),
+      tiltY: Number(o.tiltY || 0),
+      perspective: Number(o.perspective || 1400),
+      ease: o.ease || "easeInOutCubic",
+    };
+  }
+
+  /**
+   * 多关键帧确定性镜头轨道（支持推进、拉远、平摇、页面漫游与 2.5D 透视偏转）
+   */
+  function evalCamera(stops, localT) {
+    const arr = Array.isArray(stops) && stops.length
+      ? stops.map(_normalizeCamStop).sort((a, b) => a.t - b.t)
+      : [_normalizeCamStop({ t: 0 })];
+    const t = Number(localT || 0);
+    let a = arr[0];
+    let b = arr[arr.length - 1];
+    if (t <= arr[0].t) {
+      b = arr[0];
+    } else if (t >= arr[arr.length - 1].t) {
+      a = arr[arr.length - 1];
+    } else {
+      for (let i = 0; i < arr.length - 1; i++) {
+        if (t >= arr[i].t && t <= arr[i + 1].t) {
+          a = arr[i];
+          b = arr[i + 1];
+          break;
+        }
+      }
+    }
+    const dt = b.t - a.t;
+    const rawU = dt > 1e-6 ? clamp((t - a.t) / dt, 0, 1) : 1;
+    const u = _resolveEase(b.ease)(rawU);
+    const x = lerp(a.x, b.x, u);
+    const y = lerp(a.y, b.y, u);
+    const zoom = lerp(a.zoom, b.zoom, u);
+    const rotate = lerp(a.rotate, b.rotate, u);
+    const tiltX = lerp(a.tiltX, b.tiltX, u);
+    const tiltY = lerp(a.tiltY, b.tiltY, u);
+    const perspective = lerp(a.perspective, b.perspective, u);
+    const parts = [];
+    if (Math.abs(tiltX) > 1e-3 || Math.abs(tiltY) > 1e-3) {
+      parts.push(`perspective(${perspective.toFixed(0)}px)`);
+    }
+    parts.push(`translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0)`);
+    parts.push(`scale(${zoom.toFixed(4)})`);
+    if (Math.abs(rotate) > 1e-3) parts.push(`rotate(${rotate.toFixed(3)}deg)`);
+    if (Math.abs(tiltX) > 1e-3) parts.push(`rotateX(${tiltX.toFixed(3)}deg)`);
+    if (Math.abs(tiltY) > 1e-3) parts.push(`rotateY(${tiltY.toFixed(3)}deg)`);
+    const transform = parts.join(" ");
+    return {
+      x,
+      y,
+      zoom,
+      rotate,
+      tiltX,
+      tiltY,
+      perspective,
+      transform,
+      style: {
+        position: "absolute",
+        inset: "0",
+        transformOrigin: "50% 50%",
+        transform,
+      },
+    };
+  }
+
+  /**
+   * 镜头容器：直接包裹子节点并应用多关键帧镜头轨道
+   */
+  function cameraFrame(camOrStops, attrsOrT, ...rest) {
+    let cam = camOrStops;
+    let attrs = {};
+    let children = rest;
+    if (Array.isArray(camOrStops)) {
+      cam = evalCamera(camOrStops, Number(attrsOrT || 0));
+      if (rest.length && rest[0] && typeof rest[0] === "object" && !(rest[0] instanceof Node) && !Array.isArray(rest[0])) {
+        attrs = rest[0];
+        children = rest.slice(1);
+      }
+    } else if (attrsOrT && typeof attrsOrT === "object" && !(attrsOrT instanceof Node) && !Array.isArray(attrsOrT)) {
+      attrs = attrsOrT;
+    } else if (attrsOrT != null) {
+      children = [attrsOrT, ...rest];
+    }
+    const mergedStyle = Object.assign({}, cam && cam.style ? cam.style : { position: "absolute", inset: "0" }, attrs.style || {});
+    return el("div", Object.assign({}, attrs, { style: mergedStyle }), ...children);
+  }
+
+  /**
+   * 多速层间视差容器：depth < 1 为远景慢移层，depth = 1 为主体层，depth > 1 为前景快移层
+   */
+  function parallaxLayer(depth, camState, attrs, ...children) {
+    const d = Number.isFinite(Number(depth)) ? Number(depth) : 1.0;
+    const cam = camState && typeof camState === "object" ? camState : { x: 0, y: 0, zoom: 1 };
+    const delta = d - 1.0;
+    const dx = delta * Number(cam.x || 0) * 0.55;
+    const dy = delta * Number(cam.y || 0) * 0.55;
+    const sc = 1.0 + delta * (Number(cam.zoom || 1) - 1.0) * 0.35;
+    const a = attrs && typeof attrs === "object" && !(attrs instanceof Node) ? attrs : {};
+    const kids = attrs instanceof Node || typeof attrs === "string" ? [attrs, ...children] : children;
+    const baseStyle = {
+      position: "absolute",
+      inset: "0",
+      transformOrigin: "50% 50%",
+      transform: `translate3d(${dx.toFixed(2)}px, ${dy.toFixed(2)}px, 0) scale(${sc.toFixed(4)})`,
+    };
+    return el("div", Object.assign({}, a, { style: Object.assign(baseStyle, a.style || {}) }), ...kids);
+  }
+
+  /**
+   * 舞台内空间重排（如 V13 开场：主主体平滑左移缩小让位，右侧滑入新证据卡片，避免生硬切 PPT）
+   */
+  function reflowSplit(progress, opts) {
+    const o = opts || {};
+    const k = clamp(Number(progress || 0), 0, 1);
+    const eased = _resolveEase(o.ease || "easeOutCubic")(k);
+    const shiftX = Number.isFinite(Number(o.shiftX)) ? Number(o.shiftX) : -24;
+    const shiftY = Number.isFinite(Number(o.shiftY)) ? Number(o.shiftY) : 0;
+    const heroScale = Number.isFinite(Number(o.heroScale)) ? Number(o.heroScale) : 0.78;
+    const incomingFromX = Number.isFinite(Number(o.incomingFromX)) ? Number(o.incomingFromX) : 140;
+    const incomingScaleFrom = Number.isFinite(Number(o.incomingScaleFrom)) ? Number(o.incomingScaleFrom) : 0.94;
+    return {
+      k: eased,
+      heroStyle: {
+        transformOrigin: "50% 50%",
+        transform: `translate3d(${(shiftX * eased).toFixed(2)}%, ${(shiftY * eased).toFixed(2)}%, 0) scale(${lerp(1.0, heroScale, eased).toFixed(4)})`,
+      },
+      incomingStyle: {
+        opacity: clamp(eased * 1.15, 0, 1).toFixed(3),
+        transformOrigin: "50% 50%",
+        transform: `translate3d(${((1 - eased) * incomingFromX).toFixed(2)}px, 0, 0) scale(${lerp(incomingScaleFrom, 1.0, eased).toFixed(4)})`,
+      },
+    };
+  }
+
+  /**
+   * 30fps 实测盖章砸落动态字（Stamp-Drop Spring：高位放大砸入 + 阻尼过冲 + 关键词撞色与语素气口）
+   */
+  function stampText(tokens, localT, opts) {
+    const o = opts || {};
+    const items = Array.isArray(tokens) ? tokens : [tokens];
+    const startAt = Number(o.startAt != null ? o.startAt : 0);
+    const staggerSec = Number(o.staggerSec != null ? o.staggerSec : 0.085);
+    const dropPx = Number(o.dropPx != null ? o.dropPx : 96);
+    const startScale = Number(o.startScale != null ? o.startScale : 1.28);
+    const accentScale = Number(o.accentScale != null ? o.accentScale : 1.14);
+    const accentColor = o.accentColor || "#D6C2FF";
+    const baseColor = o.color || "inherit";
+    const gap = o.gap != null ? (typeof o.gap === "number" ? `${o.gap}px` : String(o.gap)) : "0.14em";
+    const containerStyle = Object.assign({
+      display: "inline-flex",
+      flexWrap: "wrap",
+      alignItems: "baseline",
+      justifyContent: "center",
+      gap,
+      fontSize: o.fontSize != null ? (typeof o.fontSize === "number" ? `${o.fontSize}px` : String(o.fontSize)) : undefined,
+      fontWeight: o.fontWeight != null ? String(o.fontWeight) : "800",
+      lineHeight: o.lineHeight != null ? String(o.lineHeight) : "1.12",
+      color: baseColor,
+    }, o.style || {});
+
+    let cursorT = startAt;
+    const nodes = [];
+    for (let i = 0; i < items.length; i++) {
+      const raw = items[i];
+      const tok = (raw && typeof raw === "object") ? raw : { text: String(raw == null ? "" : raw) };
+      if (tok.pauseBefore) cursorT += Number(tok.pauseBefore);
+      const tokenT = tok.at != null ? Number(tok.at) : cursorT;
+      cursorT = tokenT + (tok.stepAfter != null ? Number(tok.stepAfter) : staggerSec);
+
+      let sp;
+      let op;
+      if (o.progressOverride != null) {
+        sp = clamp(Number(o.progressOverride), 0, 1.2);
+        op = clamp(Number(o.progressOverride) * 1.4, 0, 1);
+      } else {
+        const dt = Number(localT || 0) - tokenT;
+        if (dt <= 0) {
+          sp = 0;
+          op = 0;
+        } else {
+          sp = spring(dt, { stiffness: Number(o.stiffness || 280), damping: Number(o.damping || 16), mass: Number(o.mass || 0.85) });
+          op = clamp(dt / 0.08, 0, 1);
+        }
+      }
+      const isAcc = Boolean(tok.accent);
+      const targetScale = Number(tok.scale != null ? tok.scale : (isAcc ? accentScale : 1.0));
+      const curScale = lerp(startScale * targetScale, targetScale, sp);
+      const curY = (1 - sp) * -dropPx;
+      // 防止放大的关键词/数字与相邻字元发生视觉重叠，自动补水平呼吸留白
+      const extraPadEm = targetScale > 1.0 ? ((targetScale - 1.0) * 0.42).toFixed(3) + "em" : "0";
+      nodes.push(el("span", {
+        className: isAcc ? "koubo-stamp-token is-accent" : "koubo-stamp-token",
+        style: {
+          display: "inline-block",
+          marginLeft: extraPadEm,
+          marginRight: extraPadEm,
+          opacity: op.toFixed(3),
+          color: tok.color || (isAcc ? accentColor : undefined),
+          fontSize: tok.fontSize != null ? (typeof tok.fontSize === "number" ? `${tok.fontSize}px` : String(tok.fontSize)) : undefined,
+          transformOrigin: "50% 65%",
+          transform: `translate3d(0, ${curY.toFixed(2)}px, 0) scale(${curScale.toFixed(4)})`,
+        },
+      }, String(tok.text || "")));
+    }
+    return el("div", { className: o.className || "koubo-stamp-text", style: containerStyle }, ...nodes);
+  }
+
+  /**
+   * 滚停数字组件（tabular-nums + easeOutQuart + 落稳微弹）
+   */
+  function rollingNumber(fromVal, toVal, progress, opts) {
+    const o = opts || {};
+    const rawP = clamp(Number(progress || 0), 0, 1);
+    const eased = _resolveEase(o.ease || "easeOutQuart")(rawP);
+    const val = lerp(Number(fromVal || 0), Number(toVal || 0), eased);
+    const decimals = Math.max(0, Number(o.decimals || 0));
+    const fixed = decimals > 0 ? val.toFixed(decimals) : String(Math.round(val));
+    let formatted = fixed;
+    if (o.comma !== false) {
+      const parts = fixed.split(".");
+      parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+      formatted = parts.join(".");
+    }
+    const text = `${o.prefix || ""}${formatted}${o.suffix || ""}`;
+    if (o.asString) return text;
+    const settlePulse = rawP > 0.86 ? 1 + Math.sin(clamp((rawP - 0.86) / 0.14, 0, 1) * Math.PI) * Number(o.settlePop || 0.05) : 1;
+    return el("span", {
+      className: o.className || "koubo-rolling-number",
+      style: Object.assign({
+        display: "inline-block",
+        fontVariantNumeric: "tabular-nums",
+        transform: `scale(${settlePulse.toFixed(4)})`,
+      }, o.style || {}),
+    }, text);
+  }
+
+  /**
+   * 声画联动动态字幕/重点词高亮（直接读 ctx.speech.words，随人声实时缩放提亮当前出口词与数字）
+   */
+  function kineticSubtitle(ctx, opts) {
+    const o = opts || {};
+    const words = (ctx && ctx.speech && Array.isArray(ctx.speech.words)) ? ctx.speech.words : [];
+    const t = Number(ctx && ctx.t != null ? ctx.t : 0);
+    const emphSet = new Set((Array.isArray(o.emphasisWords) ? o.emphasisWords : []).map((w) => _normCueKey(w)));
+    const accentColor = o.accentColor || "#FACC15";
+    const activeScale = Number(o.activeScale != null ? o.activeScale : 1.18);
+    const emphScale = Number(o.emphasisScale != null ? o.emphasisScale : 1.24);
+    const autoNumbers = o.autoNumbers !== false;
+    const baseColor = o.color || "#F8FAFC";
+    const dimmedColor = o.dimmedColor || "rgba(248,250,252,0.52)";
+    const children = [];
+
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i];
+      const ws = Number(w.s || 0);
+      const we = Number(w.e || ws + 0.2);
+      const txt = String(w.w || "");
+      const nk = _normCueKey(txt);
+      const isSpoken = t >= ws - 0.02;
+      const isCurrent = t >= ws - 0.02 && t <= we + 0.08;
+      const isEmph = emphSet.has(nk) || (autoNumbers && /\d/.test(txt));
+      const dt = t - ws;
+      const pop = dt > 0 ? spring(dt, { stiffness: 320, damping: 18, mass: 0.75 }) : 0;
+      let sc = 1.0;
+      if (isCurrent) {
+        sc = lerp(1.0, isEmph ? emphScale : activeScale, clamp(pop, 0, 1.15));
+      } else if (isSpoken && isEmph) {
+        sc = lerp(1.0, Math.min(emphScale, 1.14), clamp(pop, 0, 1));
+      }
+      const col = isCurrent || (isSpoken && isEmph) ? accentColor : (isSpoken ? baseColor : dimmedColor);
+      children.push(el("span", {
+        className: `koubo-ks-word${isCurrent ? " is-active" : ""}${isEmph ? " is-emph" : ""}`,
+        style: {
+          display: "inline-block",
+          color: col,
+          fontWeight: (isCurrent || isEmph) ? "900" : "700",
+          transformOrigin: "50% 70%",
+          transform: `scale(${sc.toFixed(4)})`,
+          marginRight: o.wordGap || "0.06em",
+        },
+      }, txt));
+    }
+
+    return el("div", {
+      className: o.className || "koubo-kinetic-subtitle",
+      style: Object.assign({
+        display: "inline-flex",
+        flexWrap: "wrap",
+        alignItems: "baseline",
+        justifyContent: "center",
+        fontSize: o.fontSize != null ? (typeof o.fontSize === "number" ? `${o.fontSize}px` : String(o.fontSize)) : "52px",
+        lineHeight: "1.28",
+      }, o.style || {}),
+    }, ...children);
+  }
+
+  /**
+   * 对话流上推退暗组件（如 V08 开场：新句在中心打出，历史句自动平滑上移降透明度形成视觉记忆链）
+   */
+  function dialogueStream(lines, localT, opts) {
+    const o = opts || {};
+    const list = Array.isArray(lines) ? lines : [];
+    const t = Number(localT || 0);
+    const stepY = Number(o.stepY != null ? o.stepY : 78);
+    const dimOpacity = Number(o.dimOpacity != null ? o.dimOpacity : 0.28);
+    const dimScale = Number(o.dimScale != null ? o.dimScale : 0.86);
+    const cursorColor = o.cursorColor || "#E86A42";
+    const accentColor = o.accentColor || "#E86A42";
+
+    let activeIdx = -1;
+    for (let i = 0; i < list.length; i++) {
+      if (t >= Number(list[i].at || 0)) activeIdx = i;
+    }
+    const items = [];
+    for (let i = 0; i <= activeIdx; i++) {
+      const ln = list[i];
+      const dt = Math.max(0, t - Number(ln.at || 0));
+      const dur = Math.max(0.15, Number(ln.dur || 0.7));
+      const text = String(ln.text || "");
+      const charCount = i < activeIdx ? text.length : Math.max(1, Math.min(text.length, Math.floor(clamp(dt / dur, 0, 1) * text.length) + 1));
+      const shown = text.slice(0, charCount);
+      const age = activeIdx - i;
+      const shiftProg = age === 0 ? 0 : easeOutCubic(clamp((t - Number(list[activeIdx].at || 0)) / 0.28, 0, 1));
+      const visualAge = age === 0 ? 0 : (age - 1) + shiftProg;
+      const y = -visualAge * stepY;
+      const op = age === 0 ? 1.0 : lerp(1.0, Math.max(0.08, dimOpacity / Math.max(1, age * 0.7)), shiftProg);
+      const sc = age === 0 ? 1.0 : lerp(1.0, dimScale, shiftProg);
+      const acc = String(ln.accentWord || "");
+      let contentNodes;
+      if (acc && shown.includes(acc)) {
+        const idxA = shown.indexOf(acc);
+        contentNodes = [
+          shown.slice(0, idxA),
+          el("span", { style: { color: ln.accentColor || accentColor, fontWeight: "800" } }, acc),
+          shown.slice(idxA + acc.length),
+        ];
+      } else {
+        contentNodes = [shown];
+      }
+      if (i === activeIdx && o.showCursor !== false) {
+        contentNodes.push(el("span", {
+          style: {
+            display: "inline-block",
+            width: "0.45em",
+            height: "0.95em",
+            marginLeft: "6px",
+            verticalAlign: "-0.12em",
+            background: cursorColor,
+            opacity: (Math.floor(t * 4) % 2 === 0 || charCount < text.length) ? "1" : "0.25",
+          },
+        }));
+      }
+      items.push(el("div", {
+        className: `koubo-dialogue-line${age === 0 ? " is-active" : " is-past"}`,
+        style: {
+          position: "absolute",
+          left: "0",
+          right: "0",
+          top: "50%",
+          textAlign: "center",
+          opacity: op.toFixed(3),
+          transform: `translate3d(0, calc(-50% + ${y.toFixed(1)}px), 0) scale(${sc.toFixed(4)})`,
+          whiteSpace: "nowrap",
+        },
+      }, ...contentNodes));
+    }
+    return el("div", {
+      className: o.className || "koubo-dialogue-stream",
+      style: Object.assign({
+        position: "relative",
+        width: "100%",
+        height: o.height || "320px",
+        fontSize: o.fontSize != null ? (typeof o.fontSize === "number" ? `${o.fontSize}px` : String(o.fontSize)) : "48px",
+        fontWeight: "700",
+        color: o.color || "#F4F4F5",
+      }, o.style || {}),
+    }, ...items);
+  }
+
+  /**
+   * 跨幕常驻进度锚点条（如 V13 顶部 4 步累计账单条 / V09 任务清单进度，制造持续未闭合悬念）
+   */
+  function progressRail(steps, activeIndex, opts) {
+    const o = opts || {};
+    const list = Array.isArray(steps) ? steps : [];
+    const active = Number(activeIndex != null ? activeIndex : 0);
+    const activeBg = o.activeBg || "#18181B";
+    const activeColor = o.activeColor || "#FFFFFF";
+    const idleBg = o.idleBg || "rgba(148,163,184,0.16)";
+    const idleColor = o.idleColor || "rgba(148,163,184,0.85)";
+    const accentColor = o.accentColor || "#A78BFA";
+    const pills = list.map((st, idx) => {
+      const obj = (st && typeof st === "object") ? st : { label: String(st || "") };
+      const isDone = idx < active;
+      const isCur = idx === active;
+      const num = obj.num || String(idx + 1).padStart(2, "0");
+      return el("div", {
+        className: `koubo-rail-step${isCur ? " is-active" : (isDone ? " is-done" : "")}`,
+        style: {
+          display: "inline-flex",
+          alignItems: "center",
+          gap: "8px",
+          padding: "7px 14px",
+          borderRadius: "999px",
+          fontSize: o.fontSize || "18px",
+          fontWeight: isCur ? "800" : "600",
+          background: isCur ? activeBg : idleBg,
+          color: isCur ? activeColor : idleColor,
+          border: isCur ? `1px solid ${accentColor}` : "1px solid transparent",
+        },
+      },
+        el("span", { style: { color: (isCur || isDone) ? accentColor : idleColor, fontWeight: "800" } }, isDone ? "✓" : num),
+        el("span", null, String(obj.label || "")),
+        obj.value != null ? el("span", { style: { color: isCur ? accentColor : idleColor, fontVariantNumeric: "tabular-nums" } }, String(obj.value)) : null,
+      );
+    });
+    if (o.totalLabel != null) {
+      pills.push(el("div", {
+        className: "koubo-rail-total",
+        style: {
+          marginLeft: "8px",
+          padding: "7px 16px",
+          borderRadius: "999px",
+          fontSize: o.fontSize || "18px",
+          fontWeight: "900",
+          color: accentColor,
+          background: activeBg,
+          fontVariantNumeric: "tabular-nums",
+        },
+      }, String(o.totalLabel)));
+    }
+    return el("div", {
+      className: o.className || "koubo-progress-rail",
+      style: Object.assign({
+        display: "inline-flex",
+        alignItems: "center",
+        flexWrap: "wrap",
+        gap: "10px",
+      }, o.style || {}),
+    }, ...pills);
+  }
+
   /* ── 3. 轻量 DOM / SVG 构造助手 ─────────────────────────────────── */
   function el(tag, attrs, ...children) {
     const node = document.createElement(tag);
@@ -533,6 +1015,15 @@
     getCueTime,
     evalCue,
     beat,
+    evalCamera,
+    cameraFrame,
+    parallaxLayer,
+    reflowSplit,
+    stampText,
+    rollingNumber,
+    kineticSubtitle,
+    dialogueStream,
+    progressRail,
     lottie: renderLottie,
   };
 

@@ -103,6 +103,133 @@ def _estimate_duration(proj: Path, storyboard: dict[str, Any]) -> float:
     return max(5.0, max_t)
 
 
+def _load_project_storyboard_for_sound(proj: Path) -> tuple[dict[str, Any], bool]:
+    """加载分镜用于画后声音精修；若为 Vibe 3D/卡点项目（无 storyboard.json），自动从 Vibe 清单/时间线/画面稿桥接。"""
+    sb_path = proj / "storyboard.json"
+    if sb_path.is_file():
+        return json.loads(sb_path.read_text(encoding="utf-8")), False
+
+    manifest_path = proj / "output" / "vibe_audio_manifest.json"
+    tl_path = proj / "timeline.json"
+    film_path = proj / "film.js"
+    if not (manifest_path.is_file() or tl_path.is_file() or film_path.is_file()):
+        raise FileNotFoundError(f"未找到分镜文件: {sb_path}")
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
+    timeline = json.loads(tl_path.read_text(encoding="utf-8")) if tl_path.is_file() else {}
+    vs_path = proj / "visual_script.json"
+    vs = json.loads(vs_path.read_text(encoding="utf-8")) if vs_path.is_file() else {}
+
+    duration = float(manifest.get("duration") or timeline.get("duration") or 15.0)
+    vibe_meta = manifest.get("meta") if isinstance(manifest.get("meta"), dict) else {}
+    audio_mode = str(
+        vibe_meta.get("audioMode")
+        or manifest.get("audio_mode")
+        or timeline.get("audio_mode")
+        or ("voice" if (proj / "voice_master.wav").is_file() else "bgm_direct")
+    ).strip().lower()
+    raw_sfx = manifest.get("sfx") if isinstance(manifest.get("sfx"), list) else []
+    sound_actions = vibe_meta.get("soundActions") if isinstance(vibe_meta.get("soundActions"), list) else []
+
+    sfx_cues: list[dict[str, Any]] = []
+    for c in raw_sfx:
+        if not isinstance(c, dict):
+            continue
+        item = dict(c)
+        if "name" not in item and "sfx" in item:
+            item["name"] = item["sfx"]
+        sfx_cues.append(item)
+
+    scenes: list[dict[str, Any]] = []
+    sk_path = proj / "output" / "speech_skeleton.json"
+    skeleton = json.loads(sk_path.read_text(encoding="utf-8")) if sk_path.is_file() else {}
+    if isinstance(vs.get("shots"), list) and vs["shots"]:
+        for idx, sh in enumerate(vs["shots"], start=1):
+            if not isinstance(sh, dict):
+                continue
+            scenes.append({
+                "id": str(sh.get("id") or f"s{idx:02d}"),
+                "start": float(sh.get("start", 0.0)),
+                "end": float(sh.get("end", duration)),
+                "said": str(sh.get("said") or ""),
+                "visual_vision": str(sh.get("visual_vision") or ""),
+                "camera_and_lighting": str(sh.get("camera_and_lighting") or ""),
+                "lexicon_refs": sh.get("lexicon_refs") or [],
+                "speech_cues": sh.get("speech_cues") or [],
+                "no_edit": bool(sh.get("no_edit")),
+            })
+    elif isinstance(skeleton.get("lines"), list) and skeleton["lines"]:
+        for idx, ln in enumerate(skeleton["lines"], start=1):
+            if not isinstance(ln, dict):
+                continue
+            ls = float(ln.get("start", 0.0))
+            le = float(ln.get("end", ls + 1.0))
+            line_actions = [
+                {
+                    "id": f"act_{i + 1}",
+                    "at_word": str(a.get("action") or a.get("name") or f"action_{i + 1}"),
+                    "t": round((float(a.get("start", 0.0)) + float(a.get("end", 0.0))) * 0.5, 3),
+                    "action": f"{a.get('action', '')} ({a.get('name', '')}) [{a.get('start', 0)}-{a.get('end', 0)}s]",
+                }
+                for i, a in enumerate(sound_actions)
+                if isinstance(a, dict) and ls - 0.2 <= float(a.get("start", 0.0)) <= le + 0.2
+            ]
+            scenes.append({
+                "id": f"line_{idx:02d}",
+                "start": ls,
+                "end": le,
+                "said": str(ln.get("text") or ""),
+                "visual_vision": f"Vibe 3D 配音舞台（audioMode={audio_mode}）",
+                "speech_cues": line_actions,
+            })
+    else:
+        action_cues = [
+            {
+                "id": f"act_{i + 1}",
+                "at_word": str(a.get("action") or a.get("name") or f"action_{i + 1}"),
+                "t": round((float(a.get("start", 0.0)) + float(a.get("end", 0.0))) * 0.5, 3),
+                "action": f"{a.get('action', '')} ({a.get('name', '')}) [{a.get('start', 0)}-{a.get('end', 0)}s]",
+            }
+            for i, a in enumerate(sound_actions)
+            if isinstance(a, dict)
+        ]
+        scenes.append({
+            "id": "vibe_stage",
+            "start": 0.0,
+            "end": duration,
+            "said": "",
+            "visual_vision": f"Vibe 3D 舞台（audioMode={audio_mode}）",
+            "speech_cues": action_cues,
+        })
+
+    bgm_raw = str(vibe_meta.get("bgm") or "clean_minimal").strip()
+    bgm_enabled = bgm_raw.lower() != "none"
+    bgm_style = (bgm_raw[4:] if bgm_raw.lower().startswith("bgm_") else bgm_raw) if bgm_enabled else "clean_minimal"
+    default_profile = "music_showcase" if audio_mode == "bgm_direct" else "viral_explainer"
+    master_profile = str(vibe_meta.get("masterProfile") or default_profile).lower().strip()
+
+    synth = {
+        "meta": {
+            "duration": duration,
+            "no_presenter": not bool(manifest.get("has_video", False)),
+            "engine": "vibe",
+            "production_mode": "cinema_3d",
+            "audio_mode": audio_mode,
+            "sound_actions": sound_actions,
+            "vibe_meta": vibe_meta,
+        },
+        "scenes": scenes,
+        "audio": {
+            "bgm_style": bgm_style,
+            "bgm_enabled": bgm_enabled,
+            "master_profile": master_profile,
+            "sfx_policy": "curated",
+            "sfx_cues": sfx_cues,
+        },
+    }
+    return synth, True
+
+
 def _resolve_voice_source(proj: Path) -> Path | None:
     for cand in (proj / "voice_master.wav", proj / "cut.mp4"):
         if cand.is_file():
@@ -246,11 +373,7 @@ def build_sound_brief(
 ) -> dict[str, Any]:
     """基于已定型的画面分镜与精确动作时间点，生成画后 Sound Skill 声音勘测单。"""
     proj = Path(project_dir).resolve()
-    sb_path = proj / "storyboard.json"
-    if not sb_path.is_file():
-        raise FileNotFoundError(f"未找到分镜文件: {sb_path}")
-
-    storyboard = json.loads(sb_path.read_text(encoding="utf-8"))
+    storyboard, is_vibe = _load_project_storyboard_for_sound(proj)
     duration = _estimate_duration(proj, storyboard)
     audio_cfg = storyboard.get("audio") or {}
     meta = storyboard.get("meta") or {}
@@ -391,11 +514,12 @@ def build_sound_brief(
         or "viral_explainer"
     ).lower().strip()
     bgm_style = str(audio_cfg.get("bgm_style") or "clean_minimal").strip()
-    contact_sheet = proj / "output" / "contact_sheet.jpg"
+    contact_sheet = proj / "output" / ("preview_sheet.jpg" if is_vibe else "contact_sheet.jpg")
 
     brief: dict[str, Any] = {
         "version": 1,
         "project": proj.name,
+        "engine": "vibe" if is_vibe else "koubo",
         "duration": round(duration, 3),
         "contact_sheet_ready": contact_sheet.is_file(),
         "contact_sheet_path": str(contact_sheet) if contact_sheet.is_file() else "",
@@ -549,10 +673,7 @@ def apply_sound_pass(
 
     proj = Path(project_dir).resolve()
     sb_path = proj / "storyboard.json"
-    if not sb_path.is_file():
-        raise FileNotFoundError(f"未找到分镜文件: {sb_path}")
-
-    storyboard = json.loads(sb_path.read_text(encoding="utf-8"))
+    storyboard, is_vibe = _load_project_storyboard_for_sound(proj)
     duration = _estimate_duration(proj, storyboard)
 
     # 1. 判断是否需要调用 Sound Skill 联网/多源自动补齐（本地优先，有 sfx_query/缺失槽位或 bespoke=True 才触发检索）
@@ -585,7 +706,7 @@ def apply_sound_pass(
                 break
 
     autofill_report: dict[str, Any] | None = None
-    if unresolved_before or missing_real_slots or bespoke:
+    if (not is_vibe) and (unresolved_before or missing_real_slots or bespoke):
         autofill_report = autofill_project_sfx(
             proj,
             sources=sources,
@@ -612,21 +733,44 @@ def apply_sound_pass(
     # 3. 快速生成全片预混音（仅需数秒，提前解锁真实 EBU R128 实测与局部带声试听）
     preview_mix_path: Path | None = None
     ebur128_metrics: dict[str, Any] = {}
-    voice_src = _resolve_voice_source(proj)
-    if render_preview_mix and not dry_run and voice_src is not None:
-        out_mix = proj / "output" / "mixed_audio_preview.wav"
-        out_mix.parent.mkdir(parents=True, exist_ok=True)
-        mix_res = render_mixed_audio(
-            voice_src,
-            storyboard,
-            out_mix,
-            duration=duration,
-            export_stems=False,
-            project_dir=proj,
+    out_mix = proj / "output" / "mixed_audio_preview.wav"
+    if is_vibe:
+        need_vibe_mix = render_preview_mix and (not dry_run) and (
+            (not out_mix.is_file())
+            or ((proj / "output" / "vibe_audio_manifest.json").is_file() and out_mix.stat().st_mtime < (proj / "output" / "vibe_audio_manifest.json").stat().st_mtime)
         )
+        if need_vibe_mix:
+            try:
+                import importlib.util
+                vibe_py = Path(__file__).resolve().parents[2] / "vibe.py"
+                if vibe_py.is_file():
+                    spec = importlib.util.spec_from_file_location("_koubo_vibe_bridge", str(vibe_py))
+                    if spec and spec.loader:
+                        vmod = importlib.util.module_from_spec(spec)
+                        spec.loader.exec_module(vmod)
+                        v_meta = (storyboard.get("meta") or {}).get("vibe_meta") or {}
+                        v_sfx = (storyboard.get("audio") or {}).get("sfx_cues") or []
+                        vmod._render_audio_master(proj / "input.mp4", duration, v_meta, v_sfx, out_mix, proj=proj)
+            except Exception:
+                pass
         if out_mix.is_file():
             preview_mix_path = out_mix
-            ebur128_metrics = mix_res.get("ebur128") or measure_ebur128(out_mix)
+            ebur128_metrics = measure_ebur128(out_mix)
+    else:
+        voice_src = _resolve_voice_source(proj)
+        if render_preview_mix and not dry_run and voice_src is not None:
+            out_mix.parent.mkdir(parents=True, exist_ok=True)
+            mix_res = render_mixed_audio(
+                voice_src,
+                storyboard,
+                out_mix,
+                duration=duration,
+                export_stems=False,
+                project_dir=proj,
+            )
+            if out_mix.is_file():
+                preview_mix_path = out_mix
+                ebur128_metrics = mix_res.get("ebur128") or measure_ebur128(out_mix)
 
     # 4. 构建 SFX 事件与留白统计
     audio_cfg = dict(storyboard.get("audio") or {})
@@ -691,8 +835,13 @@ def apply_sound_pass(
     })
 
     if not dry_run:
-        storyboard["audio"] = {**audio_cfg, "sound_pass": provisional_state}
-        sb_path.write_text(json.dumps(storyboard, ensure_ascii=False, indent=2), encoding="utf-8")
+        if is_vibe:
+            vibe_sp = proj / "output" / "vibe_sound_pass.json"
+            vibe_sp.parent.mkdir(parents=True, exist_ok=True)
+            vibe_sp.write_text(json.dumps(provisional_state, ensure_ascii=False, indent=2), encoding="utf-8")
+        else:
+            storyboard["audio"] = {**audio_cfg, "sound_pass": provisional_state}
+            sb_path.write_text(json.dumps(storyboard, ensure_ascii=False, indent=2), encoding="utf-8")
 
     report: dict[str, Any] = {
         "project": proj.name,

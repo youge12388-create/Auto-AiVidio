@@ -1393,6 +1393,73 @@ class HybridEngineTest(unittest.TestCase):
         self.assertEqual(frames[1].shape, (360, 640, 3))
         self.assertGreater(float(np.mean(np.abs(frames[2].astype(np.float32) - frames[1].astype(np.float32)))), 1.5)
 
+    def test_production_mode_pure_motion_and_cinema_3d_qa_exemption(self) -> None:
+        """验证 pure_motion / cinema_3d 片型免除纯代码占比与强制空镜拦截，但保留动态运镜与反静态 PPT 门禁。"""
+        from koubo import visual_script
+
+        cut = self.proj / "cut.mp4"
+        _make_test_video(cut, dur=68.0, w=640, h=360)
+        (self.proj / "scenes.js").write_text("// bespoke cinema 3d / pure motion scenes", encoding="utf-8")
+        (self.proj / "subtitles.json").write_text(
+            json.dumps([
+                {"start": 0.0, "end": 4.0, "text": "谁说纯代码做不出电影级 3D 动效？"},
+                {"start": 4.2, "end": 8.0, "text": "今天我们彻底解除限制看真效果。"},
+            ], ensure_ascii=False),
+            encoding="utf-8",
+        )
+
+        # 1) 默认 hybrid_talking_head（68s 全纯代码）：保持向后兼容，必须触发 pure_code_ratio 与 broll_presence FAIL
+        sb_hybrid = {
+            "meta": {"width": 1920, "height": 1080, "no_presenter": True},
+            "person": [{"t": 0.0, "mode": "hidden"}],
+            "scenes": [
+                {"id": f"s{i:02d}", "renderer": f"s{i:02d}", "start": i * 6.8, "end": min(68.0, (i + 1) * 6.8), "data": {}}
+                for i in range(10)
+            ],
+            "media_clips": [],
+        }
+        (self.proj / "storyboard.json").write_text(json.dumps(sb_hybrid), encoding="utf-8")
+        rep_hybrid = qa.run_qa_audit(self.proj, mode="plan", strict=False)
+        by_h = {c["id"]: c for c in rep_hybrid["checks"]}
+        self.assertEqual(rep_hybrid["metrics"]["production_mode"], "hybrid_talking_head")
+        self.assertEqual(by_h["pure_code_ratio"]["severity"], "fail")
+        self.assertEqual(by_h["broll_presence"]["severity"], "fail")
+
+        # 2) 切换为 cinema_3d（无任何 B-roll、100% 纯代码、且未显式声明 no_presenter）：
+        #    豁免 pure_code_ratio / real_video_broll_ratio / broll_presence / person_presence；
+        #    未配运镜时 camera_motion_coverage 仍应准确告警
+        sb_3d = {
+            "meta": {"width": 1920, "height": 1080, "production_mode": "cinema_3d"},
+            "person": [{"t": 0.0, "mode": "hidden"}],
+            "scenes": [
+                {"id": f"s{i:02d}", "renderer": f"s{i:02d}", "start": i * 6.8, "end": min(68.0, (i + 1) * 6.8), "data": {}}
+                for i in range(10)
+            ],
+            "media_clips": [],
+        }
+        (self.proj / "storyboard.json").write_text(json.dumps(sb_3d), encoding="utf-8")
+        rep_3d = qa.run_qa_audit(self.proj, mode="plan", strict=False)
+        by_3d = {c["id"]: c for c in rep_3d["checks"]}
+        self.assertEqual(rep_3d["metrics"]["production_mode"], "cinema_3d")
+        self.assertEqual(by_3d["pure_code_ratio"]["severity"], "pass")
+        self.assertEqual(by_3d["real_video_broll_ratio"]["severity"], "pass")
+        self.assertEqual(by_3d["broll_presence"]["severity"], "pass")
+        self.assertEqual(by_3d["person_presence"]["severity"], "pass")
+        self.assertEqual(by_3d["camera_motion_coverage"]["severity"], "warn")
+
+        # 3) 补齐 >= 70% 动态运镜覆盖后，camera_motion_coverage 转 pass
+        for i in range(8):
+            sb_3d["scenes"][i]["camera_motion"] = "push_in"
+        (self.proj / "storyboard.json").write_text(json.dumps(sb_3d), encoding="utf-8")
+        rep_3d_ok = qa.run_qa_audit(self.proj, mode="plan", strict=False)
+        by_3d_ok = {c["id"]: c for c in rep_3d_ok["checks"]}
+        self.assertEqual(by_3d_ok["camera_motion_coverage"]["severity"], "pass")
+
+        # 4) 验证 visual_script init 正确写入 production_mode 与 no_presenter
+        vs_res = visual_script.init_visual_script(self.proj, production_mode="pure_motion", overwrite=True)
+        self.assertEqual(vs_res["visual_script"]["meta"]["production_mode"], "pure_motion")
+        self.assertTrue(vs_res["visual_script"]["meta"]["no_presenter"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

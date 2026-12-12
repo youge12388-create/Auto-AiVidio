@@ -2,7 +2,7 @@
 
 本仓库是**零模板束缚的 AI 导演与自由画布视频生产线**，包含三轨协同引擎：
 1. **口播三层混合制 + 零约束自由画布引擎**（`make_video.py` + `templates/canvas_stage.html` + `templates/canvas_kit.js`）：真人出镜/画中画/AR 夹心 + 高清自有实录/真视频/2× DPI 网页证据/亚像素推镜素材 + **AI 根据每片文案与素材从零原创的自由画面（HTML/CSS/SVG/Canvas/Three.js/单幕独立 HTML/Lottie/Manim/文生图）** + 剪映多轨草稿；
-2. **Vibe Motion 3D 动效与音乐卡点引擎**（`vibe.py` + `vibe/`）：Three.js WebGL 2.0 60fps 锁帧自由 3D 空间、BGM 节拍卡点、AR 景深夹心；
+2. **Vibe Motion 3D 动效与文案直通电影级 3D 引擎**（`vibe.py` + `vibe/`）：Three.js WebGL 2.0 60fps 锁帧自由 3D 空间、BGM 节拍卡点、AR 景深夹心，原生支持**纯文案 AI 配音直通 60fps 3D 舞台**（`vibe.py voice` / `analyze --voice` + `VibeKit.Speech` 词级触发与 20Hz 人声能量响应 + 高透多风格字幕 `light_glass`/`cinema_clean`/`dark_pill` + 真实 BGM 自动闪避 + 自动归档 `finished_videos`），并内置 **Cinema Micro-3D 光学与物理管线**（棚拍软箱环境反射 `createStudioEnvMap`、动态追踪软阴影 `enableStudioShadows`、HDR + 深度图光学浅景深虚化 + 柔光泛光 + ACES Filmic + N 采样线性 HDR 物理快门模糊 `configureOptical`、倒角实体 3D UI 建模 `VibeKit.Geo.*`、挤压拉伸角色物理与一镜到底自动跟焦摄影机 `VibeKit.Physics.*`）；
 3. **云端 GPU 电影级 Blender 光追引擎**（`make_video.py cloud3d`）：通过官方 `google-colab-cli` 调度云端 GPU 跑无头 Blender 4.2 Cycles OptiX 路径追踪中文 3D 镜头，支持全屏 MP4 与透明底 ProRes 4444 MOV 自动归档至 `projects/<name>/assets/own/` 汇入混剪与剪映，并强制渲染后自动关机释放算力。
 
 > 端到端完整创作 SOP（含前置强制交互双闸口）见 `skills/auto-aividio/SKILL.md`；口播剪辑节奏与手法决策（融合 `kelip-edit` 613 分钟头部统计）见 `skills/editing-craft/SKILL.md`；多源峰值音效见 `skills/sound/SKILL.md`；原创美术指导原则见 `docs/aesthetic-bible.md`。
@@ -16,10 +16,10 @@
    - **确定性时间铁律**：所有自由画面动画必须是 `ctx.localT` / `ctx.t` 的纯函数（配合 `KouboCanvas.math.spring` / 缓动函数），**严禁使用 `setTimeout`、`setInterval`、`requestAnimationFrame` 驱动状态或 `Date.now()`**，确保 30/60fps 任意抽帧与多进程渲染 100% 确定性不抖动。
    - 若项目中有特别惊艳的原创自由组件或独立 HTML，可按需通过 `make_video.py hub add / promote` 沉淀到个人自建库复用（仅作可选资产，绝不构成强制模板）。
 
-2. **三层混合制配比与真实素材优先（无 60 秒豁免）**：
-   - 推荐构成：真人出镜 20%–30% + 自有实拍/真视频/高清摄影/少量网页证据 40%–50% + AI 原创动态视觉/信息图 20%–30%；
-   - 纯代码画面硬上限：长片（≥ 60s）**≤ 55%**、真视频 B-roll 目标 **≥ 15%**；短片（20–59s）**≤ 60%**（建议 ≤ 55%）、真视频 B-roll 建议 **≥ 12%**；非纯配音片严防 0% 真人露脸（纯配音片设 `meta.no_presenter: true`）；网页证据建议 **≤ 22%**（硬上限 **35%**）。
-   - **自有素材优先与无贴题素材路由**：用户提供实拍/录屏优先导入 `projects/<name>/assets/own/`；`match` / `stock` 默认过滤已停用条目与近 **4 片**跨片冷却素材；**无贴题高清真视频时优先用文生图生成专属定制视觉图（配合亚像素慢推）或 AI 原创自由画面/Cloud3D，严禁拿通用老空镜硬凑时长**。
+2. **按片型分级适用画面比例护栏（混剪保底真实影像，纯动效/3D 免除纯代码占比上限）**：
+   - **`hybrid_talking_head`（真人出镜/实拍混剪默认）**：推荐构成真人出镜 20%–30% + 自有实拍/真视频/高清摄影/少量网页证据 40%–50% + AI 原创动态视觉/信息图 20%–30%；纯代码画面硬上限长片（≥ 60s）**≤ 55%**、真视频 B-roll 目标 **≥ 15%**；短片（20–59s）**≤ 60%**（建议 ≤ 55%）、真视频 B-roll 建议 **≥ 12%**；非纯配音片严防 0% 真人露脸（纯配音片设 `meta.no_presenter: true`）；网页证据建议 **≤ 22%**（硬上限 **35%**）。
+   - **`pure_motion` / `cinema_3d` / `motion_graphics`（纯动画/纯动态图形/电影级 3D 片型）**：在 `meta.production_mode`（或 `script init --mode`）显式声明后，**彻底免除纯代码占比上限、真视频空镜占比与最低 B-roll 数量门槛（允许高达 100% 原创自由代码/3D 画面）**，改以实帧像素变化（反静态 PPT）、动态运镜覆盖率（≥ 70%）、开场注意力钩子与 9 项音频体检作为核心硬门禁；同时纯文案未指定风格时，硬停闸口 1 必提供至少 1 套真实电影级微缩 3D 光学方向供选。
+   - **自有素材优先与无贴题素材路由**：用户提供实拍/录屏优先导入 `projects/<name>/assets/own/`；`match` / `stock` 默认过滤已停用条目与近 **4 片**跨片冷却素材；**无贴题高清真视频时优先用文生图生成专属定制视觉图（配合亚像素慢推）或 AI 原创自由画面/微缩 3D/Cloud3D，严禁拿通用老空镜硬凑时长**。
 
 3. **画幅自由、清晰度护栏与聚焦运镜**：
    - 默认 `1920×1080` 横屏（仅用户明确要求竖屏时设 `meta.aspect: "9:16"`），默认 `topbar_height: 0` 全画幅自由构图。

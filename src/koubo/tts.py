@@ -747,6 +747,7 @@ def generate_project_voiceover(
     max_sub_chars: int = 16,
     aspect: str | None = None,
     no_presenter: bool | None = None,
+    create_blank_video: bool = True,
     sync_storyboard: bool = True,
     backup_existing: bool = True,
 ) -> dict[str, Any]:
@@ -837,15 +838,25 @@ def generate_project_voiceover(
 
     input_mp4 = proj / "input.mp4"
     cut_mp4 = proj / "cut.mp4"
-    if is_no_presenter or not input_mp4.is_file():
+    if is_no_presenter and not create_blank_video:
+        info = {
+            "width": int(width),
+            "height": int(height),
+            "fps": float(DEFAULT_FPS),
+            "duration": round(float(new_duration), 4),
+            "has_video": False,
+            "audio_only": True,
+        }
+    elif is_no_presenter or not input_mp4.is_file():
         _mux_voice_to_blank_video(voice_wav, input_mp4, width=width, height=height, fps=DEFAULT_FPS)
         shutil.copy2(input_mp4, cut_mp4)
+        info = probe_video(input_mp4)
     else:
         _replace_video_audio_track(input_mp4, voice_wav, input_mp4)
         shutil.copy2(input_mp4, cut_mp4)
+        info = probe_video(input_mp4)
 
     # 刷新 probe.json & cut_report.json
-    info = probe_video(input_mp4)
     (proj / "probe.json").write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
     cut_rep = {
         "skipped": True,

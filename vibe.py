@@ -41,8 +41,11 @@ sys.path.insert(0, str(ROOT / "src"))
 from koubo.asr import transcribe_video
 from koubo.audio import extract_mastered_voice, resolve_ffmpeg_binaries
 from koubo.config import ASSETS_AUDIO_CUSTOM_DIR, ASSETS_AUDIO_V3_DIR
+from koubo.ledger import sync_finished_videos_archive
 from koubo.probe import probe_video
 from koubo.segment import PersonSegmenter
+from koubo.speech_sync import build_speech_skeleton
+from koubo.tts import ARK_PRESET_VOICES, VOICE_STYLE_PRESETS, generate_project_voiceover
 
 VIBE_DIR = ROOT / "vibe"
 STAGE_HTML = VIBE_DIR / "stage.html"
@@ -72,32 +75,71 @@ def _probe_audio_duration(path: Path) -> float:
     return 0.0
 
 
+def _resolve_vibe_voice_source(proj: Path | None, inp: Path, meta: dict[str, Any] | None = None) -> Path | None:
+    """Resolve standalone voiceover source (meta.voiceFile -> timeline.json -> voice_master.wav -> input.mp4)."""
+    m = meta if isinstance(meta, dict) else {}
+    voice_rel = str(m.get("voiceFile") or m.get("voice_file") or "").strip()
+    if voice_rel:
+        cand = Path(voice_rel)
+        if not cand.is_absolute() and proj is not None:
+            cand = (proj / voice_rel).resolve()
+        if cand.is_file():
+            return cand
+    if proj is not None:
+        tl_path = proj / "timeline.json"
+        if tl_path.is_file():
+            try:
+                tl = json.loads(tl_path.read_text(encoding="utf-8"))
+                tl_v = str(tl.get("voice_file") or "").strip()
+                if tl_v:
+                    cand = Path(tl_v)
+                    if not cand.is_absolute():
+                        cand = (proj / tl_v).resolve()
+                    if cand.is_file():
+                        return cand
+            except Exception:
+                pass
+        vm = proj / "voice_master.wav"
+        if vm.is_file():
+            return vm
+    if inp.is_file():
+        return inp
+    return None
+
+
 def _resolve_vibe_duration(proj: Path, inp: Path, film_meta: dict[str, Any] | None = None) -> float:
-    """Resolve project duration seamlessly for both video+AR and pure-BGM (no input.mp4) projects."""
+    """Resolve project duration seamlessly for video+AR, standalone voiceover, and pure-BGM projects."""
     if inp.is_file():
         return float(probe_video(inp)["duration"])
     meta = (film_meta or {}).get("meta") if isinstance(film_meta, dict) else None
     if isinstance(meta, dict):
         if meta.get("duration") and float(meta["duration"]) > 0.1:
             return float(meta["duration"])
-        bgm_rel = str(meta.get("bgmFile") or "").strip()
-        if bgm_rel:
-            cand = (proj / bgm_rel).resolve()
-            if cand.is_file():
-                d = _probe_audio_duration(cand)
-                if d > 0.1:
-                    return d
+        for key in ("voiceFile", "voice_file", "bgmFile"):
+            rel = str(meta.get(key) or "").strip()
+            if rel:
+                cand = Path(rel) if Path(rel).is_absolute() else (proj / rel).resolve()
+                if cand.is_file():
+                    d = _probe_audio_duration(cand)
+                    if d > 0.1:
+                        return d
+    vm = proj / "voice_master.wav"
+    if vm.is_file():
+        d = _probe_audio_duration(vm)
+        if d > 0.1:
+            return d
     tl_path = proj / "timeline.json"
     if tl_path.is_file():
         try:
             tl = json.loads(tl_path.read_text(encoding="utf-8"))
             if tl.get("duration") and float(tl["duration"]) > 0.1:
                 return float(tl["duration"])
-            bgm_rel = str(tl.get("bgm_file") or "").strip()
-            if bgm_rel and (proj / bgm_rel).is_file():
-                d = _probe_audio_duration(proj / bgm_rel)
-                if d > 0.1:
-                    return d
+            for key in ("voice_file", "bgm_file"):
+                rel = str(tl.get(key) or "").strip()
+                if rel and (proj / rel).is_file():
+                    d = _probe_audio_duration(proj / rel)
+                    if d > 0.1:
+                        return d
         except Exception:
             pass
     for ext in (".wav", ".mp3", ".m4a", ".flac", ".ogg"):
@@ -107,8 +149,107 @@ def _resolve_vibe_duration(proj: Path, inp: Path, film_meta: dict[str, Any] | No
                 if d > 0.1:
                     return d
     raise FileNotFoundError(
-        f"找不到 {inp}，且无法从 film.js (meta.duration / meta.bgmFile) 或 timeline.json 确定纯音乐时长。"
+        f"找不到 {inp}，且无法从 film.js (meta.duration / meta.voiceFile / meta.bgmFile)、voice_master.wav 或 timeline.json 确定时长。"
     )
+
+
+def _build_vibe_stage_speech_bundle(proj: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Load compact word-level speech skeleton and subtitles for injection into vibe/stage.html."""
+    sk_path = proj / "output" / "speech_skeleton.json"
+    sub_path = proj / "subtitles.json"
+    skeleton: dict[str, Any] | None = None
+    if sk_path.is_file():
+        try:
+            loaded = json.loads(sk_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                skeleton = loaded
+        except Exception:
+            skeleton = None
+    elif sub_path.is_file() or (proj / "transcript.json").is_file():
+        try:
+            skeleton = build_speech_skeleton(proj, write=False)
+        except Exception:
+            skeleton = None
+
+    subtitles: list[dict[str, Any]] = []
+    if sub_path.is_file():
+        try:
+            raw_subs = json.loads(sub_path.read_text(encoding="utf-8"))
+            if isinstance(raw_subs, list):
+                for s in raw_subs:
+                    if isinstance(s, dict) and str(s.get("text") or "").strip():
+                        subtitles.append({
+                            "start": round(float(s.get("start", 0.0)), 3),
+                            "end": round(float(s.get("end", 0.0)), 3),
+                            "text": str(s.get("text") or "").strip(),
+                        })
+        except Exception:
+            subtitles = []
+
+    if not isinstance(skeleton, dict):
+        return {}, subtitles
+
+    compact_words: list[dict[str, Any]] = []
+    compact_lines: list[dict[str, Any]] = []
+    for ln in (skeleton.get("lines") or []):
+        if not isinstance(ln, dict):
+            continue
+        compact_lines.append({
+            "index": int(ln.get("index", len(compact_lines) + 1)),
+            "start": round(float(ln.get("start", 0.0)), 3),
+            "end": round(float(ln.get("end", 0.0)), 3),
+            "text": str(ln.get("text") or "").strip(),
+        })
+        for w in (ln.get("words") or []):
+            if not isinstance(w, dict):
+                continue
+            compact_words.append({
+                "w": str(w.get("word", "")),
+                "s": round(float(w.get("start", 0.0)), 3),
+                "e": round(float(w.get("end", 0.0)), 3),
+            })
+
+    if not subtitles and compact_lines:
+        subtitles = [
+            {"start": ln["start"], "end": ln["end"], "text": ln["text"]}
+            for ln in compact_lines
+            if ln["text"]
+        ]
+
+    speech_payload = {
+        "duration": round(float(skeleton.get("duration") or 0.0), 3),
+        "word_timing_source": str(skeleton.get("word_timing_source") or ""),
+        "words": compact_words,
+        "lines": compact_lines,
+        "pauses": skeleton.get("pauses") or [],
+        "emphasis_peaks": [
+            {
+                "w": str(e.get("word", "")),
+                "t": round(float(e.get("t", 0.0)), 3),
+                "db": round(float(e.get("boost_db", 0.0)), 1),
+            }
+            for e in (skeleton.get("emphasis_peaks") or [])
+            if isinstance(e, dict)
+        ],
+        "energy_hz": int(skeleton.get("energy_hz") or 20),
+        "energy_curve": skeleton.get("energy_curve") or [],
+    }
+    return speech_payload, subtitles
+
+
+def _write_speech_stage_data(proj: Path) -> Path | None:
+    """Persist compact JS data file so live browser preview.html gets identical speech/subtitle hooks."""
+    speech_payload, subtitles = _build_vibe_stage_speech_bundle(proj)
+    if not speech_payload and not subtitles:
+        return None
+    out = proj / "output" / "speech_stage_data.js"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    js_txt = (
+        "window.__VIBE_SPEECH = " + json.dumps(speech_payload, ensure_ascii=False) + ";\n"
+        "window.__VIBE_SUBTITLES = " + json.dumps(subtitles, ensure_ascii=False) + ";\n"
+    )
+    out.write_text(js_txt, encoding="utf-8")
+    return out
 
 
 def _ensure_project(proj_arg: str) -> Path:
@@ -343,12 +484,15 @@ def _safe_rel_or_uri(target: Path, base: Path) -> str:
         return _file_uri(target)
 
 
-def _write_preview_launcher(proj: Path, *, width: int | None = None, height: int | None = None) -> Path:
+def _write_preview_launcher(proj: Path, *, width: int | None = None, height: int | None = None,
+                            media: Path | None = None) -> Path:
     rel_stage = _safe_rel_or_uri(STAGE_HTML, proj)
     film_rel = _safe_rel_or_uri(proj / "film.js", VIBE_DIR)
-    video_rel = _safe_rel_or_uri(proj / "input.mp4", VIBE_DIR)
+    video_rel = _safe_rel_or_uri(media or proj / "input.mp4", VIBE_DIR)
     dim_q = f"&w={int(width)}&h={int(height)}" if (width and height) else ""
-    target = f"{rel_stage}?mode=preview&film={quote(film_rel)}&video={quote(video_rel)}{dim_q}"
+    sp_file = proj / "output" / "speech_stage_data.js"
+    sp_q = f"&speechData={quote(_safe_rel_or_uri(sp_file, VIBE_DIR))}" if sp_file.is_file() else ""
+    target = f"{rel_stage}?mode=preview&film={quote(film_rel)}&video={quote(video_rel)}{dim_q}{sp_q}"
     html = f"""<!DOCTYPE html>
 <html><head><meta charset="UTF-8"><title>Vibe Motion Preview - {proj.name}</title>
 <meta http-equiv="refresh" content="0; url={target}">
@@ -361,10 +505,98 @@ def _write_preview_launcher(proj: Path, *, width: int | None = None, height: int
     return out
 
 
+def _analyze_voiceover_project(proj: Path, voice_src: Path) -> dict[str, Any]:
+    """Analyze standalone voiceover audio (no video required): ASR if needed + word-level speech skeleton + vocal peaks."""
+    t0 = time.perf_counter()
+    dur = _probe_audio_duration(voice_src)
+    if not (proj / "subtitles.json").is_file() and not (proj / "transcript.json").is_file():
+        print(f"[analyze] Transcribing standalone voiceover: {voice_src.name} ({dur:.2f}s) ...")
+        transcribe_video(voice_src, proj)
+    skeleton = build_speech_skeleton(proj, write=True)
+    peaks = _compute_audio_peaks(voice_src, dur)
+    segments = [
+        {"start": ln["start"], "end": ln["end"], "text": ln["text"], "words": ln.get("words") or []}
+        for ln in (skeleton.get("lines") or [])
+    ]
+    timeline = {
+        "project": proj.name,
+        "audio_mode": "voice",
+        "voice_file": voice_src.name,
+        "subtitles_file": "subtitles.json" if (proj / "subtitles.json").is_file() else "",
+        "speech_skeleton": "output/speech_skeleton.json",
+        "has_video": False,
+        "input": str(voice_src),
+        "width": 1920,
+        "height": 1080,
+        "fps": 60.0,
+        "duration": round(max(dur, float(skeleton.get("duration") or 0.0)), 3),
+        "word_timing_source": skeleton.get("word_timing_source", ""),
+        "audio_peaks": list(peaks),
+        "emphasis_peaks": skeleton.get("emphasis_peaks") or [],
+        "pauses": skeleton.get("pauses") or [],
+        "motion_windows": [],
+        "segments": segments,
+    }
+    tl_path = proj / "timeline.json"
+    tl_path.write_text(json.dumps(timeline, ensure_ascii=False, indent=2), encoding="utf-8")
+    _write_speech_stage_data(proj)
+    preview_launcher = _write_preview_launcher(proj, media=voice_src)
+    dt = time.perf_counter() - t0
+    sm = skeleton.get("summary") or {}
+    print(f"[analyze] Standalone voiceover analysis done in {dt:.1f}s!")
+    print(f"  timeline : {tl_path}")
+    print(f"  voice    : {voice_src.name} ({timeline['duration']:.2f}s | {sm.get('line_count', 0)} lines | {sm.get('word_count', 0)} words | {sm.get('emphasis_peak_count', 0)} emphasis peaks)")
+    print(f"  skeleton : {skeleton.get('skeleton_path')}")
+    print(f"  preview  : {preview_launcher}")
+    for seg in segments:
+        print(f"    [{seg['start']:05.2f}-{seg['end']:05.2f}s] {seg['text']}")
+    return timeline
+
+
+def cmd_voice(args: argparse.Namespace) -> None:
+    """Generate Doubao Seed Audio 1.5 voiceover + word-level speech skeleton directly for Vibe 60fps 3D films."""
+    proj = _ensure_project(args.project)
+    print(f"[voice] Generating Doubao Seed Audio 1.5 voiceover for {proj.name} (voice={args.voice}, style={args.style}) ...")
+    res = generate_project_voiceover(
+        proj,
+        text=args.text,
+        script_path=args.script,
+        voice=args.voice,
+        style=args.style,
+        custom_prompt=args.prompt,
+        speech_rate=args.rate,
+        loudness_rate=args.loudness,
+        pitch_rate=args.pitch,
+        max_sub_chars=args.max_chars,
+        aspect=args.aspect,
+        no_presenter=True,
+        create_blank_video=False,
+        sync_storyboard=False,
+        backup_existing=not args.no_backup,
+    )
+    voice_wav = Path(res["wav_path"])
+    print(
+        f"[voice] Generated clean narration: {voice_wav.name} ({res['video_duration_sec']:.2f}s, "
+        f"lead trim {res['lead_trim_sec']:.2f}s, {res['subtitles_count']} subtitles)"
+    )
+    _analyze_voiceover_project(proj, voice_wav)
+
+
 def cmd_analyze(args: argparse.Namespace) -> None:
     proj = _ensure_project(args.project)
     inp = proj / "input.mp4"
     audio_src: Path | None = None
+    voice_arg = getattr(args, "voice", None)
+    if voice_arg:
+        vsrc = Path(voice_arg).resolve()
+        if not vsrc.is_file():
+            raise FileNotFoundError(f"Voiceover audio not found: {vsrc}")
+        dst_voice = proj / "voice_master.wav" if vsrc.suffix.lower() == ".wav" else proj / vsrc.name
+        if vsrc != dst_voice.resolve():
+            shutil.copy2(vsrc, dst_voice)
+        _analyze_voiceover_project(proj, dst_voice)
+        return
+
     if args.input:
         src = Path(args.input).resolve()
         if not src.is_file():
@@ -379,6 +611,10 @@ def cmd_analyze(args: argparse.Namespace) -> None:
                 shutil.copy2(src, inp)
 
     if audio_src is None and not inp.is_file():
+        vm = proj / "voice_master.wav"
+        if vm.is_file():
+            _analyze_voiceover_project(proj, vm)
+            return
         for ext in (".wav", ".mp3", ".m4a", ".flac", ".ogg"):
             found = sorted(proj.glob(f"*{ext}"))
             if found:
@@ -410,7 +646,7 @@ def cmd_analyze(args: argparse.Namespace) -> None:
         }
         tl_path = proj / "timeline.json"
         tl_path.write_text(json.dumps(timeline, ensure_ascii=False, indent=2), encoding="utf-8")
-        preview_launcher = _write_preview_launcher(proj)
+        preview_launcher = _write_preview_launcher(proj, media=audio_src)
         dt = time.perf_counter() - t0
         print(f"[analyze] Pure-BGM analysis done in {dt:.1f}s!")
         print(f"  timeline : {tl_path}")
@@ -538,9 +774,18 @@ def _capture_alpha_bgra(cdp) -> np.ndarray:
     return _decode_png_bgra(base64.b64decode(res["data"]))
 
 
-def _build_subtitle_cache(page, subtitles: list[dict[str, Any]], out_w: int, out_h: int) -> list[dict[str, Any]]:
-    """Pre-render each unique browser-styled subtitle pill ONCE (bottom 170px strip)."""
-    strip_h = min(170, out_h)
+def _build_subtitle_cache(
+    page,
+    subtitles: list[dict[str, Any]],
+    out_w: int,
+    out_h: int,
+    *,
+    subtitle_style: Any = None,
+) -> list[dict[str, Any]]:
+    """Pre-render each unique browser-styled subtitle pill ONCE (bottom strip)."""
+    if subtitle_style is not None:
+        page.evaluate("(st) => window.__vibeApplySubtitleStyle && window.__vibeApplySubtitleStyle(st)", subtitle_style)
+    strip_h = min(220, out_h)
     y0 = out_h - strip_h
     cache: list[dict[str, Any]] = []
     img_by_text: dict[str, np.ndarray] = {}
@@ -702,6 +947,7 @@ def _open_stage_page(pw, proj: Path, out_w: int, out_h: int, *, external_sub: bo
     if not film_path.is_file():
         raise FileNotFoundError(f"Missing film script: {film_path}")
     video_frames_map = _prepare_vibe_video_frames(proj, film_path, fps=fps)
+    speech_payload, subs_payload = _build_vibe_stage_speech_bundle(proj)
     try:
         browser = pw.chromium.launch(channel="chrome", headless=True, args=_gpu_chrome_args())
     except Exception:
@@ -710,6 +956,8 @@ def _open_stage_page(pw, proj: Path, out_w: int, out_h: int, *, external_sub: bo
     init_js = (
         f"window.__VIBE_VIEWPORT = {{ w: {int(out_w)}, h: {int(out_h)} }};"
         f"window.__VIBE_VIDEO_FRAMES = {json.dumps(video_frames_map, ensure_ascii=False)};"
+        f"window.__VIBE_SPEECH = {json.dumps(speech_payload, ensure_ascii=False)};"
+        f"window.__VIBE_SUBTITLES = {json.dumps(subs_payload, ensure_ascii=False)};"
     )
     context.add_init_script(init_js)
     page = context.new_page()
@@ -785,7 +1033,13 @@ def cmd_preview(args: argparse.Namespace) -> None:
                 times = [float(x.strip()) for x in args.times.split(",") if x.strip()]
             else:
                 times = [round(duration * (i + 0.5) / 12.0, 2) for i in range(12)]
-            sub_cache = _build_subtitle_cache(page, meta.get("subtitles") or [], out_w, out_h)
+            sub_cache = _build_subtitle_cache(
+                page,
+                meta.get("subtitles") or [],
+                out_w,
+                out_h,
+                subtitle_style=(meta.get("meta") or {}).get("subtitleStyle"),
+            )
             for t in times:
                 pres_bgr = None
                 matte_gray = None
@@ -841,6 +1095,34 @@ def cmd_preview(args: argparse.Namespace) -> None:
         draw.rectangle([x0 + 6, y0 + 6, x0 + 96, y0 + 28], fill=(0, 0, 0))
         draw.text((x0 + 11, y0 + 10), f"{t_val:05.2f}s", fill=(120, 240, 180))
     sheet_p = proj / "output" / "preview_sheet.jpg"
+    _write_speech_stage_data(proj)
+    preview_mix_rel = ""
+    film_meta_dict = meta.get("meta") or {}
+    voice_src = _resolve_vibe_voice_source(proj, inp, film_meta_dict)
+    if not has_video:
+        mix = _render_audio_master(
+            inp, duration, film_meta_dict, meta.get("sfx") or [],
+            proj / "output" / "mixed_audio_preview.wav", proj=proj,
+        )
+        _write_preview_launcher(proj, width=out_w, height=out_h, media=mix)
+        preview_mix_rel = "output/mixed_audio_preview.wav"
+    vibe_manifest = {
+        "engine": "vibe",
+        "project": proj.name,
+        "duration": round(float(duration), 3),
+        "has_video": bool(has_video),
+        "audio_mode": str(film_meta_dict.get("audioMode") or ("voice" if voice_src is not None else "bgm_direct")),
+        "voice_file": voice_src.name if (voice_src is not None and not has_video) else "",
+        "subtitles_count": len(meta.get("subtitles") or []),
+        "meta": film_meta_dict,
+        "sfx": meta.get("sfx") or [],
+        "preview_sheet": "output/preview_sheet.jpg",
+        "preview_mix_path": preview_mix_rel,
+    }
+    (proj / "output" / "vibe_audio_manifest.json").write_text(
+        json.dumps(vibe_manifest, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
     canvas.save(sheet_p, quality=92)
     print(f"[preview] Rendered {len(thumbs)} frames in {time.perf_counter() - t0:.1f}s -> {sheet_p}")
 
@@ -1034,11 +1316,13 @@ def _render_audio_master(
     )
 
     n_samples = int(round(duration * SAMPLE_RATE))
-    audio_mode = str((meta or {}).get("audioMode") or "voice")
+    raw_audio_mode = str((meta or {}).get("audioMode") or "").strip().lower()
+    voice_src = _resolve_vibe_voice_source(proj, inp, meta)
     voice_activity: np.ndarray | None = None
     beat_grid_beats: list[float] = []
 
-    if audio_mode == "bgm_direct" or not inp.is_file():
+    use_bgm_direct = (raw_audio_mode == "bgm_direct") or (raw_audio_mode == "" and voice_src is None)
+    if use_bgm_direct:
         # Direct full-fidelity stereo BGM mode (zero voice denoising, zero extra BGM overlay)
         bgm_rel = str((meta or {}).get("bgmFile") or "").strip()
         bgm_src = (proj / bgm_rel) if (proj is not None and bgm_rel) else inp
@@ -1066,8 +1350,13 @@ def _render_audio_master(
             bg = analyze_beat_grid(mix, sr=SAMPLE_RATE)
             beat_grid_beats = list(bg.get("beats") or [])
     else:
-        # 1) Denoised & calibrated voice
-        voice_mono = extract_mastered_voice(inp, duration=duration)
+        if voice_src is None or not voice_src.is_file():
+            raise FileNotFoundError(
+                f"audioMode='{raw_audio_mode or 'voice'}' 需要有效人声音源（voice_master.wav / meta.voiceFile / input.mp4）"
+            )
+        audio_mode = "voice"
+        # 1) Denoised & calibrated voice (supports standalone TTS WAV or talking-head video)
+        voice_mono = extract_mastered_voice(voice_src, duration=duration)
         if voice_mono.ndim == 2:
             voice_mono = voice_mono.mean(axis=1)
         if voice_mono.shape[0] < n_samples:
@@ -1078,7 +1367,7 @@ def _render_audio_master(
         voice_activity = _compute_voice_activity(voice_stereo, SAMPLE_RATE)
         mix = voice_stereo.copy()
 
-        # 2) Custom-first real BGM + Vocal Pocket EQ + 40ms look-ahead pause-aware ducking
+        # 2) Custom-first real BGM + Vocal Pocket EQ + 40ms look-ahead pause-aware ducking + strategic silence ranges
         bgm_name = (meta or {}).get("bgm", "bgm_groove_tech")
         if bgm_name and bgm_name != "none":
             bgm_path, is_synth_fb = _audio_resolve_bgm_file(str(bgm_name), proj=proj)
@@ -1098,6 +1387,26 @@ def _render_audio_master(
                     fade_in_sec=fade_in_s,
                     return_showreel_mask=True,
                 )
+                # Optional golden-quote strategic BGM silence ranges: [[t0, t1], ...]
+                silence_ranges = (meta or {}).get("bgmSilenceRanges") or []
+                if isinstance(silence_ranges, list) and silence_ranges:
+                    fade_n = max(1, int(round(0.12 * SAMPLE_RATE)))
+                    for rng in silence_ranges:
+                        if not isinstance(rng, (list, tuple)) or len(rng) < 2:
+                            continue
+                        i0 = max(0, min(n_samples, int(round(float(rng[0]) * SAMPLE_RATE))))
+                        i1 = max(i0, min(n_samples, int(round(float(rng[1]) * SAMPLE_RATE))))
+                        if i1 <= i0:
+                            continue
+                        duck_env[i0:i1] = 0.0
+                        fi0 = max(0, i0 - fade_n)
+                        if i0 > fi0:
+                            ramp = np.linspace(1.0, 0.0, i0 - fi0, dtype=np.float32)[:, None]
+                            duck_env[fi0:i0] *= ramp
+                        fo1 = min(n_samples, i1 + fade_n)
+                        if fo1 > i1:
+                            ramp = np.linspace(0.0, 1.0, fo1 - i1, dtype=np.float32)[:, None]
+                            duck_env[i1:fo1] *= ramp
                 bgm_pocket = _apply_vocal_pocket_eq(bgm, SAMPLE_RATE)
                 bgm_blended = bgm_pocket * (1.0 - sr_mask) + bgm * sr_mask
                 mix += (bgm_blended * duck_env).astype(np.float32)
@@ -1109,6 +1418,9 @@ def _render_audio_master(
     # 3) Peak-aligned & anticipation-led real CC0 Foley micro-SFX (supports burst/compound/recipes)
     sfx_bus = np.zeros_like(mix, dtype=np.float32)
     placed = 0
+    # The action list comes from the motion plan, independently of the supplied SFX.
+    actions = (meta or {}).get("soundActions") or []
+    peaks: list[tuple[str, float]] = []
     expanded_cues = _audio_expand_vibe_sfx_cues(sfx_cues)
     for cue in expanded_cues:
         anchor_t = float(cue.get("t", 0.0))
@@ -1171,6 +1483,11 @@ def _render_audio_master(
         end_i = min(n_samples, start_i + sfx.shape[0])
         if end_i > start_i:
             seg = sfx[: end_i - start_i]
+            if actions:
+                levels = np.max(np.abs(seg * (g_l, g_r)), axis=1)
+                peak = int(np.argmax(levels))
+                if levels[peak] >= 1 / 32768:
+                    peaks.append((p.stem, (start_i + peak) / SAMPLE_RATE))
             if voice_activity is not None:
                 act_s = voice_activity[start_i:end_i]
                 duck_s = (1.0 - 0.42 * act_s)
@@ -1180,6 +1497,12 @@ def _render_audio_master(
                 sfx_bus[start_i:end_i, 0] += seg[:, 0] * g_l
                 sfx_bus[start_i:end_i, 1] += seg[:, 1] * g_r
             placed += 1
+
+    for action in actions:
+        name = Path(action["name"]).stem
+        start, end = float(action["start"]), float(action["end"])
+        if not any(slot == name and start <= t <= end for slot, t in peaks):
+            raise ValueError(f"动作缺声或峰值错位: {action['action']} / {name} ({start}–{end}s)")
 
     if placed > 0:
         if audio_mode != "bgm_direct":
@@ -1288,7 +1611,13 @@ def _render_frame_shard(
             tmp_m.write_text(json.dumps(film_meta, ensure_ascii=False), encoding="utf-8")
             tmp_m.replace(meta_out)
         try:
-            sub_cache = _build_subtitle_cache(page, film_meta.get("subtitles") or [], out_w, out_h)
+            sub_cache = _build_subtitle_cache(
+                page,
+                film_meta.get("subtitles") or [],
+                out_w,
+                out_h,
+                subtitle_style=(film_meta.get("meta") or {}).get("subtitleStyle"),
+            )
             times = [i / out_fps for i in range(start_frame, end_frame)]
             plans = page.evaluate("(ts) => ts.map(t => window.__vibeFramePlan(t))", times)
 
@@ -1495,7 +1824,14 @@ def cmd_render(args: argparse.Namespace) -> None:
         str(final_mp4),
     ])
     video_only.unlink(missing_ok=True)
-    _write_preview_launcher(proj, width=out_w, height=out_h)
+    _write_speech_stage_data(proj)
+    _write_preview_launcher(proj, width=out_w, height=out_h, media=inp if inp.is_file() else master_wav)
+
+    try:
+        if proj.parent.resolve() == (ROOT / "projects").resolve():
+            sync_finished_videos_archive(only_project=proj.name)
+    except Exception:
+        pass
 
     dt = time.perf_counter() - t0
     fprobe = probe_video(final_mp4)
@@ -1509,11 +1845,27 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Vibe Motion — Clean 3D Video Pipeline")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_an = sub.add_parser("analyze", help="Extract Whisper clock, vocal accents, gesture cues & smoothed matte")
+    p_an = sub.add_parser("analyze", help="Extract Whisper/speech clock, vocal accents, gesture cues & smoothed matte")
     p_an.add_argument("project", help="Project folder (e.g., projects/vibe_demo)")
-    p_an.add_argument("--input", help="Source video path to copy into project/input.mp4")
+    p_an.add_argument("--input", help="Source video or BGM path to copy into project")
+    p_an.add_argument("--voice", help="Standalone narration audio (WAV/MP3) for script-driven 3D without presenter video")
     p_an.add_argument("--force", action="store_true", help="Recompute person matte even if cached")
     p_an.set_defaults(func=cmd_analyze)
+
+    p_vo = sub.add_parser("voice", help="Generate Doubao Seed Audio 1.5 narration + word-level speech skeleton for 3D film")
+    p_vo.add_argument("project", help="Project folder (e.g., projects/my_3d_story)")
+    p_vo.add_argument("--script", help="Path to Markdown/text script file")
+    p_vo.add_argument("--text", help="Direct narration copy text")
+    p_vo.add_argument("--voice", default="yunzhou", help=f"Voice preset ({', '.join(ARK_PRESET_VOICES)}) or speaker:// URL")
+    p_vo.add_argument("--style", default="blogger_sharp", choices=list(VOICE_STYLE_PRESETS.keys()), help="Voice acting style preset")
+    p_vo.add_argument("--prompt", default=None, help="Custom voice director prompt")
+    p_vo.add_argument("--rate", type=int, default=0, help="Speech rate (-50..100)")
+    p_vo.add_argument("--loudness", type=int, default=0, help="Loudness rate (-50..100)")
+    p_vo.add_argument("--pitch", type=int, default=0, help="Pitch rate (-12..12)")
+    p_vo.add_argument("--max-chars", type=int, default=16, help="Max subtitle chars per line")
+    p_vo.add_argument("--aspect", default="16:9", help="Canvas aspect (16:9 or 9:16)")
+    p_vo.add_argument("--no-backup", action="store_true", help="Skip backing up existing voiceover files")
+    p_vo.set_defaults(func=cmd_voice)
 
     p_pr = sub.add_parser("preview", help="Render fast composited keyframe sheet for visual review")
     p_pr.add_argument("project")

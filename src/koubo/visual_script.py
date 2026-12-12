@@ -118,6 +118,7 @@ def init_visual_script(
     pacing: str = "curated",
     aspect: str = "16:9",
     editing_style: str = "",
+    production_mode: str = "hybrid_talking_head",
     overwrite: bool = False,
 ) -> dict[str, Any]:
     """基于语音骨架与黑话词典，生成初始声画同步导演画面稿 `visual_script.json` 与 `visual_script.md`。"""
@@ -257,11 +258,15 @@ def init_visual_script(
             "why": sl.get("why") or "待 AI 写明此刀剪辑与画面语义依据",
         })
 
+    prod_mode = str(production_mode or "hybrid_talking_head").strip().lower() or "hybrid_talking_head"
+    is_pure_motion = prod_mode in {"cinema_3d", "pure_motion", "motion_graphics"}
     script_data: dict[str, Any] = {
         "version": 1,
         "project": proj.name,
         "_draft": True,
         "meta": {
+            "production_mode": prod_mode,
+            "no_presenter": is_pure_motion,
             "aspect": "9:16" if is_portrait else "16:9",
             "width": cw,
             "height": ch,
@@ -418,6 +423,9 @@ def validate_visual_script(
 
     total_lex_refs = 0
     total_cues = 0
+    non_no_edit_count = 0
+    filled_attention_count = 0
+    schema_has_attention = any("attention" in s for s in shots)
     for idx, sh in enumerate(shots, start=1):
         sid = str(sh.get("id") or f"s{idx:02d}")
         if sid in seen_ids:
@@ -480,16 +488,24 @@ def validate_visual_script(
                     errors.append(f"{sid} cue#{c_idx}: 无效黑话编号 {c_lex}")
 
         att = sh.get("attention") or {}
+        is_no_edit = bool(sh.get("no_edit"))
+        if not is_no_edit:
+            non_no_edit_count += 1
         if att and not isinstance(att, dict):
             errors.append(f"{sid}: attention 应为对象")
         elif any(att.values()):
             missing = [k for k in ("expect", "focus", "before", "after", "handoff") if _is_placeholder_text(att.get(k))]
             if missing:
                 errors.append(f"{sid}: 补全视觉叙事 {', '.join(missing)}")
-            if not sh.get("no_edit") and att.get("cue") not in ids:
+            elif not is_no_edit and att.get("cue") not in ids:
                 errors.append(f"{sid}: attention.cue 必须指向本幕动作 id")
-        elif "attention" in sh and not sh.get("no_edit"):
-            warnings.append(f"{sid}: 未规划视线与结果，需人工复核")
+            else:
+                filled_attention_count += 1
+        elif not is_no_edit:
+            if idx == 1:
+                errors.append(f"{sid}: 开场第一幕必须填写 attention（expect/focus/before/cue/after/handoff），避免静态 PPT 开屏")
+            elif "attention" in sh:
+                warnings.append(f"{sid}: 未规划视线与结果，需人工复核")
         if idx <= len(actual):
             sc = actual[idx - 1]
             keys = ("id", "at_word", "t", "local_t", "action", "duration")
@@ -498,6 +514,13 @@ def validate_visual_script(
             if (any(sc.get(k) != sh.get(k) for k in ("id", "start", "end", "attention"))
                     or signature(sc.get("speech_cues") or []) != signature(expected)):
                 errors.append(f"{sid}: 实际分镜的时间、动作或视觉叙事与画面稿不同，请重新编译")
+
+    if schema_has_attention and non_no_edit_count >= 3:
+        min_att = max(2, int((non_no_edit_count * 3 + 9) // 10))
+        if filled_attention_count < min_att:
+            errors.append(
+                f"全片视觉注意力规划不足（已填实 {filled_attention_count}/{non_no_edit_count} 幕，至少需 {min_att} 幕覆盖开场、转折与证据高潮）"
+            )
 
     if shots and total_lex_refs == 0:
         errors.append("全片未引用任何专业视觉黑话（请先用 lexicon search/suggest 挑选并填入 lexicon_refs）")
@@ -609,8 +632,10 @@ def _build_guided_scenes_js(resolved: dict[str, Any]) -> str:
         f" * 项目自由画布场景脚本 · {resolved.get('project', '')}",
         f" * 美术世界观: {str(art.get('concept') or '').replace('*/', '')}",
         f" * 材质与布光: {str(art.get('material_and_lighting') or '').replace('*/', '')}",
-        " * 声画同步 API: 直接调用 ctx.cue(\"触发词\", 0.38, M.easeOutCubic) 获取 0..1 确定性进度，",
-        " *              或读取 ctx.speech.energy (0..1 人声能量) 与 ctx.cues 字典。",
+        " * 声画同步 API: ctx.cue(\"动作id\") 自动沿用画面稿时长（勿硬编码覆盖），ctx.beat(sceneId, cueId) 跨幕共享进度，",
+        " *              ctx.prop(sceneId, propName) 复用跨幕透明道具，ctx.speech.energy 读取 0..1 人声能量。",
+        " * 反 PPT 镜头/字幕 API: ctx.camera(stops) 多关键帧推拉摇移 · ctx.parallax(depth, cam) 层间视差 ·",
+        " *                      ctx.reflow(k) 舞台内空间重排 · ctx.stampText(tokens) 盖章砸落大字 · ctx.kineticSubtitle() 声画联动字幕。",
         " */",
         "(function () {",
         '  "use strict";',
@@ -623,11 +648,18 @@ def _build_guided_scenes_js(resolved: dict[str, Any]) -> str:
         sid = str(sh.get("id") or "s01")
         vision = str(sh.get("visual_vision") or "").replace("*/", "").replace("\n", " ")
         cam = str(sh.get("camera_and_lighting") or "").replace("*/", "").replace("\n", " ")
+        att = sh.get("attention") if isinstance(sh.get("attention"), dict) else {}
         lex_motions = (sh.get("lexicon_resolved") or {}).get("motions") or []
         cues = sh.get("speech_cues") or []
         lines.append(f"  // ── {sid} [{sh['start']:.2f}s - {sh['end']:.2f}s] ──")
         lines.append(f"  // 语音: {str(sh.get('said') or '').replace('*/', '')[:64]}")
         lines.append(f"  // 画面构思: {vision[:96]}")
+        if any(att.values()):
+            lines.append(
+                f"  // 注意力闭环: 预期「{str(att.get('expect') or '')[:28]}」| 焦点「{str(att.get('focus') or '')[:24]}」"
+                f"| 前态「{str(att.get('before') or '')[:24]}」-> 动作({att.get('cue') or '-'}) -> 后态「{str(att.get('after') or '')[:24]}」"
+                f"| 衔接「{str(att.get('handoff') or '')[:24]}」"
+            )
         if cam:
             lines.append(f"  // 运镜/布光: {cam[:88]}")
         for m in lex_motions[:3]:
@@ -635,23 +667,28 @@ def _build_guided_scenes_js(resolved: dict[str, Any]) -> str:
             lines.append(f"  // 黑话 {m['id']} {m['name_zh']} ({m['name_en']}): {spec_preview[:110]}")
         for c in cues:
             if isinstance(c, dict):
+                dur_note = f", dur={float(c['duration']):.2f}s" if c.get("duration") is not None else ""
                 lines.append(
-                    f"  // 语音锚点 ctx.cue({json.dumps(c.get('id') or c.get('at_word') or '', ensure_ascii=False)}, 0.38) "
-                    f"@ localT={float(c.get('local_t') or 0):.2f}s -> {str(c.get('action') or '')[:56]}"
+                    f"  // 语音锚点 ctx.cue({json.dumps(c.get('id') or c.get('at_word') or '', ensure_ascii=False)}) "
+                    f"@ localT={float(c.get('local_t') or 0):.2f}s{dur_note} -> {str(c.get('action') or '')[:56]}"
                 )
-        first_cue_key = (
-            str(cues[0].get("id") or cues[0].get("at_word") or "")
-            if cues and isinstance(cues[0], dict)
-            else ""
-        )
+        primary_cue_key = str(att.get("cue") or "").strip()
+        if not primary_cue_key and cues and isinstance(cues[0], dict):
+            primary_cue_key = str(cues[0].get("id") or cues[0].get("at_word") or "")
         lines.extend([
             f'  KC.defineScene("{sid}", function (ctx) {{',
-            "    const enter = M.easeOutCubic(M.clamp(ctx.localT / 0.42, 0, 1));",
-            f"    const hit = {('ctx.cue(' + json.dumps(first_cue_key, ensure_ascii=False) + ', 0.40, M.easeOutBack)') if first_cue_key else 'enter'};",
-            '    return KC.el("div", {',
-            '      className: "scene-shell",',
-            '      style: { position: "absolute", inset: "0", display: "flex", alignItems: "center", justifyContent: "center", opacity: enter.toFixed(3), transform: `scale(${(0.96 + 0.04 * hit).toFixed(4)})` },',
-            '    }, KC.el("div", { className: "scene-title" }, ctx.data.title || ctx.scene.said || ""));',
+            "    // 请按上方【画面构思 / 注意力闭环 / 黑话】自由编写本幕原创画面，勿保留静态居中占位",
+            f"    const hit = {('ctx.cue(' + json.dumps(primary_cue_key, ensure_ascii=False) + ', undefined, M.easeOutCubic)') if primary_cue_key else 'M.easeOutCubic(M.clamp(ctx.localT / 0.45, 0, 1))'};",
+            "    const cam = KC.evalCamera([",
+            "      { t: 0, zoom: 1.0, x: 0, y: 0 },",
+            "      { t: Math.max(0.6, ctx.duration * 0.85), zoom: 1.08, x: -24, y: -12 },",
+            "    ], ctx.localT);",
+            "    return KC.cameraFrame(cam, { className: \"scene-shell\" },",
+            "      KC.parallaxLayer(0.35, cam, { className: \"scene-bg\" }),",
+            "      KC.parallaxLayer(1.0, cam, { className: \"scene-main\", style: { display: \"flex\", alignItems: \"center\", justifyContent: \"center\" } },",
+            "        KC.stampText([ctx.data.title || ctx.scene.said || \"\"], ctx.localT, { startAt: 0, accentScale: 1.15, progressOverride: hit })",
+            "      )",
+            "    );",
             "  });",
             "",
         ])
@@ -807,6 +844,11 @@ def compile_visual_script(
             },
             "no_edit": resolved["no_edit"],
         })
+        if vs_meta.get("production_mode"):
+            pm_val = str(vs_meta["production_mode"]).strip().lower()
+            ex_meta["production_mode"] = pm_val
+            if pm_val in {"cinema_3d", "pure_motion", "motion_graphics"} and "no_presenter" not in vs_meta and "no_presenter" not in ex_meta:
+                ex_meta["no_presenter"] = True
         if "no_presenter" in vs_meta:
             ex_meta["no_presenter"] = bool(vs_meta["no_presenter"])
         if isinstance(art.get("palette"), dict) and any(art["palette"].values()):
@@ -851,6 +893,10 @@ def compile_visual_script(
             })
             if "no_edit" not in sh and "no_edit" in old_scene_map.get(sid, {}):
                 base["no_edit"] = old_scene_map[sid]["no_edit"]
+            if sh.get("prop_refs"):
+                base["prop_refs"] = list(sh["prop_refs"])
+            if sh.get("camera_motion"):
+                base["camera_motion"] = sh["camera_motion"]
             if not validation["ok"]:
                 base["_needs_polish"] = True
             else:
@@ -868,8 +914,13 @@ def compile_visual_script(
                 audio_cfg["bgm_style"] = str(audio_sk["bgm_style"])
             if audio_sk.get("master_profile") and not (existing_sb.get("audio") or {}).get("master_profile"):
                 audio_cfg["master_profile"] = str(audio_sk["master_profile"])
-        manual = [c for c in audio_cfg.get("sfx_cues") or [] if not c.get("visual_cue")]
-        audio_cfg["sfx_cues"] = manual + derived_sfx_cues
+        existing_cues = list(audio_cfg.get("sfx_cues") or [])
+        if derived_sfx_cues:
+            # 仅当画面稿显式填写了 speech_cues[].sfx 时同步对应项；画后 Sound Skill 精修阶段留空不覆盖已精修音效
+            manual = [c for c in existing_cues if not c.get("visual_cue")]
+            audio_cfg["sfx_cues"] = manual + derived_sfx_cues
+        elif existing_cues:
+            audio_cfg["sfx_cues"] = existing_cues
 
         cut_exists = (proj / "cut.mp4").is_file()
         default_person = [{"t": 0.0, "mode": "hidden"}] if (ex_meta.get("no_presenter") or not cut_exists) else [{"t": 0.0, "mode": "full"}]

@@ -94,6 +94,27 @@
     opacity: 0;
     transform: translateY(8px);
   }
+  .vibe-sub-pill.sub-light-glass {
+    background: rgba(255, 253, 250, 0.86);
+    border: 1px solid rgba(255, 255, 255, 0.94);
+    box-shadow: 0 12px 34px rgba(32, 24, 18, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.92);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    color: #18181b;
+    font-weight: 650;
+    text-shadow: none;
+  }
+  .vibe-sub-pill.sub-cinema-clean {
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    padding: 6px 20px;
+    border-radius: 0;
+    color: #ffffff;
+    font-size: 38px;
+    font-weight: 700;
+    text-shadow: 0 3px 16px rgba(0, 0, 0, 0.78), 0 1px 3px rgba(0, 0, 0, 0.92);
+  }
   /* Interactive Preview Bar (hidden completely in render mode) */
   #preview-bar {
     display: none;
@@ -170,6 +191,7 @@
     const filmSrc = params.get("film") || "";
     const filmDirParam = params.get("filmDir") || "";
     const videoSrc = params.get("video") || "";
+    const speechDataSrc = params.get("speechData") || "";
     const externalSub = params.get("nosub") === "1";
 
     const vp = window.__VIBE_VIEWPORT || { w: 1920, h: 1080 };
@@ -184,6 +206,7 @@
     glCanvas.width = W;
     glCanvas.height = H;
     const fgDom = document.getElementById("vibe-fg-dom");
+    const subWrap = document.getElementById("vibe-subtitles");
     const subPill = document.getElementById("sub-pill");
 
     const filmDir = filmDirParam || (filmSrc ? filmSrc.slice(0, filmSrc.lastIndexOf("/") + 1) : "./");
@@ -200,6 +223,11 @@
       bgDom,
       fgDom,
       kit: VibeKit,
+      speech: VibeKit.Speech.createController(window.__VIBE_SPEECH || {}, window.__VIBE_SUBTITLES || []),
+      cue(t, phraseOrTime, dur, easeOrSpring, opts) {
+        return ctx.speech.cue(t, phraseOrTime, dur, easeOrSpring, opts);
+      },
+      subtitles: Array.isArray(window.__VIBE_SUBTITLES) ? window.__VIBE_SUBTITLES : [],
       loadImage(relPath) {
         return new Promise((resolve, reject) => {
           const im = new Image();
@@ -221,14 +249,82 @@
 
     let film = null;
     let ready = false;
+    let subtitleDisabled = false;
+
+    function refreshSpeechContext() {
+      ctx.speech = VibeKit.Speech.createController(window.__VIBE_SPEECH || {}, window.__VIBE_SUBTITLES || []);
+      ctx.subtitles = Array.isArray(window.__VIBE_SUBTITLES) ? window.__VIBE_SUBTITLES : ctx.speech.subtitles;
+    }
+
+    function applySubtitleStyle(styleSpec) {
+      subPill.className = "vibe-sub-pill";
+      subPill.style.background = "";
+      subPill.style.border = "";
+      subPill.style.boxShadow = "";
+      subPill.style.color = "";
+      subPill.style.fontSize = "";
+      subPill.style.fontWeight = "";
+      subPill.style.textShadow = "";
+      subPill.style.padding = "";
+      subPill.style.borderRadius = "";
+      subPill.style.maxWidth = "";
+      subPill.style.letterSpacing = "";
+      subWrap.style.bottom = "";
+      subWrap.style.display = "flex";
+      subtitleDisabled = false;
+
+      if (!styleSpec) return;
+      const preset = typeof styleSpec === "string"
+        ? styleSpec.trim().toLowerCase()
+        : String(styleSpec.preset || styleSpec.style || "dark_pill").trim().toLowerCase();
+
+      if (preset === "none" || preset === "off" || preset === "hidden") {
+        subtitleDisabled = true;
+        subWrap.style.display = "none";
+        return;
+      }
+      if (preset === "light_glass" || preset === "apple_glass" || preset === "light") {
+        subPill.classList.add("sub-light-glass");
+      } else if (preset === "cinema_clean" || preset === "clean" || preset === "minimal") {
+        subPill.classList.add("sub-cinema-clean");
+      }
+
+      if (typeof styleSpec === "object") {
+        if (styleSpec.bottom != null) subWrap.style.bottom = typeof styleSpec.bottom === "number" ? `${styleSpec.bottom}px` : String(styleSpec.bottom);
+        if (styleSpec.fontSize != null) subPill.style.fontSize = typeof styleSpec.fontSize === "number" ? `${styleSpec.fontSize}px` : String(styleSpec.fontSize);
+        if (styleSpec.fontWeight != null) subPill.style.fontWeight = String(styleSpec.fontWeight);
+        if (styleSpec.color != null) subPill.style.color = String(styleSpec.color);
+        if (styleSpec.bg != null) subPill.style.background = String(styleSpec.bg);
+        if (styleSpec.border != null) subPill.style.border = String(styleSpec.border);
+        if (styleSpec.shadow != null) subPill.style.boxShadow = String(styleSpec.shadow);
+        if (styleSpec.textShadow != null) subPill.style.textShadow = String(styleSpec.textShadow);
+        if (styleSpec.padding != null) subPill.style.padding = String(styleSpec.padding);
+        if (styleSpec.borderRadius != null) subPill.style.borderRadius = typeof styleSpec.borderRadius === "number" ? `${styleSpec.borderRadius}px` : String(styleSpec.borderRadius);
+        if (styleSpec.maxWidth != null) subPill.style.maxWidth = typeof styleSpec.maxWidth === "number" ? `${styleSpec.maxWidth}px` : String(styleSpec.maxWidth);
+        if (styleSpec.letterSpacing != null) subPill.style.letterSpacing = String(styleSpec.letterSpacing);
+      }
+    }
+
+    function resolveSubtitles() {
+      if (subtitleDisabled) return [];
+      if (film && Array.isArray(film.subtitles)) return film.subtitles;
+      if (!film || film.subtitles == null || film.subtitles === "auto") {
+        if (Array.isArray(window.__VIBE_SUBTITLES) && window.__VIBE_SUBTITLES.length) {
+          return window.__VIBE_SUBTITLES;
+        }
+        return ctx.speech && Array.isArray(ctx.speech.subtitles) ? ctx.speech.subtitles : [];
+      }
+      return [];
+    }
 
     function updateSubtitles(t, pass) {
-      if (externalSub || !film || !film.subtitles || pass === "back") {
+      const subs = resolveSubtitles();
+      if (externalSub || subtitleDisabled || !subs.length || pass === "back") {
         subPill.style.opacity = "0";
         return;
       }
       let active = null;
-      for (const s of film.subtitles) {
+      for (const s of subs) {
         if (t >= s.start && t <= s.end) {
           active = s;
           break;
@@ -256,6 +352,8 @@
 
     window.__vibeReady = false;
     window.__vibeRender = renderAt;
+    window.__vibeApplySubtitleStyle = applySubtitleStyle;
+    window.__vibeRefreshSpeech = refreshSpeechContext;
     window.__vibeRenderSubOnly = function (text) {
       bgDom.style.visibility = "hidden";
       glCanvas.style.visibility = "hidden";
@@ -282,12 +380,16 @@
       return {
         meta: film.meta || {},
         sfx: film.sfx || [],
-        subtitles: film.subtitles || [],
+        subtitles: resolveSubtitles(),
       };
     };
 
     window.__onVibeFilmRegistered = function (spec) {
       film = spec;
+      refreshSpeechContext();
+      if (film && film.meta && film.meta.subtitleStyle != null) {
+        applySubtitleStyle(film.meta.subtitleStyle);
+      }
       const setupPromise = typeof film.setup === "function" ? Promise.resolve(film.setup(ctx)) : Promise.resolve();
       setupPromise.then(() => {
         ready = true;
@@ -378,11 +480,24 @@
       draw(0);
     }
 
-    if (filmSrc) {
-      const s = document.createElement("script");
-      s.src = filmSrc;
-      s.onerror = () => console.error("Failed to load film script:", filmSrc);
-      document.body.appendChild(s);
+    function loadFilmScript() {
+      refreshSpeechContext();
+      if (filmSrc) {
+        const s = document.createElement("script");
+        s.src = filmSrc;
+        s.onerror = () => console.error("Failed to load film script:", filmSrc);
+        document.body.appendChild(s);
+      }
+    }
+
+    if (speechDataSrc) {
+      const spScript = document.createElement("script");
+      spScript.src = speechDataSrc;
+      spScript.onload = loadFilmScript;
+      spScript.onerror = loadFilmScript;
+      document.head.appendChild(spScript);
+    } else {
+      loadFilmScript();
     }
   })();
   </script>

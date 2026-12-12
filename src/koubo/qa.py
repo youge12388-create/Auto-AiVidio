@@ -59,6 +59,7 @@ _BLACK_YAVG = 14.0
 _WHITE_YAVG = 252.0
 _CONFIRM_AFTER = 0.5
 _MEDIA_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".mp4", ".mov", ".mkv", ".webm"}
+PURE_MOTION_PRODUCTION_MODES = frozenset({"cinema_3d", "pure_motion", "motion_graphics"})
 
 # 常见中文口播 ASR 高频同音错别字默认巡检表（可在 storyboard.meta.typo_blacklist 追加行业专属词）
 _ASR_TYPO_BLACKLIST = [
@@ -557,6 +558,8 @@ def run_qa_audit(
     stage_html = _resolve_stage_html(proj, storyboard)
 
     meta = storyboard.get("meta") or {}
+    production_mode = str(meta.get("production_mode") or "hybrid_talking_head").strip().lower() or "hybrid_talking_head"
+    is_pure_motion = production_mode in PURE_MOTION_PRODUCTION_MODES
     cw, ch, is_portrait = resolve_canvas_size(meta)
     topbar_h = int(meta.get("topbar_height", TOP_BAR_HEIGHT))
     face = load_project_face(proj, storyboard)
@@ -582,6 +585,7 @@ def run_qa_audit(
     metrics: dict[str, Any] = {
         "project": proj.name,
         "mode": mode,
+        "production_mode": production_mode,
         "cut_duration": round(duration, 3),
         "canvas": {"width": cw, "height": ch, "portrait": is_portrait},
         "stage_html": str(stage_html),
@@ -760,6 +764,13 @@ def run_qa_audit(
 
     if missing_broll:
         checks.append(_check_item("broll_missing", "broll", "fail", f"分镜引用的 B-roll/媒体轨文件缺失: {missing_broll[:3]}"))
+    elif is_pure_motion:
+        checks.append(_check_item(
+            "broll_presence",
+            "broll",
+            "pass",
+            f"纯动效/3D 片型（{production_mode}）免除强制 B-roll 数量门槛（当前引用 {used_unique} 份素材）",
+        ))
     elif duration >= 60.0 and used_unique < 2:
         checks.append(_check_item(
             "broll_presence",
@@ -1009,14 +1020,21 @@ def run_qa_audit(
     else:
         checks.append(_check_item("broll_clip_duration", "broll", "pass", "B-roll 片段时长与高光裁切安全，无静止尾帧风险"))
 
-    # --- 3. 四类画面混合制占比门禁（反“纯代码化”） ---
+    # --- 3. 四类画面混合制占比门禁（按 production_mode 分级：混剪保底真实影像，纯动效/3D 允许 100% 原创代码画面） ---
     pure_r = visual_mix["pure_code_ratio"]
     real_vid_r = visual_mix["real_video_ratio"]
     photo_r = visual_mix["photo_or_receipt_ratio"]
     person_r = visual_mix["person_talking_ratio"]
     mix_desc = f"真人 {person_r:.0%} / 真视频B-roll {real_vid_r:.0%} / 摄影与证据 {photo_r:.0%} / 纯代码 {pure_r:.0%}"
 
-    if duration >= 60.0 and pure_r > 0.55:
+    if is_pure_motion:
+        checks.append(_check_item(
+            "pure_code_ratio",
+            "visual_mix",
+            "pass",
+            f"纯动效/3D 片型（{production_mode}）免除纯代码占比上限（当前纯代码 {pure_r:.0%}，转由动态实帧与运镜覆盖率门禁把关）",
+        ))
+    elif duration >= 60.0 and pure_r > 0.55:
         checks.append(_check_item(
             "pure_code_ratio",
             "visual_mix",
@@ -1046,7 +1064,14 @@ def run_qa_audit(
     proj_has_video = any(p.suffix.lower() in {".mp4", ".mov", ".mkv", ".webm"} for p in broll_disk)
     strict_video_gate = bool(video_env["ready_for_strict_video"] or proj_has_video)
     own_and_real_r = visual_mix["own_media_ratio"] + real_vid_r
-    if duration >= 60.0 and real_vid_r < 0.15:
+    if is_pure_motion:
+        checks.append(_check_item(
+            "real_video_broll_ratio",
+            "visual_mix",
+            "pass",
+            f"纯动效/3D 片型（{production_mode}）免除强制真视频空镜比例要求（当前 {real_vid_r:.0%}）",
+        ))
+    elif duration >= 60.0 and real_vid_r < 0.15:
         sev = "fail" if strict_video_gate else "warn"
         checks.append(_check_item(
             "real_video_broll_ratio",
@@ -1067,7 +1092,7 @@ def run_qa_audit(
     else:
         checks.append(_check_item("real_video_broll_ratio", "visual_mix", "pass", f"真实动态视频 B-roll 占比达标（{real_vid_r:.0%}）"))
 
-    no_presenter = bool(meta.get("no_presenter", False))
+    no_presenter = bool(meta["no_presenter"]) if "no_presenter" in meta else is_pure_motion
     if not no_presenter and duration >= 25.0 and visual_mix["person_presence_ratio"] < 0.01:
         checks.append(_check_item(
             "person_presence",
@@ -1081,7 +1106,9 @@ def run_qa_audit(
             "person_presence",
             "visual_mix",
             "pass",
-            "无露脸模式已显式声明" if no_presenter else f"真人出镜占比正常（总在场 {visual_mix['person_presence_ratio']:.0%}）",
+            (f"纯动效/3D 模式（{production_mode}）默认无出镜" if (is_pure_motion and "no_presenter" not in meta) else "无露脸模式已显式声明")
+            if no_presenter
+            else f"真人出镜占比正常（总在场 {visual_mix['person_presence_ratio']:.0%}）",
         ))
 
     # --- 4. 画面节奏与人像机位校验（完全自由色彩，仅防超长死帧与僵硬机位） ---
@@ -1146,8 +1173,29 @@ def run_qa_audit(
     else:
         checks.append(_check_item("camera_flicker", "camera", "pass", "机位切换无异常闪现"))
 
-    # 镜头推进/拉远运镜覆盖率检测（避免全片沦为静态贴图 PPT）
-    active_motion_modes = {"push_in", "pull_out", "settle_push", "macro_focus"}
+    # 镜头推进/拉远/多关键帧运镜覆盖率检测（避免全片沦为静态贴图 PPT）
+    active_motion_modes = {
+        "push_in", "pull_out", "settle_push", "macro_focus",
+        "pan_push", "pan_zoom", "keyframes", "pull_reveal", "dolly_drift",
+    }
+    motion_audit_path = proj / "output" / "motion_audit.json"
+    motion_audit: dict[str, Any] | None = None
+    sb_file = proj / "storyboard.json"
+    if motion_audit_path.is_file():
+        try:
+            sb_mtime = sb_file.stat().st_mtime if sb_file.is_file() else 0.0
+            js_file = proj / "scenes.js"
+            js_mtime = js_file.stat().st_mtime if js_file.is_file() else 0.0
+            if motion_audit_path.stat().st_mtime + 1e-3 >= max(sb_mtime, js_mtime):
+                motion_audit = json.loads(motion_audit_path.read_text(encoding="utf-8"))
+        except Exception:
+            motion_audit = None
+    verified_moving_ids = {
+        str(item.get("scene_id") or "")
+        for item in ((motion_audit or {}).get("scenes") or [])
+        if isinstance(item, dict) and float(item.get("max_change_ratio") or 0.0) >= 0.008
+    }
+
     camera_cues = normalize_camera_track(storyboard)
     metrics["focus_zoom_count"] = len(camera_cues)
     eval_scenes = [
@@ -1165,7 +1213,9 @@ def run_qa_audit(
         s_data = sc.get("data") if isinstance(sc.get("data"), dict) else {}
         cm_raw = sc.get("camera_motion")
         cm_kind = str(cm_raw.get("kind") if isinstance(cm_raw, dict) else (cm_raw or "")).strip().lower()
-        has_cam = cm_kind in active_motion_modes
+        has_cam = cm_kind in active_motion_modes or (isinstance(cm_raw, dict) and bool(cm_raw.get("stops")))
+        if not has_cam and str(sc.get("id") or "") in verified_moving_ids:
+            has_cam = True
         if not has_cam:
             for cc in camera_cues:
                 if min(ed_s, float(cc["t_out_end"])) - max(st_s, float(cc["at"])) >= 0.15 and float(cc["zoom"]) > 1.05:
@@ -1199,10 +1249,62 @@ def run_qa_audit(
         checks.append(_check_item("camera_motion_coverage", "camera", "warn",
                                   "无适用镜头，运镜覆盖率未测"))
     else:
+        min_cov = 0.70 if is_pure_motion else 0.60
+        cov_sev = "warn" if motion_cov < min_cov else "pass"
+        cov_hint = (
+            "纯动效/3D 模式下建议 >= 70% 场景具备显式运镜、镜头推拉或实测像素动态变化，杜绝静态 PPT"
+            if (is_pure_motion and cov_sev != "pass")
+            else ""
+        )
         checks.append(_check_item(
-            "camera_motion_coverage", "camera", "warn" if motion_cov < 0.60 else "pass",
-            f"显式运镜配置 {dynamic_count}/{len(eval_scenes)} 幕 ({motion_cov:.0%})，脚本内动作与叙事效果需审看实帧",
+            "camera_motion_coverage", "camera", cov_sev,
+            f"显式运镜/实测动态覆盖 {dynamic_count}/{len(eval_scenes)} 幕 ({motion_cov:.0%}，当前片型 {production_mode} 门槛 >= {min_cov:.0%})，脚本内动作与叙事效果需审看实帧",
+            cov_hint,
         ))
+
+    # --- 4a-2. 开场注意力钩子与实测静态 PPT 冻结硬门禁 ---
+    if scenes:
+        first_sc = scenes[0]
+        if not first_sc.get("no_edit"):
+            att0 = first_sc.get("attention") if isinstance(first_sc.get("attention"), dict) else {}
+            has_att0 = bool(any(att0.values()) and att0.get("expect") and att0.get("after"))
+            has_cue0 = bool(first_sc.get("speech_cues"))
+            cm0 = first_sc.get("camera_motion")
+            has_cm0 = bool(cm0 and cm0 != "none")
+            has_focus0 = any(float(cc["at"]) < float(first_sc.get("end", 3.0)) for cc in camera_cues)
+            if (proj / "visual_script.json").is_file() and not has_att0:
+                checks.append(_check_item(
+                    "opening_hook_gate", "editorial", "fail",
+                    f"开场第一幕 ({first_sc.get('id', 's01')}) 缺少完整的视觉注意力钩子规划（attention），易沦为静态开屏",
+                    "补全第一幕的 attention（expect/focus/before/cue/after/handoff）并重新编译",
+                ))
+            elif not (has_att0 or has_cue0 or has_cm0 or has_focus0):
+                checks.append(_check_item(
+                    "opening_hook_gate", "editorial", "warn",
+                    f"开场第一幕 ({first_sc.get('id', 's01')}) 未配置开场动作锚点或推进运镜，前几秒抓力偏弱",
+                    "为首幕配置 attention + speech_cues 或 camera_motion / camera_track 推进",
+                ))
+            else:
+                checks.append(_check_item("opening_hook_gate", "editorial", "pass", "开场首幕具备视觉注意力钩子与动态推进配置"))
+
+    if motion_audit is not None:
+        frozen = list(motion_audit.get("frozen_scenes") or [])
+        metrics["motion_audit"] = {
+            "checked_scenes": len(motion_audit.get("scenes") or []),
+            "frozen_count": len(frozen),
+            "frozen_scenes": frozen,
+        }
+        if frozen:
+            checks.append(_check_item(
+                "attention_motion_alive", "motion", "fail",
+                f"实测有 {len(frozen)} 幕开场/主动作画面几乎完全静止（像素变化 < 0.5%，疑似静态 PPT）：{', '.join(frozen[:6])}",
+                "检查对应幕的 ctx.cue() / 镜头推进 / 画面重排是否真正随时间变化，并重跑 preflight 复测实帧",
+            ))
+        elif motion_audit.get("scenes"):
+            checks.append(_check_item(
+                "attention_motion_alive", "motion", "pass",
+                f"实测全部 {len(motion_audit['scenes'])} 幕开场与主动作画面均有真实像素变化，无静止 PPT 死帧",
+            ))
 
     # --- 4b. 剪辑手法克制与粗剪接缝校验（融合 Editing Craft / kelip-edit 统计红线） ---
     short_text_scenes = [
@@ -2053,21 +2155,42 @@ def generate_contact_sheet(
 
     html_rows: list[str] = []
     previous = {}
+    scene_motion_stats: dict[int, dict[str, Any]] = {}
     if len(frame_paths) != len(slots):
         raise RuntimeError("审片抽帧不完整，请检查画布渲染")
     for i, (slot, fp) in enumerate(zip(slots, frame_paths)):
         img = _imread_unicode(fp)
         if img is None:
             raise RuntimeError(f"无法读取审片帧 {fp}")
+        change_ratio: float | None = None
         if slot.get("phase"):
             # 排除底部字幕带。只描述实测差异，不从像素变化推断语义或留存。
             crop = cv2.resize(img[:int(img.shape[0] * 0.8)], (160, 72), interpolation=cv2.INTER_AREA)
             idx = slot["scene_index"]
+            sc_ref = scenes[idx] if 0 <= idx < len(scenes) else {}
+            st_entry = scene_motion_stats.setdefault(idx, {
+                "scene_index": idx,
+                "scene_id": str(sc_ref.get("id") or sc_ref.get("renderer") or f"s{idx + 1:02d}"),
+                "opening": idx == 0,
+                "has_attention": bool(isinstance(sc_ref.get("attention"), dict) and any((sc_ref.get("attention") or {}).values())),
+                "pairs": [],
+                "max_change_ratio": 0.0,
+            })
             if idx in previous:
-                diff = cv2.absdiff(previous[idx], crop)
-                ratio = float(np.mean(diff.max(axis=2) > 12))
-                slot["change"] = f"上部画面显著变化 {ratio:.1%}" if ratio else "未测到明显变化，请回看"
-            previous[idx] = crop
+                prev_phase, prev_crop = previous[idx]
+                diff = cv2.absdiff(prev_crop, crop)
+                change_ratio = float(np.mean(diff.max(axis=2) > 12))
+                st_entry["pairs"].append({
+                    "from": prev_phase,
+                    "to": slot["phase"],
+                    "t": slot["t"],
+                    "change_ratio": round(change_ratio, 4),
+                })
+                if change_ratio > st_entry["max_change_ratio"]:
+                    st_entry["max_change_ratio"] = round(change_ratio, 4)
+                slot["change_ratio"] = round(change_ratio, 4)
+                slot["change"] = f"上部画面显著变化 {change_ratio:.1%}" if change_ratio >= 0.005 else f"近乎静止 ({change_ratio:.1%})，请检查是否为静态 PPT"
+            previous[idx] = (slot["phase"], crop)
         thumb = cv2.resize(img, (tile_w, tile_h), interpolation=cv2.INTER_AREA)
         html_thumb = thumb if (tile_w == html_w and tile_h == html_h) else cv2.resize(img, (html_w, html_h), interpolation=cv2.INTER_AREA)
         r = i // cols
@@ -2080,16 +2203,25 @@ def generate_contact_sheet(
         cv2.putText(sheet_img, label[:max_lbl], (x0 + 4, y0 + header_h - 9), cv2.FONT_HERSHEY_SIMPLEX, font_scale, (240, 240, 240), 1, cv2.LINE_AA)
         sheet_img[y0 + header_h : y0 + header_h + tile_h, x0 : x0 + tile_w] = thumb
 
-        # B-6：每格下方标注 layout / upscale / 主题 / 明暗
+        # B-6：每格下方标注 layout / 人物 + 实测帧间像素变化徽章（一眼分辨真动效 vs 静态 PPT）
         media_info = slot["media_tags"][0].split(":")[0] if slot["media_tags"] else "canvas/1.00x"
-        foot_lbl = f"{media_info} | {slot['person']}"
+        delta_tag = ""
+        foot_color = (182, 194, 212)
+        if change_ratio is not None:
+            if change_ratio < 0.005:
+                delta_tag = f" | STATIC {change_ratio:.1%}!"
+                foot_color = (90, 95, 255)  # BGR 亮红警示
+            else:
+                delta_tag = f" | d={change_ratio:.1%}"
+                foot_color = (150, 240, 175)  # BGR 薄荷绿通过
+        foot_lbl = f"{media_info} | {slot['person']}{delta_tag}"
         cv2.putText(
             sheet_img,
             foot_lbl[:max_lbl],
             (x0 + 4, y0 + header_h + tile_h + footer_h - 7),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.36 if is_portrait else 0.39,
-            (182, 194, 212),
+            foot_color,
             1,
             cv2.LINE_AA,
         )
@@ -2171,9 +2303,26 @@ img{{width:480px;border-radius:10px;border:1px solid #2A2F3A;display:block}}
         sheet_html.write_text(page_html, encoding="utf-8")
         sheet_html_str = str(sheet_html)
 
+    motion_scenes = sorted(scene_motion_stats.values(), key=lambda x: x["scene_index"])
+    frozen_scenes = [
+        it["scene_id"]
+        for it in motion_scenes
+        if it["pairs"] and (it["opening"] or it["has_attention"]) and float(it["max_change_ratio"]) < 0.005
+    ]
+    motion_audit = {
+        "project": proj.name,
+        "scenes": motion_scenes,
+        "frozen_scenes": frozen_scenes,
+    }
+    motion_audit_path = out_dir / "motion_audit.json"
+    if storyboard_override is None:
+        motion_audit_path.write_text(json.dumps(motion_audit, ensure_ascii=False, indent=2), encoding="utf-8")
+
     return {
         "contact_sheet_jpg": str(sheet_jpg),
         "contact_sheet_html": sheet_html_str,
         "slots_count": len(slots),
         "visual_mix": visual_mix,
+        "motion_audit": motion_audit,
+        "motion_audit_path": str(motion_audit_path) if storyboard_override is None else None,
     }

@@ -319,7 +319,7 @@ class VisualScriptTests(unittest.TestCase):
             val_draft = validate_visual_script(proj)
             self.assertFalse(val_draft["ok"])
 
-            # AI 写实画面稿
+            # 若开场第一幕未填写 attention，必须硬拦截（禁止静态 PPT 开屏）
             vs["_draft"] = False
             vs["art_direction"]["concept"] = "暗夜极客终端风，深炭底+冷蓝点缀，磨砂玻璃信息层"
             vs["art_direction"]["material_and_lighting"] = "深炭底电影颗粒 + 边缘青蓝轮廓光（Rim light）"
@@ -332,6 +332,23 @@ class VisualScriptTests(unittest.TestCase):
                 for cue in sh["speech_cues"]:
                     cue["action"] = f"念到「{cue['at_word']}」瞬间卡片弹入并过冲回弹"
             (proj / "visual_script.json").write_text(json.dumps(vs, ensure_ascii=False, indent=2), encoding="utf-8")
+            val_missing_att = validate_visual_script(proj)
+            self.assertFalse(val_missing_att["ok"], "开场第一幕留空 attention 必须被硬拦截")
+            self.assertTrue(any("开场第一幕" in e for e in val_missing_att["errors"]), val_missing_att["errors"])
+
+            # 补齐开场与转折幕 attention 后，应全部通过校验
+            for sh in vs["shots"]:
+                first_id = sh["speech_cues"][0]["id"] if sh["speech_cues"] else ""
+                if first_id:
+                    sh["attention"] = {
+                        "expect": "代码能否自己修完报错",
+                        "focus": "右侧终端执行窗口",
+                        "before": "终端静止等待指令",
+                        "cue": first_id,
+                        "after": "关键词砸落并左移重排，右侧滑入全绿日志卡",
+                        "handoff": "保留全绿标记衔接下一幕工程闭环",
+                    }
+            (proj / "visual_script.json").write_text(json.dumps(vs, ensure_ascii=False, indent=2), encoding="utf-8")
 
             val = validate_visual_script(proj)
             self.assertTrue(val["ok"], f"写实画面稿应通过校验: {val['errors']}")
@@ -342,6 +359,12 @@ class VisualScriptTests(unittest.TestCase):
             self.assertTrue((proj / "asset_build_list.json").is_file())
             sb = json.loads((proj / "storyboard.json").read_text(encoding="utf-8"))
             self.assertEqual(len(sb["scenes"]), len(vs["shots"]))
+            # 验证重新编译无 sfx 的画面稿不会冲掉已精修的画后音效
+            sb["audio"]["sfx_cues"] = [{"t": 0.8, "name": "ui_click", "gain": 0.7, "visual_cue": "s01/cue_1"}]
+            (proj / "storyboard.json").write_text(json.dumps(sb, ensure_ascii=False, indent=2), encoding="utf-8")
+            compile_visual_script(proj, write_storyboard=True, strict=True)
+            sb_after = json.loads((proj / "storyboard.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(sb_after["audio"]["sfx_cues"]), 1, "画后精修音效在画前留空重编译时不应被清空")
             # 每幕语音锚点必须已解析为 local_t
             for sc in sb["scenes"]:
                 self.assertTrue(sc.get("speech_cues"))
@@ -349,10 +372,13 @@ class VisualScriptTests(unittest.TestCase):
                     self.assertIsNotNone(cue.get("local_t"))
                     self.assertTrue(cue.get("matched_speech") or cue.get("t") is not None)
             self.assertIn("art_direction", sb["meta"])
-            # 起手 scenes.js 含 ctx.cue 注释
+            # 起手 scenes.js 含注意力闭环注释、不硬编码 cue 时长，并引导推进/视差/砸落原语
             comp2 = compile_visual_script(proj, write_scenes_js=True, overwrite_scenes_js=True)
             js_text = (proj / "scenes.js").read_text(encoding="utf-8")
             self.assertIn("ctx.cue", js_text)
+            self.assertIn("注意力闭环", js_text)
+            self.assertIn("KC.evalCamera", js_text)
+            self.assertIn("KC.stampText", js_text)
 
 
 class AntiDisguiseQaTests(unittest.TestCase):
@@ -517,6 +543,131 @@ class CanvasCueApiTests(unittest.TestCase):
         self.assertTrue(before.split("|")[0].startswith("0.0"), before)
         self.assertTrue(after.split("|")[0].startswith("1.0"), after)
         self.assertGreater(float(after.split("|")[1]), 0.0)
+
+    def test_anti_ppt_canvas_primitives_and_frozen_motion_gate(self) -> None:
+        from playwright.sync_api import sync_playwright
+        from koubo.compose import _build_subtitle_renderer
+        from koubo.config import STAGE_HTML_PATH
+        from koubo.qa import generate_contact_sheet
+
+        # 1. 验证底部字幕重点词动态字号与 **标记** + auto_numbers 正常渲染且不崩溃
+        sub_r = _build_subtitle_renderer(
+            1920,
+            1080,
+            {
+                "subtitle": {
+                    "style": "capsule_dark",
+                    "emphasis_scale": 1.22,
+                    "auto_numbers": True,
+                    "accent_words": ["AI"],
+                    "accent_color": "#D6C2FF",
+                }
+            },
+        )
+        self.assertGreater(sub_r.accent_font_size, sub_r.font_size)
+        spans = sub_r._split_accent_spans("用 **AI** 自动发了 104 条视频")
+        self.assertIn(("AI", True), spans)
+        self.assertTrue(any(seg.startswith("104") and acc for seg, acc in spans), spans)
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        sub_r.render_overlay(frame, "用 **AI** 自动发了 104 条视频")
+        self.assertGreater(int(frame[900:].sum()), 0)
+
+        # 2. 验证新画布原语（camera/parallax/reflow/stampText/rollingNumber/kineticSubtitle/dialogueStream/progressRail）在真实 Chrome 零报错运行
+        errors: list[str] = []
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="chrome", headless=True, args=["--disable-gpu-sandbox"])
+            try:
+                page = browser.new_page(viewport={"width": 1280, "height": 720})
+                page.on("pageerror", lambda err: errors.append(str(err)))
+                page.goto(STAGE_HTML_PATH.resolve().as_uri(), wait_until="load")
+                page.add_script_tag(
+                    content="""
+                    window.KouboCanvas.defineScene("rich_motion", function (ctx) {
+                      const k = ctx.cue("hit");
+                      const cam = ctx.camera([
+                        { t: 0, zoom: 1.0, x: 0, y: 0 },
+                        { t: 1.6, focusX: 0.7, focusY: 0.45, zoom: 1.28, rotate: -1.2 },
+                      ]);
+                      const rf = ctx.reflow(k);
+                      return ctx.cameraFrame(cam, { style: { background: "#14161D" } },
+                        ctx.parallax(0.35, cam, { style: { background: "radial-gradient(circle at 30% 30%, #2B2450, #111319)" } }),
+                        ctx.parallax(1.0, cam, {},
+                          ctx.el("div", { style: Object.assign({ position: "absolute", left: "120px", top: "140px" }, rf.heroStyle) },
+                            ctx.stampText(["全自动发了", { text: "104", accent: true, scale: 1.25 }, "条"], { fontSize: 64 }),
+                            ctx.rollingNumber(0, 52666, k, { prefix: "+", style: { fontSize: "40px", color: "#D6C2FF" } })
+                          ),
+                          ctx.el("div", { style: Object.assign({ position: "absolute", right: "100px", top: "180px", padding: "24px", background: "#fff", color: "#111" }, rf.incomingStyle) },
+                            ctx.dialogueStream([{ at: 0, text: "旧句上推" }, { at: 0.6, text: "但是我会写代码", accentWord: "写代码" }], { height: "140px", fontSize: 28, color: "#111" })
+                          )
+                        ),
+                        ctx.parallax(1.3, cam, {},
+                          ctx.progressRail([{ label: "订阅", value: "¥13.8" }, { label: "渲染", value: "¥1.1" }], 1, { totalLabel: "累计 ¥14.9", style: { position: "absolute", top: "28px", left: "40px" } }),
+                          ctx.kineticSubtitle({ emphasisWords: ["自动"], style: { position: "absolute", bottom: "40px", left: "80px", right: "80px" } })
+                        )
+                      );
+                    });
+                    """
+                )
+                sb = {
+                    "meta": {"aspect": "16:9", "width": 1280, "height": 720},
+                    "_speech": {
+                        "duration": 4.0,
+                        "words": [
+                            {"w": "全", "s": 0.2, "e": 0.4},
+                            {"w": "自动", "s": 0.4, "e": 0.9},
+                            {"w": "104", "s": 0.9, "e": 1.4},
+                        ],
+                        "pauses": [],
+                        "emphasis_peaks": [],
+                        "energy_hz": 20,
+                        "energy_curve": [0.5] * 80,
+                        "scene_cues": {},
+                    },
+                    "scenes": [
+                        {
+                            "id": "s01",
+                            "renderer": "rich_motion",
+                            "start": 0.0,
+                            "end": 3.0,
+                            "camera_motion": {"kind": "pan_push", "from": 1.0, "to": 1.08, "dx": -30, "dy": -10},
+                            "speech_cues": [{"id": "hit", "at_word": "104", "t": 0.9, "local_t": 0.9, "duration": 0.5}],
+                        }
+                    ],
+                }
+                page.evaluate("sb => window.loadStoryboard(sb)", sb)
+                t0_html = page.evaluate("() => { window.renderAt(0.2); return document.querySelector('#scenes-layer').innerHTML; }")
+                t1_html = page.evaluate("() => { window.renderAt(1.5); return document.querySelector('#scenes-layer').innerHTML; }")
+                self.assertIn("koubo-stamp-text", t1_html)
+                self.assertIn("koubo-progress-rail", t1_html)
+                self.assertIn("koubo-kinetic-subtitle", t1_html)
+                self.assertIn("52,666", t1_html)
+                self.assertNotEqual(t0_html, t1_html)
+            finally:
+                browser.close()
+        self.assertEqual(errors, [])
+
+        # 3. 验证静止 PPT 画面在 contact_sheet + QA 门禁中被硬拦截（attention_motion_alive == fail）
+        with tempfile.TemporaryDirectory() as td:
+            sb_frozen = {
+                "meta": {"duration": 3.5, "no_presenter": True, "aspect": "16:9", "width": 1280, "height": 720},
+                "scenes": [{
+                    "id": "s01",
+                    "renderer": "s01",
+                    "start": 0.0,
+                    "end": 3.5,
+                    "attention": {"expect": "是否变化", "focus": "居中文字", "before": "静止", "cue": "hit", "after": "变大", "handoff": "结束"},
+                    "speech_cues": [{"id": "hit", "at_word": "变化", "t": 1.2, "local_t": 1.2, "duration": 0.5}],
+                }],
+            }
+            p_frz = _make_minimal_project(Path(td), "frozen_case", sb_frozen)
+            (p_frz / "scenes.js").write_text(
+                'window.KouboCanvas.defineScene("s01", function(ctx){ return ctx.el("div",{style:{position:"absolute",inset:"0",background:"#20242c",color:"#fff",fontSize:"60px",display:"flex",alignItems:"center",justifyContent:"center"}},"完全静止的PPT"); });',
+                encoding="utf-8",
+            )
+            cs = generate_contact_sheet(p_frz, from_final=False, compact=True)
+            self.assertIn("s01", cs["motion_audit"]["frozen_scenes"])
+            rep = run_qa_audit(p_frz, mode="plan")
+            self.assertEqual(_find_check(rep, "attention_motion_alive")["severity"], "fail")
 
 
 if __name__ == "__main__":
