@@ -1137,6 +1137,8 @@ def cmd_preview(args: argparse.Namespace) -> None:
                 out_h,
                 subtitle_style=(meta.get("meta") or {}).get("subtitleStyle"),
             )
+            # Playwright page.screenshot(omit_background=True) resets CDP background override to opaque white!
+            cdp.send("Emulation.setDefaultBackgroundColorOverride", {"color": {"r": 0, "g": 0, "b": 0, "a": 0}})
             for t in times:
                 pres_bgr = None
                 matte_gray = None
@@ -1704,6 +1706,8 @@ def _render_frame_shard(
                 out_h,
                 subtitle_style=(film_meta.get("meta") or {}).get("subtitleStyle"),
             )
+            # Playwright page.screenshot(omit_background=True) resets CDP background override to opaque white!
+            cdp.send("Emulation.setDefaultBackgroundColorOverride", {"color": {"r": 0, "g": 0, "b": 0, "a": 0}})
             times = [i / out_fps for i in range(start_frame, end_frame)]
             plans = page.evaluate("(ts) => ts.map(t => window.__vibeFramePlan(t))", times)
 
