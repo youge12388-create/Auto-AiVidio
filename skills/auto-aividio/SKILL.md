@@ -81,6 +81,8 @@ description: >-
    - **先查专业黑话再动笔**：`<PY> make_video.py lexicon --suggest-for "<开篇句>"` 与 `lexicon "<关键词>" --show-spec` 检索 264 条动效/运镜/布光/画风黑话与 48 套影像史流派（含精确到毫秒/像素/弹簧公式的物理参数）；
    - **生成带语音锚点的初始画面稿**：`<PY> make_video.py script init projects/<name> --pacing curated --editing-style <节奏预设>`（产出 `visual_script.json` + 人读审阅版 `visual_script.md`）；
    - **严禁直接开写全片 scenes.js！** AI 必须先把《声画同步导演画面稿》逐幕写实：
+     - 按片改写审美决定表 `style_contract`，用 `ctx.style` 继承色彩、字体（`font_family`）、圆角和光影。禁用无意义震屏、闪白、砸字轰炸。参考 `reuse_plan` 与每幕 `hub_candidates`，约 60% 从库中选合适的组件改编（填 `component` 和 `data`），40% 留空原创，无须凑数。
+     - 数字和圆环用 `ctx.cueRaw("词", {dur: 1.2, finishAt: true})` 先演后收束，出口时落稳。两词间用 `ctx.cueSpan`，已缓动进度传给滚数时设 `alreadyEased: true`。4–6 秒舞台可用 `ctx.stagePhase([{id, dur}, …])` 分节拍推进。
      - `art_direction`：整片美术世界观（60-30-10 色彩、材质与布光黑话、字阶、动效物理手感）+ 参考影像流派编号；
      - 每幕 `visual_vision`：按该句语音原话写清画面主体、构图分层（Z0 底面/Z1 信息层/Z2 主体/Z3 前景）、材质光影，直接翻译该句逻辑；
      - 每幕 `anchor_word`（换镜挂靠词）与 `speech_cues`（念到「某词」瞬间的幕内画面动作 + 黑话编号；`sfx` 字段前期留空，仅在 `audio_skeleton` 定好 BGM 曲风、响度档位与金句留白原则，具体逐幕音效留到画面定型后的画后 Sound Skill 阶段再精准编排）；
@@ -102,7 +104,7 @@ description: >-
      ```bash
      <PY> make_video.py scaffold projects/<name> --aspect 16:9 --pacing curated --editing-style <节奏预设>
      ```
-   - **核心创作阶段**：基于用户拍板的视觉方向，在 `projects/<name>/scenes.js` & `scenes.css`（或单幕独立 `scenes/sXX.html`）中**为每一幕量身编写高质量自由画面代码**（充分利用 `KouboCanvas` 的连续镜头推进 `ctx.camera` / `ctx.cameraFrame`、层间视差 `ctx.parallax`、空间重排 `ctx.reflow`、盖章砸落大字 `ctx.stampText`、声画联动动态字幕 `ctx.kineticSubtitle`、滚停数字 `ctx.rollingNumber`、对话流 `ctx.dialogueStream`、常驻进度条 `ctx.progressRail`、跨幕共享进度 `ctx.beat`、跨幕共享道具 `ctx.prop`、`ctx.mediaBox` 实拍坐标对齐、SVG/Canvas/Three.js/Lottie/Manim/文生图与 Cloud3D）；**严禁盲猜动画秒数**——幕内动画一律用 `ctx.cue("动作id")`（自动沿用画面稿时长）绑定人声出口点，并对照 `visual_script.resolved.json` 中该幕 `lexicon_resolved` 的物理参数落动画曲线；同时在 `storyboard.json` 中完善 `meta.art_direction`、`meta.palette`、`meta.subtitle`（按需开启 `emphasis_scale` / `auto_numbers` 重点词温和放大提亮）与 `meta.visual_reviews` 真实审片打分，完成后删除 `_needs_polish`（本阶段聚焦把画面做到极致，具体实录音效留待 Step 4B 画面定型后统一精修）。
+   - **核心创作阶段**：基于用户拍板的视觉方向，在 `projects/<name>/scenes.js` & `scenes.css`（或单幕独立 `scenes/sXX.html`）中**为每一幕量身编写高质量自由画面代码**（充分利用 `KouboCanvas` 的连续镜头推进 `ctx.camera` / `ctx.cameraFrame`、层间视差 `ctx.parallax`、空间重排 `ctx.reflow`、盖章砸落大字 `ctx.stampText`、声画联动动态字幕 `ctx.kineticSubtitle`、滚停数字 `ctx.rollingNumber`、对话流 `ctx.dialogueStream`、常驻进度条 `ctx.progressRail`、跨幕共享进度 `ctx.beat`、跨幕共享道具 `ctx.prop`、`ctx.mediaBox` 实拍坐标对齐、SVG/Canvas/Three.js/Lottie/Manim/文生图与 Cloud3D）；**严禁盲猜动画秒数**——幕内动画用 `ctx.cueRaw`、`ctx.cueSpan` 或 `ctx.cue("动作id")`（自动沿用画面稿时长）绑定人声出口点，并对照 `visual_script.resolved.json` 中该幕 `lexicon_resolved` 的物理参数落动画曲线；同时在 `storyboard.json` 中完善 `meta.art_direction`、`meta.palette`、`meta.subtitle`（按需开启 `emphasis_scale` / `auto_numbers` 重点词温和放大提亮）与 `meta.visual_reviews` 真实审片打分，完成后删除 `_needs_polish`（本阶段聚焦把画面做到极致，具体实录音效留待 Step 4B 画面定型后统一精修）。
 4. **Step 4 · 画面预审 + 画后 Sound Skill 声音精修 → 【硬停闸口 2】接触表与声音摘要交用户验收**
    - **4A · 画面物理预审、动态抽帧与接触表自检**：
      ```bash
@@ -111,7 +113,7 @@ description: >-
      # <PY> make_video.py preflight projects/<name> --motion-at 3.5 --strict
      <PY> make_video.py editplan check projects/<name> --style <节奏预设>
      ```
-     核对 `output/contact_sheet.jpg` 的开场与主动作前中后帧（确认每格下方 `d=xx.x%` 实测变化正常、无 `STATIC 0.0%!` 静态 PPT 阻断，无抢跑、穿帮、裁切、文字溢出或对比度不足；有问题立即修代码重跑 `preflight`），确保全片画面全部定型。
+     核对 `output/contact_sheet.jpg` 的开场与主动作前中后帧（确认每格下方 `d=xx.x%` 实测变化正常、无 `STATIC 0.0%!` 静态 PPT 阻断，无抢跑、穿帮、裁切、文字溢出或对比度不足；有问题立即修代码重跑 `preflight`），确保全片画面全部定型。非留白长幕（≥3 秒）另查 25%、60%、88% 三帧，防止只动入场。完片后将优秀组件独立为 `custom_stage.js`（或单组件 `scenes.js`），用 `<PY> make_video.py hub promote projects/<name>` 回流。
    - **4B · 画后 Sound Skill 独立声音精修（对照已定型预览图 + 毫秒级动作点）**：
      ```bash
      <PY> make_video.py sound brief projects/<name>

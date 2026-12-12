@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "id": "dark_kpi_glass_stage",
+  "kind": "stage_plugin",
+  "template_id": "dark_kpi_glass_stage",
+  "title": "暗房玻璃 · 大数字滚轮与阶段胶囊",
+  "description": "双层磨砂玻璃卡，机械滚动关键指标，展示统计与增长。",
+  "concepts": [
+    "data",
+    "process"
+  ],
+  "uses": [],
+  "tags": [
+    "KPI",
+    "暗房",
+    "滚轮",
+    "大数字",
+    "指标",
+    "磨砂",
+    "统计",
+    "数字",
+    "增长",
+    "业绩"
+  ],
+  "aspects": "both",
+  "energy": "low",
+  "native_duration_s": null,
+  "entry": "plugin.js",
+  "entry_css": null,
+  "scene_name": null,
+  "preview": null,
+  "sample_data": {
+    "value": 17.5,
+    "decimals": 1,
+    "suffix": "万",
+    "steps": [
+      "采样",
+      "统计",
+      "核验"
+    ]
+  },
+  "adaptation": "src 为背景图或视频，from/value 为滚轮起止值，steps 为阶段名，cue 绑定收束词，number 调整滚轮。",
+  "source_origin": "custom",
+  "files": [
+    {
+      "path": "plugin.js",
+      "size": 1677,
+      "sha256": "bbec2a2ad7a6aad7ed082ec015003d2c03cc992c05aa7fef7f228ddce3dbf8e4",
+      "size_bytes": 1731
+    }
+  ],
+  "created_at": "2026-12-12T17:14:59+00:00",
+  "updated_at": "2026-12-12T17:14:59+00:00"
+}

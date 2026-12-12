@@ -37,17 +37,20 @@
     {
       "path": "plugin.js",
       "size": 146890,
-      "sha256": "3d1582ffa4ba74904b07dbf38660501010be8aceb25877b76c125c4d5b58e81e"
+      "sha256": "3d1582ffa4ba74904b07dbf38660501010be8aceb25877b76c125c4d5b58e81e",
+      "size_bytes": 146890
     },
     {
       "path": "plugin.css",
       "size": 7348,
-      "sha256": "f3c9b1c9ebd8aa183523e27f2e99f0de926ec714c3fc7aedefb5c2893d8c28d9"
+      "sha256": "2bcacec1c059c5dfb5940c30279e6e556b216203762fd9c13d078b613f98e294",
+      "size_bytes": 7731
     },
     {
       "path": "preview.jpg",
       "size": 240209,
-      "sha256": "4834ac930ba1a2f7ccbaa4073d477f6881936462ff50b4e9099a525f40d63836"
+      "sha256": "4834ac930ba1a2f7ccbaa4073d477f6881936462ff50b4e9099a525f40d63836",
+      "size_bytes": 240209
     }
   ],
   "created_at": "2026-12-10T07:30:21+00:00",

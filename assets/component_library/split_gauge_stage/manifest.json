@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "id": "split_gauge_stage",
+  "kind": "stage_plugin",
+  "template_id": "split_gauge_stage",
+  "title": "悬浮证据框 · 百分比进度环",
+  "description": "左侧媒体证据截图，右侧圆环仪表盘在关键词出口落稳。",
+  "concepts": [
+    "media",
+    "data"
+  ],
+  "uses": [
+    "images",
+    "data"
+  ],
+  "tags": [
+    "百分比",
+    "圆环",
+    "进度环",
+    "证据",
+    "仪表盘",
+    "占比",
+    "达成率",
+    "gauge"
+  ],
+  "aspects": "both",
+  "energy": "low",
+  "native_duration_s": null,
+  "entry": "plugin.js",
+  "entry_css": null,
+  "scene_name": null,
+  "preview": null,
+  "sample_data": {
+    "value": 96,
+    "subtitle": "完成度",
+    "evidence": "测量结果"
+  },
+  "adaptation": "src 为图片或视频，value 为数值，cue 指定收束词或动作 ID，dur 指定提前量，ring 可覆盖仪表样式。",
+  "source_origin": "custom",
+  "files": [
+    {
+      "path": "plugin.js",
+      "size": 1330,
+      "sha256": "c9cd3cef31363509cac0f8c83ba4ee13bff5c4b5039cd5d4368b36e3bfa3c4ae",
+      "size_bytes": 1325
+    }
+  ],
+  "created_at": "2026-12-12T17:14:59+00:00",
+  "updated_at": "2026-12-12T17:14:59+00:00"
+}

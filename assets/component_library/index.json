@@ -1,8 +1,85 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-10T07:30:21+00:00",
-  "count": 1,
+  "updated_at": "2026-12-12T17:14:59+00:00",
+  "count": 7,
   "components": [
+    {
+      "id": "bento_recap_stage",
+      "kind": "stage_plugin",
+      "template_id": "bento_recap_stage",
+      "title": "九宫格回顾墙 · 总结收束",
+      "aspects": "both",
+      "concepts": [
+        "summary",
+        "cards"
+      ],
+      "uses": [
+        "verdict"
+      ],
+      "tags": [
+        "九宫格",
+        "总结",
+        "回顾",
+        "收束",
+        "终局",
+        "矩阵",
+        "要点",
+        "bento"
+      ],
+      "updated_at": "2026-12-12T17:14:59+00:00"
+    },
+    {
+      "id": "dark_kpi_glass_stage",
+      "kind": "stage_plugin",
+      "template_id": "dark_kpi_glass_stage",
+      "title": "暗房玻璃 · 大数字滚轮与阶段胶囊",
+      "aspects": "both",
+      "concepts": [
+        "data",
+        "process"
+      ],
+      "uses": [],
+      "tags": [
+        "KPI",
+        "暗房",
+        "滚轮",
+        "大数字",
+        "指标",
+        "磨砂",
+        "统计",
+        "数字",
+        "增长",
+        "业绩"
+      ],
+      "updated_at": "2026-12-12T17:14:59+00:00"
+    },
+    {
+      "id": "editorial_hud_stage",
+      "kind": "stage_plugin",
+      "template_id": "editorial_hud_stage",
+      "title": "全屏演示 · 毛玻璃参数条与实时改写",
+      "aspects": "both",
+      "concepts": [
+        "media",
+        "input"
+      ],
+      "uses": [
+        "recording-focus",
+        "video-entry"
+      ],
+      "tags": [
+        "HUD",
+        "参数",
+        "实时改写",
+        "演示",
+        "录屏",
+        "毛玻璃",
+        "实拍",
+        "分辨率",
+        "帧率"
+      ],
+      "updated_at": "2026-12-12T17:14:59+00:00"
+    },
     {
       "id": "gemini_15_styles_gallery",
       "kind": "stage_plugin",
@@ -28,6 +105,85 @@
         "综艺花字"
       ],
       "updated_at": "2026-12-10T07:30:21+00:00"
+    },
+    {
+      "id": "split_gauge_stage",
+      "kind": "stage_plugin",
+      "template_id": "split_gauge_stage",
+      "title": "悬浮证据框 · 百分比进度环",
+      "aspects": "both",
+      "concepts": [
+        "media",
+        "data"
+      ],
+      "uses": [
+        "images",
+        "data"
+      ],
+      "tags": [
+        "百分比",
+        "圆环",
+        "进度环",
+        "证据",
+        "仪表盘",
+        "占比",
+        "达成率",
+        "gauge"
+      ],
+      "updated_at": "2026-12-12T17:14:59+00:00"
+    },
+    {
+      "id": "spotlight_compare_stage",
+      "kind": "stage_plugin",
+      "template_id": "spotlight_compare_stage",
+      "title": "双卡聚光灯 · 横向对比柱",
+      "aspects": "both",
+      "concepts": [
+        "comparison",
+        "focus",
+        "data"
+      ],
+      "uses": [
+        "data"
+      ],
+      "tags": [
+        "聚光灯",
+        "对比",
+        "比较",
+        "双卡",
+        "柱状图",
+        "竞品",
+        "横向",
+        "vs"
+      ],
+      "updated_at": "2026-12-12T17:14:59+00:00"
+    },
+    {
+      "id": "workflow_cursor_stage",
+      "kind": "stage_plugin",
+      "template_id": "workflow_cursor_stage",
+      "title": "工作流节点 · 输入与点击发送",
+      "aspects": "both",
+      "concepts": [
+        "process",
+        "input",
+        "send"
+      ],
+      "uses": [
+        "recording-focus"
+      ],
+      "tags": [
+        "打字",
+        "提示词",
+        "点击",
+        "鼠标",
+        "工作流",
+        "流程",
+        "节点",
+        "发送",
+        "光标"
+      ],
+      "updated_at": "2026-12-12T17:14:59+00:00"
     }
   ]
 }

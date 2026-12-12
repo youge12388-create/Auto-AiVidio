@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "id": "editorial_hud_stage",
+  "kind": "stage_plugin",
+  "template_id": "editorial_hud_stage",
+  "title": "全屏演示 · 毛玻璃参数条与实时改写",
+  "description": "实拍视频录屏上逐项点亮指标，提示词同步打字。",
+  "concepts": [
+    "media",
+    "input"
+  ],
+  "uses": [
+    "recording-focus",
+    "video-entry"
+  ],
+  "tags": [
+    "HUD",
+    "参数",
+    "实时改写",
+    "演示",
+    "录屏",
+    "毛玻璃",
+    "实拍",
+    "分辨率",
+    "帧率"
+  ],
+  "aspects": "both",
+  "energy": "low",
+  "native_duration_s": null,
+  "entry": "plugin.js",
+  "entry_css": null,
+  "scene_name": null,
+  "preview": null,
+  "sample_data": {
+    "items": [
+      {
+        "label": "分辨率",
+        "value": "720p"
+      },
+      {
+        "label": "帧率",
+        "value": "24fps"
+      }
+    ],
+    "text": "调整光线"
+  },
+  "adaptation": "src 为底图或视频，可省略以透明叠加。items 为参数，text 为输入文案，cue 或 startWord/endWord 绑定口播。",
+  "source_origin": "custom",
+  "files": [
+    {
+      "path": "plugin.js",
+      "size": 780,
+      "sha256": "89b8cb9520442a16d8a56ed3debaa9c3961433e536e1fc534649f628aadb0264",
+      "size_bytes": 775
+    }
+  ],
+  "created_at": "2026-12-12T17:14:59+00:00",
+  "updated_at": "2026-12-12T17:14:59+00:00"
+}

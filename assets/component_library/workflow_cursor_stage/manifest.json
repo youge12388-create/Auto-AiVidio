@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "id": "workflow_cursor_stage",
+  "kind": "stage_plugin",
+  "template_id": "workflow_cursor_stage",
+  "title": "工作流节点 · 输入与点击发送",
+  "description": "三步流程依次高亮，文件飞入、鼠标提交和实时波形。",
+  "concepts": [
+    "process",
+    "input",
+    "send"
+  ],
+  "uses": [
+    "recording-focus"
+  ],
+  "tags": [
+    "打字",
+    "提示词",
+    "点击",
+    "鼠标",
+    "工作流",
+    "流程",
+    "节点",
+    "发送",
+    "光标"
+  ],
+  "aspects": "both",
+  "energy": "low",
+  "native_duration_s": null,
+  "entry": "plugin.js",
+  "entry_css": null,
+  "scene_name": null,
+  "preview": null,
+  "sample_data": {
+    "steps": [
+      "导入",
+      "整理",
+      "交付"
+    ],
+    "text": "提取重点",
+    "file": "notes.txt"
+  },
+  "adaptation": "steps 可用字符串或 {label,cue}。text/file 为输入内容，startWord/endWord 绑定输入到发送。",
+  "source_origin": "custom",
+  "files": [
+    {
+      "path": "plugin.js",
+      "size": 1342,
+      "sha256": "d3afb9914474d31dd30188857ea75955c6a4c2e32de50cdacfc2939b2a6d420a",
+      "size_bytes": 1342
+    }
+  ],
+  "created_at": "2026-12-12T17:14:59+00:00",
+  "updated_at": "2026-12-12T17:14:59+00:00"
+}

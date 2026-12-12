@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "id": "spotlight_compare_stage",
+  "kind": "stage_plugin",
+  "template_id": "spotlight_compare_stage",
+  "title": "双卡聚光灯 · 横向对比柱",
+  "description": "聚焦两种方案，宽窄焦点平滑互换，按需展示成本对比。",
+  "concepts": [
+    "comparison",
+    "focus",
+    "data"
+  ],
+  "uses": [
+    "data"
+  ],
+  "tags": [
+    "聚光灯",
+    "对比",
+    "比较",
+    "双卡",
+    "柱状图",
+    "竞品",
+    "横向",
+    "vs"
+  ],
+  "aspects": "both",
+  "energy": "low",
+  "native_duration_s": null,
+  "entry": "plugin.js",
+  "entry_css": null,
+  "scene_name": null,
+  "preview": null,
+  "sample_data": {
+    "items": [
+      "基准",
+      "优化"
+    ],
+    "rows": [
+      {
+        "label": "基准",
+        "value": 100
+      },
+      {
+        "label": "优化",
+        "value": 33,
+        "highlight": true
+      }
+    ]
+  },
+  "adaptation": "items 支持文字或 {src,label}，rows 为可选数值行，cue 启动换焦，barCue 控制对比柱。",
+  "source_origin": "custom",
+  "files": [
+    {
+      "path": "plugin.js",
+      "size": 804,
+      "sha256": "b2714965e128cbcea6fb6ce8ef3bef8f9f7f2d5b3f37f6d1adc49cf768bf41ad",
+      "size_bytes": 804
+    }
+  ],
+  "created_at": "2026-12-12T17:14:59+00:00",
+  "updated_at": "2026-12-12T17:14:59+00:00"
+}

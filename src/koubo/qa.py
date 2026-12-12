@@ -538,6 +538,46 @@ def _count_polarity_flips(scenes: list[dict[str, Any]]) -> int:
     return flips
 
 
+def _style_contract_discipline(contract: dict, scenes: list[dict]) -> dict:
+    """只检查显式效果标记，不把旁白、素材名或创作说明当作效果。"""
+    def normalize(value: str) -> str:
+        word = re.sub(r"(?<=[a-z])(?=[A-Z])", "_", value.strip()).lower().replace("-", "_")
+        return {"shake": "screen_shake", "camera_shake": "screen_shake",
+                "flash_white": "white_flash", "闪白": "white_flash", "震屏": "screen_shake"}.get(word, word)
+
+    raw = contract["banned_effects"]
+    banned = {normalize(v) for v in ([raw] if isinstance(raw, str) else raw) if isinstance(v, str)}
+    fields = {"transition", "enter_transition", "exit_transition", "effect", "effects", "fx",
+              "animation", "motion", "camera_motion", "visual_effects"}
+
+    def effects(obj, marker=False):
+        if isinstance(obj, list):
+            for entry in obj:
+                yield from effects(entry, marker)
+        elif isinstance(obj, dict):
+            if marker and obj.get("enabled") is False:
+                return
+            for key, value in obj.items():
+                key = normalize(key)
+                if key in banned and value and not (isinstance(value, dict) and value.get("enabled") is False):
+                    yield key
+                elif key in fields or (marker and key in {"kind", "name", "type", "id"}):
+                    yield from effects(value, True)
+                elif key in {"data", "speech_cues"}:
+                    yield from effects(value)
+        elif marker and isinstance(obj, str):
+            yield normalize(obj)
+
+    violations = []
+    for i, sc in enumerate(scenes, 1):
+        hits = banned.intersection(effects(sc))
+        if hits:
+            violations.append(f"{sc.get('id') or i} ({', '.join(sorted(hits))})")
+    label = f"{contract.get('name') or '未指定'} / {contract.get('polarity') or '未指定'}"
+    return _check_item("style_contract_discipline", "visual", "fail" if violations else "pass",
+                       f"审美决定表 {label}，" + ("禁用效果：" + "、".join(violations) if violations else "禁用效果检查通过"))
+
+
 def run_qa_audit(
     project_dir: str | Path,
     mode: str = "full",
@@ -680,10 +720,14 @@ def run_qa_audit(
 
     # --- 1. 自由画布实现完整性与视觉多样性门禁（彻底解除固定模板/固定主题束缚） ---
     scenes = sorted(storyboard.get("scenes") or [], key=lambda s: float(s.get("start", 0.0)))
+    contract = meta.get("style_contract")
+    if isinstance(contract, dict) and isinstance(contract.get("banned_effects"), (list, str)):
+        checks.append(_style_contract_discipline(contract, scenes))
 
     def _scene_label(sc: dict[str, Any], idx: int = 0) -> str:
         return str(
             sc.get("renderer")
+            or sc.get("component")
             or sc.get("scene")
             or sc.get("id")
             or sc.get("html")
@@ -1193,14 +1237,14 @@ def run_qa_audit(
     verified_moving_ids = {
         str(item.get("scene_id") or "")
         for item in ((motion_audit or {}).get("scenes") or [])
-        if isinstance(item, dict) and float(item.get("max_change_ratio") or 0.0) >= 0.008
+        if isinstance(item, dict) and float(item.get("evolution_ratio", item.get("max_change_ratio")) or 0.0) >= 0.008
     }
 
     camera_cues = normalize_camera_track(storyboard)
     metrics["focus_zoom_count"] = len(camera_cues)
     eval_scenes = [
         sc for sc in scenes
-        if any(sc.get(k) for k in ("renderer", "scene", "html", "html_src", "template"))
+        if any(sc.get(k) for k in ("renderer", "component", "scene", "html", "html_src", "template"))
         and sc.get("template") not in ("none", "chapter_bumper")
         and not sc.get("no_edit")
         and (float(sc.get("end", 0.0)) - float(sc.get("start", 0.0))) >= 1.2
@@ -1297,13 +1341,13 @@ def run_qa_audit(
         if frozen:
             checks.append(_check_item(
                 "attention_motion_alive", "motion", "fail",
-                f"实测有 {len(frozen)} 幕开场/主动作画面几乎完全静止（像素变化 < 0.5%，疑似静态 PPT）：{', '.join(frozen[:6])}",
+                f"实测有 {len(frozen)} 幕开场、主动作或幕内演进几乎静止（像素变化 < 0.5%，疑似静态 PPT）：{', '.join(frozen[:6])}",
                 "检查对应幕的 ctx.cue() / 镜头推进 / 画面重排是否真正随时间变化，并重跑 preflight 复测实帧",
             ))
         elif motion_audit.get("scenes"):
             checks.append(_check_item(
                 "attention_motion_alive", "motion", "pass",
-                f"实测全部 {len(motion_audit['scenes'])} 幕开场与主动作画面均有真实像素变化，无静止 PPT 死帧",
+                f"共 {len(motion_audit['scenes'])} 幕通过开场、主动作或幕内演进抽检",
             ))
 
     # --- 4b. 剪辑手法克制与粗剪接缝校验（融合 Editing Craft / kelip-edit 统计红线） ---
@@ -1961,7 +2005,8 @@ def _motion_samples(sc: dict, opening: bool, fps: int) -> list[tuple[float, str]
     key = att.get("cue") if isinstance(att, dict) else None
     cues = [c for c in sc.get("speech_cues") or [] if isinstance(c, dict)]
     cue = next((c for c in cues if key and c.get("id") == key), None)
-    if not cue and not opening:
+    long_scene = round(end - start, 6) >= 3.0
+    if not cue and not opening and not long_scene:
         return []
     if not cue and cues:
         cue = min(cues, key=lambda c: float(c.get("local_t") or 0))
@@ -1977,11 +2022,28 @@ def _motion_samples(sc: dict, opening: bool, fps: int) -> list[tuple[float, str]
         starts = [float(c["t"]) for c in cues if c.get("t") is not None]
         if starts:
             points.append((min(end - 1 / fps, max(starts) + .35), "HOOK"))
+    if long_scene:
+        # 固定三帧优先，剩余预算保留开场和指定动作。25% 之前的入场不计入连续性。
+        priorities = {"OPEN": 0, "ACTION": 1, "BEFORE": 2, "AFTER": 3, "HOOK": 4, "HOLD": 5}
+        points = [(start + (end - start) * pct / 100, f"EVOLVE_{pct}") for pct in (25, 60, 88)] + sorted(
+            points, key=lambda point: priorities[point[1]])
     used = {}
     for t, phase in points:
         if start <= t < end and all(abs(t - u) >= 1 / fps for u in used):
             used[round(t, 3)] = phase
-    return list(used.items())
+            if len(used) == 5:
+                break
+    return sorted(used.items())
+
+
+def _is_frozen_motion(entry: dict) -> bool:
+    """长幕只看 25% 之后的连续变化，短幕沿用开场/主动作判断。"""
+    pairs = entry["pairs"]
+    for i, pair in enumerate(pairs):
+        if pair["from"] == "EVOLVE_25":
+            entry["evolution_ratio"] = max(p["change_ratio"] for p in pairs[i:])
+            return entry["evolution_ratio"] < 0.005
+    return bool(pairs and (entry["opening"] or entry["has_attention"]) and entry["max_change_ratio"] < 0.005)
 
 
 def export_motion_excerpt(project_dir: Path, at: float) -> Path:
@@ -2055,6 +2117,7 @@ def generate_contact_sheet(
         st, ed = float(sc["start"]), float(sc["end"])
         lbl = str(
             sc.get("renderer")
+            or sc.get("component")
             or sc.get("scene")
             or sc.get("id")
             or sc.get("html")
@@ -2064,7 +2127,7 @@ def generate_contact_sheet(
         ).strip()
         t_rep = round(min(duration - 0.1, max(0.05, st + (ed - st) * 0.65)), 2)
         points = _motion_samples(sc, idx_sc == 0, int(meta.get("fps") or 30))
-        if not any(abs(t - t_rep) < 0.10 for t, _ in points):
+        if len(points) < 5 and not any(phase == "EVOLVE_60" or abs(t - t_rep) < 0.10 for t, phase in points):
             points.append((t_rep, ""))
         for t, phase in points:
             slots.append({
@@ -2307,7 +2370,7 @@ img{{width:480px;border-radius:10px;border:1px solid #2A2F3A;display:block}}
     frozen_scenes = [
         it["scene_id"]
         for it in motion_scenes
-        if it["pairs"] and (it["opening"] or it["has_attention"]) and float(it["max_change_ratio"]) < 0.005
+        if _is_frozen_motion(it)
     ]
     motion_audit = {
         "project": proj.name,

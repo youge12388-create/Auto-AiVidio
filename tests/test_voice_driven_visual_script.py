@@ -163,7 +163,11 @@ class AttentionTests(unittest.TestCase):
     def test_dynamic_sampling_and_camera_coverage(self):
         sc = dict(id="x", renderer="x", start=0., end=4., attention={"cue": "cut"},
                   speech_cues=[dict(id="cut", t=1., duration=.6)])
-        self.assertEqual(_motion_samples(sc, False, 30), [(.9, "BEFORE"), (1.27, "ACTION"), (1.68, "AFTER")])
+        self.assertEqual(_motion_samples({**sc, "end": 2.9}, False, 30),
+                         [(.9, "BEFORE"), (1.27, "ACTION"), (1.68, "AFTER")])
+        self.assertEqual(_motion_samples(sc, False, 30),
+                         [(.9, "BEFORE"), (1., "EVOLVE_25"), (1.27, "ACTION"),
+                          (2.4, "EVOLVE_60"), (3.52, "EVOLVE_88")])
         self.assertEqual(_motion_samples(sc, True, 30)[0], (0., "OPEN"))
         with tempfile.TemporaryDirectory() as td:
             sb = {"meta": {"duration": 4, "no_presenter": True}, "scenes": [sc]}

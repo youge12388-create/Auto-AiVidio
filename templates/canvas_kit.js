@@ -19,6 +19,18 @@
   let _stageH = 1080;
   let _depthPass = "all";
 
+  // 旧片不强加主题，也不自动画背景。每次返回独立的样式对象。
+  function getStyleContract() {
+    const style = _storyboard?.meta?.style_contract || {};
+    return {
+      bg_light: "#fafafa", bg_dark: "#181818", surface: "#fff", surface_dark: "rgba(20,20,20,.8)",
+      ink: "#181818", ink_dark: "#fff", muted: "#737373", accent: "#525252",
+      radius: 16, shadow: "0 12px 36px rgba(0,0,0,.1)", optical_grain: 0,
+      fontFamily: style.font_family || "inherit", ...style,
+      accent_soft: style.accent_soft ?? `color-mix(in srgb, ${style.accent || "#525252"} 14%, transparent)`,
+    };
+  }
+
   /* ── 1. 纯数学与物理缓动工具 ─────────────────────────────────────── */
   function clamp(v, lo, hi) {
     return v < lo ? lo : v > hi ? hi : v;
@@ -301,6 +313,37 @@
       if (fromWords != null) return fromWords;
     }
     return fallbackLocalT != null ? Number(fallbackLocalT) : 0;
+  }
+
+  function cueRaw(sc, localT, keyOrWord, opts = {}) {
+    const at = getCueTime(sc, keyOrWord, opts.fallbackLocalT ?? NaN) - (opts.leadSec ?? 0);
+    if (!Number.isFinite(at)) return 0;
+    const dur = Math.max(0, opts.dur ?? 0.55);
+    if (!dur) return Number(localT >= at);
+    const p = (localT - at) / dur + (opts.finishAt ? 1 : 0);
+    return Math.round(clamp(p, 0, 1) * 1e12) / 1e12;
+  }
+
+  function cueSpan(sc, localT, startWord, endWord, opts = {}) {
+    const start = getCueTime(sc, startWord, opts.fallbackLocalT ?? NaN);
+    const end = getCueTime(sc, endWord, opts.fallbackEndLocalT ?? NaN);
+    if (!(end > start)) return 0;
+    return _resolveEase(opts.ease || "linear")(invLerp(start, end, localT));
+  }
+
+  // 连续节拍以秒为单位，支持 [1, 2, 1] 或 [{id, dur}, ...]。
+  function stagePhase(localT, beats = []) {
+    let start = 0;
+    for (let index = 0; index < beats.length; index++) {
+      const beat = beats[index];
+      const dur = Math.max(0, Number(beat?.dur ?? beat?.duration ?? beat) || 0);
+      if (localT < start + dur || index === beats.length - 1) {
+        const t = clamp(localT - start, 0, dur);
+        return { index, localT: t, progress: dur ? t / dur : 1, id: beat?.id ?? index };
+      }
+      start += dur;
+    }
+    return { index: -1, localT: 0, progress: 0, id: null };
   }
 
   function evalCue(sc, localT, keyOrWord, durSec, easeFn, fallbackLocalT) {
@@ -595,12 +638,12 @@
   }
 
   /**
-   * 滚停数字组件（tabular-nums + easeOutQuart + 落稳微弹）
+   * 滚停数字默认接 cueRaw；若传入已缓动的 cue，须设 alreadyEased: true。
    */
   function rollingNumber(fromVal, toVal, progress, opts) {
     const o = opts || {};
     const rawP = clamp(Number(progress || 0), 0, 1);
-    const eased = _resolveEase(o.ease || "easeOutQuart")(rawP);
+    const eased = o.alreadyEased ? rawP : _resolveEase(o.ease || "easeOutCubic")(rawP);
     const val = lerp(Number(fromVal || 0), Number(toVal || 0), eased);
     const decimals = Math.max(0, Number(o.decimals || 0));
     const fixed = decimals > 0 ? val.toFixed(decimals) : String(Math.round(val));
@@ -879,6 +922,259 @@
     return node;
   }
 
+  // 画面原语只消费当前帧。style 覆盖根节点 CSS，contract 用于局部改写审美决定表。
+  const unit = p => clamp(Number(p) || 0, 0, 1);
+  const px = v => typeof v === "number" ? v + "px" : v;
+  const box = (style, ...children) => el("div", { style }, ...children);
+  const fill = { position: "absolute", inset: 0 };
+  const center = { display: "grid", placeItems: "center" };
+  function theme(o) {
+    return { ...getStyleContract(), ...o.contract };
+  }
+  function surface(o, s, css, ...children) {
+    return box({ position: "relative", boxSizing: "border-box", fontFamily: o.fontFamily || s.fontFamily,
+      color: s.ink, ...css, ...o.style }, ...children);
+  }
+  function cardContent(item) {
+    if (typeof item !== "object" || item == null || item.nodeType) return item;
+    if (item.content != null) return item.content;
+    return [
+      item.src && el("img", { src: resolveAsset(item.src), style: {
+        ...fill, width: "100%", height: "100%", objectFit: item.fit || "cover" } }),
+      box({ position: "relative", ...item.textStyle }, item.label ?? item.title ?? item.value),
+    ];
+  }
+
+  function opticalTiltStage(o = {}, ...children) {
+    const s = theme(o);
+    const band = o.focusBand ?? [0.28, 0.72];
+    const lo = unit(Array.isArray(band) ? band[0] : (1 - band) / 2) * 100;
+    const hi = unit(Array.isArray(band) ? band[1] : (1 + band) / 2) * 100;
+    const grain = unit(o.grainOpacity ?? s.optical_grain);
+    const noise = '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160"><filter id="n"><feTurbulence type="fractalNoise" baseFrequency=".78" numOctaves="3" seed="17"/></filter><rect width="100%" height="100%" filter="url(#n)"/></svg>';
+    return surface(o, s, {
+      width: "100%", height: "100%", transformOrigin: o.origin || "center",
+      transform: `perspective(${px(o.perspective ?? 1400)}) rotateX(${o.tiltX ?? 0}deg) rotateY(${o.tiltY ?? 0}deg)`,
+    }, children,
+    o.dofBlurPx > 0 && box({ ...fill, pointerEvents: "none", backdropFilter: `blur(${o.dofBlurPx}px)`,
+      maskImage: `linear-gradient(black,transparent ${lo}%,transparent ${hi}%,black)` }),
+    grain > 0 && box({ ...fill, pointerEvents: "none", opacity: grain,
+      background: `url("data:image/svg+xml,${encodeURIComponent(noise)}") repeat`, mixBlendMode: o.grainBlend || "multiply" }));
+  }
+
+  function spotlightDeck(items, activeIndexOrMix, o = {}) {
+    const s = theme(o);
+    const mix = clamp(Number(activeIndexOrMix ?? o.activeMix) || 0, 0, Math.max(0, items.length - 1));
+    return surface(o, s, { display: "flex", gap: px(o.gap ?? 24), height: "100%",
+      flexDirection: o.direction || "row" }, items.map((item, i) => {
+      const k = smoothstep(0, 1, 1 - Math.abs(i - mix));
+      return box({ ...center, overflow: "hidden", position: "relative", minWidth: 0, minHeight: 0,
+        flex: `${lerp(1, o.weight ?? 2.2, k)} 1 0%`, borderRadius: px(s.radius), background: s.surface,
+        opacity: lerp(o.dim ?? 0.55, 1, k), transform: `scale(${lerp(0.94, 1, k)})`,
+        filter: `grayscale(${1 - k})`, boxShadow: s.shadow, ...o.cardStyle, ...item?.cardStyle },
+      cardContent(item), box({ ...fill, borderRadius: "inherit", opacity: k, pointerEvents: "none",
+        boxShadow: `inset 0 0 0 ${px(o.stroke ?? 3)} ${o.accent || s.accent}` }));
+    }));
+  }
+
+  function radialRing(value, rawProgress, o = {}) {
+    const s = theme(o);
+    const p = _resolveEase(o.ease)(unit(rawProgress));
+    const size = o.size ?? 340;
+    const fraction = unit(value / (o.max || 100)) * p;
+    const circle = { cx: 50, cy: 50, r: 44, fill: "none", "stroke-width": o.stroke ?? 6 };
+    return surface(o, s, { ...center, width: px(size), gap: "0.5em", textAlign: "center" },
+      box({ ...center, width: "100%", aspectRatio: "1", position: "relative" },
+        svg("svg", { viewBox: "0 0 100 100", style: { ...fill, width: "100%", height: "100%" } },
+          svg("circle", { ...circle, stroke: o.track || s.accent_soft }),
+          svg("circle", { ...circle, stroke: o.accent || s.accent, pathLength: 1,
+            "stroke-dasharray": `${fraction} 1`, "stroke-linecap": "round", opacity: fraction ? 1 : 0,
+            transform: "rotate(-90 50 50)" })),
+        box({ ...center, gap: "0.2em" },
+          rollingNumber(0, value, p, { alreadyEased: true, decimals: o.decimals,
+            suffix: o.suffix ?? "%", prefix: o.prefix, settlePop: 0,
+            style: { fontSize: px(o.fontSize ?? size * 0.19), fontWeight: 700, ...o.numberStyle } }),
+          o.subtitle && box({ color: s.muted, fontSize: px(size * 0.058), ...o.subtitleStyle }, o.subtitle))),
+      o.note && box({ color: s.muted, fontSize: px(size * 0.05), ...o.noteStyle }, o.note));
+  }
+
+  function metricBarCompare(rows, rawProgress, o = {}) {
+    const s = theme(o);
+    const p = _resolveEase(o.ease)(unit(rawProgress));
+    const max = o.max || Math.max(1, ...rows.map(row => Number(row.value ?? row) || 0));
+    return surface(o, s, { display: "grid", gap: px(o.gap ?? 16), fontVariantNumeric: "tabular-nums" },
+      rows.map((row, i) => {
+        const value = Number(row.value ?? row) || 0;
+        const high = row.highlight ?? (i === o.highlightIndex);
+        const color = row.color || (high ? o.accent || s.accent : s.muted);
+        return box({ display: "grid", gridTemplateColumns: o.columns || "1fr 4fr 1fr", alignItems: "center",
+          gap: "0.7em", ...o.rowStyle }, row.label ?? "",
+          box({ background: s.accent_soft, borderRadius: px(s.radius), overflow: "hidden" },
+            box({ width: unit(value / max) * p * 100 + "%", height: px(o.height ?? 16), background: color })),
+          rollingNumber(0, value, p, { alreadyEased: true, settlePop: 0, decimals: o.decimals,
+            suffix: row.suffix ?? o.suffix ?? "%", style: { color, textAlign: "right" } }));
+      }));
+  }
+  function odometerNumber(fromVal, toVal, rawProgress, o = {}) {
+    const s = theme(o);
+    const raw = unit(rawProgress);
+    const ease = _resolveEase(o.ease);
+    const p = ease(raw);
+    const decimals = clamp(Math.trunc(o.decimals || 0), 0, 12);
+    const scale = 10 ** decimals;
+    const from = Math.round(fromVal * scale), to = Math.round(toVal * scale);
+    const current = lerp(from, to, p);
+    const value = Math.abs(current);
+    const whole = Math.floor(value);
+    const digits = Math.max(decimals + 1, o.minDigits || 1, String(whole).length);
+    const velocity = raw > 0 && raw < 1 && from !== to
+      ? Math.abs(ease(unit(raw + 0.001)) - ease(unit(raw - 0.001))) / 0.002 : 0;
+    const blur = Math.round(unit(velocity / 2) * (o.blurY ?? 1.8) * 100) / 100;
+    const filterId = o.filterId || "koubo-roll-" + Math.round(blur * 100);
+    const wheels = [];
+    // 高位只在低位即将进位时转动，倒放与负数也只由当前值决定。
+    for (let i = digits - 1; i >= 0; i--) {
+      const place = 10 ** i;
+      const digit = Math.floor(whole / place) % 10;
+      const offset = whole % place === place - 1 ? value - whole : 0;
+      if (i === decimals - 1) wheels.push(".");
+      else if (o.comma !== false && i < digits - 1 && (i + 1 - decimals) % 3 === 0 && i >= decimals) wheels.push(",");
+      wheels.push(box({ overflow: "hidden", height: "1.2em", width: "1ch" },
+        box({ transform: `translateY(${-1.2 * offset}em)`,
+          filter: blur && offset ? `url(#${filterId})` : "none" },
+        box({}, digit), box({}, (digit + 1) % 10))));
+    }
+    return surface(o, s, { display: "inline-flex", alignItems: "center", fontVariantNumeric: "tabular-nums",
+      lineHeight: 1.2, fontWeight: 700, fontSize: px(o.fontSize ?? 96) },
+    blur > 0 && svg("svg", { width: 0, height: 0, style: { position: "absolute" } },
+      svg("defs", {}, svg("filter", { id: filterId }, svg("feGaussianBlur", { stdDeviation: "0 " + blur })))),
+    o.prefix, current < 0 ? "−" : "", wheels, o.suffix);
+  }
+
+  function typedText(text, progress, t, color) {
+    const chars = Array.from(text || "");
+    return box({ whiteSpace: "pre-wrap", overflowWrap: "anywhere" },
+      chars.slice(0, Math.floor(chars.length * unit(progress))).join(""),
+      el("span", { style: { display: "inline-block", height: "1em", width: "0.08em",
+        verticalAlign: "text-bottom", background: color, opacity: t % 0.9 < 0.52 ? 1 : 0 } }));
+  }
+
+  function livePromptCursor(o = {}) {
+    const s = theme(o);
+    const p = unit(o.progress);
+    const t = o.localT ?? p * 5;
+    const accent = o.accent || s.accent;
+    const sent = p >= (o.clickAt ?? 0.84);
+    const clickAt = o.clickAt ?? 0.84;
+    const press = unit(1 - Math.abs(p - clickAt) / 0.055);
+    const move = smoothstep(o.moveAt ?? 0.36, clickAt, p);
+    const path = o.path || [[12, 15], [35, 98], [72, 12], [87, 72]];
+    const coord = i => {
+      const [a, b, c, d] = path.map(pt => pt[i]);
+      const u = 1 - move;
+      return u ** 3 * a + 3 * u ** 2 * move * b + 3 * u * move ** 2 * c + move ** 3 * d;
+    };
+    const fly = easeOutCubic(unit(o.fileProgress ?? p / 0.3));
+    const bars = Array.from({ length: o.bars ?? 18 }, (_, i) => {
+      const wave = o.waveform?.[i] ?? Math.abs(Math.sin(i * 1.72 + t * 6) * Math.cos(i * 0.3 - t * 4));
+      return box({ width: "0.12em", height: (0.12 + unit(wave) * (sent ? 0.2 : 0.95)) + "em",
+        borderRadius: "1em", background: accent });
+    });
+    return surface(o, s, { background: s.surface, boxShadow: s.shadow, borderRadius: px(s.radius),
+      padding: "1em 26% 1em 1em", fontSize: px(o.fontSize ?? 30), display: "grid", gap: "0.6em" },
+    o.file && box({ width: "fit-content", padding: ".18em .6em", background: s.accent_soft, fontSize: ".72em",
+      borderRadius: px(s.radius), opacity: fly, transform: `translate(${(1 - fly) * -30}%,${(fly - 1) * 200}%)` }, o.file),
+    typedText(o.text, o.typeProgress ?? p / 0.65, t, accent),
+    box({ display: "flex", gap: "0.1em", alignItems: "center", height: "1.2em" }, bars),
+    box({ ...center, position: "absolute", right: "3%", top: "55%", width: "20%", height: "34%",
+      fontSize: ".78em", background: sent ? s.accent_soft : accent, color: sent ? s.ink : s.ink_dark,
+      borderRadius: px(s.radius), transform: `scale(${1 - press * 0.1})`, ...o.buttonStyle },
+      sent ? o.sentLabel ?? "已发送 ✓" : o.sendLabel ?? "发送"),
+    svg("svg", { viewBox: "0 0 30 36", style: { position: "absolute", width: "1.1em",
+      left: coord(0) + "%", top: coord(1) + "%", transform: `scale(${1 - press * 0.2})` } },
+      svg("path", { d: "M2 2L26 21L15 22L10 33Z", fill: s.ink, stroke: s.surface, "stroke-width": 2 })));
+  }
+
+  function mediaHudOverlay(o = {}) {
+    const s = theme(o);
+    const p = unit(o.progress);
+    const items = o.items || [];
+    const active = o.activeIndex ?? p * items.length - 1;
+    const accent = o.accent || s.accent;
+    return surface(o, s, { position: "absolute", left: "8%", right: "8%", bottom: "14%",
+      background: s.surface_dark, color: s.ink_dark, backdropFilter: `blur(${o.blur ?? 20}px)`,
+      borderRadius: px(s.radius), padding: ".85em 1.2em", fontSize: px(o.fontSize ?? 32),
+      boxShadow: s.shadow, display: "grid", gap: "0.7em" },
+    items.length > 0 && box({ display: "flex", gap: "1.4em", flexWrap: "wrap", ...o.rowStyle },
+      items.map((item, i) => box({ opacity: lerp(0.35, 1, unit(active + 1 - i)), fontVariantNumeric: "tabular-nums",
+        display: "flex", gap: ".45em", alignItems: "baseline" },
+      box({ width: ".28em", height: ".28em", background: accent, borderRadius: "50%", alignSelf: "center" }),
+      el("span", { style: { fontWeight: 800 } }, typeof item === "object" ? item.label : item),
+      typeof item === "object" && item.value != null && el("span", { style: { fontSize: ".72em", opacity: 0.78 } }, item.value)))),
+    o.text && typedText(o.text, o.typeProgress ?? p, o.localT ?? p * 5, accent));
+  }
+
+  function perspectiveFilmstrip(cards, progress, o = {}) {
+    const s = theme(o);
+    const current = unit(progress) * Math.max(0, cards.length - 1);
+    const width = o.widthPct ?? 40;
+    return surface(o, s, { height: "100%", overflow: "hidden", perspective: px(o.perspective ?? 1200) },
+      cards.map((item, i) => {
+        const d = i - current;
+        return box({ ...center, position: "absolute", left: (50 - width / 2) + "%", top: "6%",
+          width: width + "%", height: "74%", overflow: "hidden", borderRadius: px(s.radius),
+          background: s.surface, boxShadow: s.shadow, opacity: unit(1 - Math.abs(d) * 0.26),
+          transform: `translateX(${d * (o.stepPct ?? 108)}%) rotateY(${clamp(-d, -1, 1) * (o.tilt ?? 18)}deg)`,
+          ...o.cardStyle, ...item?.cardStyle }, cardContent(item));
+      }),
+      box({ position: "absolute", bottom: "4%", width: "100%", display: "flex", justifyContent: "center",
+        gap: ".5em", ...o.rankStyle }, cards.map((card, i) => {
+        const active = i === Math.round(current);
+        return box({ padding: ".2em .65em", borderRadius: "2em", color: active ? s.ink_dark : s.muted,
+          background: active ? o.accent || s.accent : s.surface }, card.rank ?? "#" + (i + 1));
+      })));
+  }
+
+  function bentoRecapWall(items, progress, o = {}) {
+    const s = theme(o);
+    const cols = Math.max(1, o.columns ?? 3);
+    const rows = Math.max(1, Math.ceil(items.length / cols));
+    return surface(o, s, { display: "grid", height: "100%", gap: px(o.gap ?? 20),
+      gridTemplateColumns: `repeat(${cols}, minmax(0,1fr))`, gridTemplateRows: `repeat(${rows}, minmax(0,1fr))` },
+    items.map((item, i) => {
+      const k = easeOutCubic(unit((unit(progress) - (i / Math.max(1, items.length - 1)) * 0.68) / 0.32));
+      return box({ ...center, position: "relative", overflow: "hidden", background: s.surface,
+        boxShadow: s.shadow, borderRadius: px(s.radius), opacity: k,
+        transform: `translateY(${(1 - k) * 15}%) scale(${lerp(0.9, 1, k)})`,
+        ...o.cardStyle, ...item?.cardStyle }, cardContent(item));
+    }));
+  }
+
+  function editorialMark(text, rawProgress, o = {}) {
+    const s = theme(o);
+    const p = easeOutCubic(unit(rawProgress));
+    return el("span", { style: { display: "inline-block", fontFamily: o.fontFamily || s.fontFamily,
+      color: s.ink, padding: o.sticker ? ".14em .4em" : "0 .04em", boxShadow: o.sticker ? s.shadow : "none",
+      background: `linear-gradient(${o.color || s.accent_soft} 0 0) left bottom / ${p * 100}% ${o.sticker ? 100 : o.heightPct ?? 42}% no-repeat`,
+      transform: `rotate(${o.rotate ?? (o.sticker ? -3 : 0)}deg)`, ...o.style } }, text);
+  }
+
+  function editorialChrome(o = {}) {
+    const s = theme(o);
+    const at = o.sourcePosition || s.source_note_position || "bottom_left";
+    const inset = o.inset ?? "4%";
+    return surface(o, s, { ...fill, pointerEvents: "none", fontSize: px(o.fontSize ?? 18), color: s.muted },
+      o.sourceNote && box({ position: "absolute", [at.includes("right") ? "right" : "left"]: inset,
+        [at.includes("top") ? "top" : "bottom"]: inset, ...o.sourceStyle }, o.sourceNote),
+      o.brandTag && box({ position: "absolute", top: inset, right: inset, letterSpacing: ".08em",
+        ...o.brandStyle }, o.brandTag));
+  }
+
+  const editorial = {
+    opticalTiltStage, spotlightDeck, radialRing, metricBarCompare, odometerNumber,
+    livePromptCursor, mediaHudOverlay, perspectiveFilmstrip, bentoRecapWall, editorialMark, editorialChrome,
+  };
+
   /* ── 4. 注册与状态管理 API ──────────────────────────────────────── */
   function defineScene(name, fn) {
     const key = String(name || "").trim();
@@ -983,6 +1279,8 @@
   };
 
   const KouboCanvas = {
+    editorial,
+    ...editorial,
     version: "3.0-free-canvas",
     math,
     helpers,
@@ -1003,6 +1301,8 @@
     setDepthPass,
     getDepthPass,
     getStoryboard,
+    getStyleContract,
+    cueRaw, cueSpan, stagePhase,
     _setStoryboard,
     resolveAsset,
     prop,
@@ -1028,6 +1328,7 @@
   };
 
   global.KouboCanvas = KouboCanvas;
+  global.defineScene ??= defineScene;
 
   // 轻量兼容别名（仅用于项目自建组件脚本的注册，不再携带固定主题/模板预设）
   global.KouboStage = {

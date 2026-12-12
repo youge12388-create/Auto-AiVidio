@@ -21,6 +21,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from .component_hub import recommend_hub_for_shots
 from .config import resolve_canvas_size
 from .lexicon import resolve_lexicon_refs, suggest_for_speech
 from .matcher import analyze_content_slots
@@ -110,6 +111,15 @@ def _extract_candidate_cue_words(lines_slice: list[dict[str, Any]]) -> list[dict
             if len(cands) >= 2:
                 break
     return cands[:4]
+
+
+def _merge_style(defaults: dict, overrides: dict) -> dict:
+    result = dict(defaults)
+    for key, value in overrides.items():
+        if isinstance(value, dict) and isinstance(result.get(key), dict):
+            value = _merge_style(result[key], value)
+        result[key] = value
+    return result
 
 
 def init_visual_script(
@@ -258,12 +268,37 @@ def init_visual_script(
             "why": sl.get("why") or "待 AI 写明此刀剪辑与画面语义依据",
         })
 
+    plan = recommend_hub_for_shots(shots)
+    for shot, result in zip(shots, plan["shots"]):
+        shot.update(component="", hub_candidates=result["hub_candidates"])
+
     prod_mode = str(production_mode or "hybrid_talking_head").strip().lower() or "hybrid_talking_head"
     is_pure_motion = prod_mode in {"cinema_3d", "pure_motion", "motion_graphics"}
     script_data: dict[str, Any] = {
         "version": 1,
         "project": proj.name,
         "_draft": True,
+        "style_contract": {
+            "name": "editorial_clean",
+            "polarity": "light_gallery_with_dark_hud",
+            "bg_light": "#F8F9FB",
+            "bg_dark": "#14161B",
+            "surface": "#FFFFFF",
+            "surface_dark": "rgba(20, 22, 27, 0.80)",
+            "ink": "#0F172A",
+            "ink_dark": "#F8FAFC",
+            "muted": "#64748B",
+            "accent": "#7C3AED",
+            "accent_soft": "rgba(124, 58, 237, 0.12)",
+            "radius": 20,
+            "shadow": "0 18px 42px rgba(15, 23, 42, 0.08)",
+            "stage_cadence_sec": [4.0, 6.0],
+            "subtitle_style": "compact_dark_pill",
+            "source_note_position": "bottom_left",
+            "optical_grain": 0.025,
+            "banned_effects": ["screen_shake", "white_flash", "slam_spam", "neon_rainbow"],
+        },
+        "reuse_plan": plan["reuse_plan"],
         "meta": {
             "production_mode": prod_mode,
             "no_presenter": is_pure_motion,
@@ -792,6 +827,8 @@ def compile_visual_script(
         "art_direction": art,
         "no_edit": script_data.get("no_edit") or [],
         "shots": resolved_shots,
+        "style_contract": script_data.get("style_contract") or {},
+        "reuse_plan": script_data.get("reuse_plan") or {},
         "validation": validation,
         "asset_build_list": asset_build_list,
     }
@@ -823,6 +860,16 @@ def compile_visual_script(
             existing_sb = json.loads(sb_path.read_text(encoding="utf-8"))
 
         ex_meta = dict(existing_sb.get("meta") or {})
+        if resolved["style_contract"]:
+            ex_meta["style_contract"] = _merge_style(
+                resolved["style_contract"], ex_meta.get("style_contract") or {})
+        # 只撤销上次编译自动加入的依赖，保留用户主动预载的插件。
+        previous = (ex_meta.get("visual_script") or {}).get("added_components") or []
+        preload = ex_meta.get("components") or []
+        if isinstance(preload, str):
+            preload = [preload]
+        preload = [c for c in preload if c not in previous]
+        added = []
         vs_meta = resolved["meta"]
         cw, ch, is_portrait = resolve_canvas_size({"aspect": vs_meta.get("aspect", ex_meta.get("aspect", "16:9"))})
         ex_meta.update({
@@ -864,6 +911,19 @@ def compile_visual_script(
         for sh in resolved_shots:
             sid = sh["id"]
             base = dict(old_scene_map.get(sid) or {})
+            component = str(sh.get("component") or "").strip()
+            if component:
+                base.update(renderer=component, component=component)
+                if component not in preload and component not in added:
+                    added.append(component)
+            elif "component" in sh and base.get("component"):
+                if base.get("renderer") == base["component"]:
+                    base["renderer"] = sid
+                base.pop("component")
+            if "hub_candidates" in sh:
+                base["hub_candidates"] = sh["hub_candidates"]
+            if isinstance(sh.get("data"), dict):
+                base["data"] = {**sh["data"], **(base.get("data") or {})}
             base.update({
                 "id": sid,
                 "renderer": base.get("renderer") or sid,
@@ -902,6 +962,10 @@ def compile_visual_script(
             else:
                 base.pop("_needs_polish", None)
             merged_scenes.append(base)
+
+        if added or previous:
+            ex_meta["components"] = preload + added
+            ex_meta["visual_script"]["added_components"] = added
 
         audio_sk = script_data.get("audio_skeleton") or {}
         audio_cfg = dict(existing_sb.get("audio") or {

@@ -131,14 +131,14 @@
 
   function resolveSceneRenderer(sc) {
     if (!sc || typeof sc !== "object") return { key: "", fn: null };
-    const candidates = [sc.renderer, sc.scene, sc.template, sc.id];
+    const candidates = [sc.renderer, sc.component, sc.scene, sc.template, sc.id];
     for (let i = 0; i < candidates.length; i++) {
       const k = String(candidates[i] || "").trim();
       if (!k) continue;
       const fn = KC.getSceneRenderer(k);
       if (fn) return { key: k, fn };
     }
-    return { key: String(sc.renderer || sc.scene || sc.id || sc.template || "").trim(), fn: null };
+    return { key: String(sc.renderer || sc.component || sc.scene || sc.id || sc.template || "").trim(), fn: null };
   }
 
   function makeContext(sc, t, extra) {
@@ -175,6 +175,8 @@
         isPortrait: sz.isPortrait,
         scene: sc || null,
         data: (sc && sc.data) || {},
+        style: KC.getStyleContract(),
+        ...KC.editorial,
         meta: SB.meta || {},
         storyboard: SB,
         pass,
@@ -183,6 +185,9 @@
         safeArea: KC.getSafeArea(),
         speech,
         cues,
+        cueRaw: (word, opts) => KC.cueRaw(sc, localT, word, opts),
+        cueSpan: (from, to, opts) => KC.cueSpan(sc, localT, from, to, opts),
+        stagePhase: beats => KC.stagePhase(localT, beats),
         cue: (keyOrWord, durSec, easeFn, fallbackLocalT) =>
           KC.evalCue ? KC.evalCue(sc, localT, keyOrWord, durSec, easeFn, fallbackLocalT) : M.stepProgress(localT, fallbackLocalT || 0, durSec, easeFn),
         beat: (sceneId, cueId, easeFn) => KC.beat(t, sceneId, cueId, easeFn),

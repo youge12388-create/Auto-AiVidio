@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "id": "bento_recap_stage",
+  "kind": "stage_plugin",
+  "template_id": "bento_recap_stage",
+  "title": "九宫格回顾墙 · 总结收束",
+  "description": "终局多张卡片依次落位，按口播回顾要点。",
+  "concepts": [
+    "summary",
+    "cards"
+  ],
+  "uses": [
+    "verdict"
+  ],
+  "tags": [
+    "九宫格",
+    "总结",
+    "回顾",
+    "收束",
+    "终局",
+    "矩阵",
+    "要点",
+    "bento"
+  ],
+  "aspects": "both",
+  "energy": "low",
+  "native_duration_s": null,
+  "entry": "plugin.js",
+  "entry_css": null,
+  "scene_name": null,
+  "preview": null,
+  "sample_data": {
+    "items": [
+      "一",
+      "二",
+      "三",
+      "四",
+      "五",
+      "六",
+      "七",
+      "八",
+      "九"
+    ]
+  },
+  "adaptation": "items 接收文字或 {src,label}，columns 调整列数，startWord/endWord 控制落位区间，optics 叠加光学效果。",
+  "source_origin": "custom",
+  "files": [
+    {
+      "path": "plugin.js",
+      "size": 461,
+      "sha256": "fa1ce3a0f0008d3aa1f0df4b5e0ed94a07c20368ca3afa79d13fb2c9129c9fea",
+      "size_bytes": 461
+    }
+  ],
+  "created_at": "2026-12-12T17:14:59+00:00",
+  "updated_at": "2026-12-12T17:14:59+00:00"
+}

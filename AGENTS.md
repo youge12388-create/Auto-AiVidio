@@ -31,7 +31,7 @@
    - 先从 `xiaolin`（27.5 刀/分）/ `hetongxue`（24.2 刀/分）/ `mediastorm`（17.7 刀/分）/ `koubo_pip` 选定剪辑节奏基准，再按文案与素材自由设计画面；
    - **挂在具体词上，不做机械翻页 PPT**：优先挂名词/地名/型号/数字与转折连词；停顿后词早 `~120ms` 切进停顿、句中词卡 Whisper 开口 `~0ms`，整屏 `≤ 0.35s` 吸进停顿；换镜 **87%–95% 用硬切**（转场 5%–13%），低能量占 80%–90%；字/图停留 **`≥ 1.0s`**，最后动作离下一刀 **`≥ 0.5s`**；主动登记 `no_edit` 留白句与每刀 `why`；粗剪接缝处主讲可见须帧级掩盖；
    - 截图数字与口播严格一致、隐私信息打码、外部素材标 `source_note`、口播提速（1.03–1.10×）只能在规划前只加速人声与时间轴；
-   - **语音先导与声画同步铁律（语音先出来，画面永远跟着语音与文案走）**：先提取语音骨架（词级时间戳/气口停顿/人声重音峰/粗剪接缝，`make_video.py speech`），再写《声画同步导演画面稿》（`make_video.py script init/validate/compile`），逐幕画面描写（美术世界观、构图分层、专业黑话编号、挂靠词与幕内触发词）全部写实校验通过后才允许动工组建；换镜挂在具体词上（停顿前早 ~120ms 吸进气口、句中 0ms），幕内动画一律 `ctx.cue("触发词", 0.38, M.easeOutCubic)` 绑定人声出口点（或读 `ctx.speech.energy` 做人声能量响应），**严禁盲猜动画秒数**。
+   - **语音先导与声画同步铁律（语音先出来，画面永远跟着语音与文案走）**：先提取语音骨架（词级时间戳/气口停顿/人声重音峰/粗剪接缝，`make_video.py speech`），再写《声画同步导演画面稿》（`make_video.py script init/validate/compile`），逐幕画面描写（美术世界观、构图分层、专业黑话编号、挂靠词与幕内触发词）全部写实校验通过后才允许动工组建；换镜挂在具体词上（停顿前早 ~120ms 吸进气口、句中 0ms），幕内动画用 `ctx.cue`、`ctx.cueRaw` 或 `ctx.cueSpan` 绑定人声出口点（或读 `ctx.speech.energy` 做人声能量响应），**严禁盲猜动画秒数**。
 
 5. **人声、真实 BGM 与画后 Sound Skill 声音精修标准**：
    - 自适应 STFT Wiener 先降噪后轻压 + EBU R128 分级响度母带（`viral_explainer` `-11.5 LUFS` / `editorial_cinema` `-13.5 LUFS` / `music_showcase` `-13.0 LUFS`）；
@@ -51,6 +51,8 @@
    - **只交付用户真正要打开的核心文件**：定调阶段只给概念预演图路径，预览验收阶段只给接触表预览图路径，最终出片默认只给成片视频完整路径（用户明确要进剪映二次编辑时再补剪映草稿路径）；每次渲染 `projects/<name>/output/final.mp4` 后引擎会自动归档一份至 `output/finished_videos/` 并刷新中文备注总清单 `output/finished_videos/README.md`。
 
 ## 2. 高效操作规范
+
+- **创作与回流**：按片改写审美决定表 `style_contract`，由 `ctx.style` 统一色彩、字体与材质。参考 `hub_candidates`，约 60% 用沉淀组件按片改编、40% 原创，比例不设门槛。用 `ctx.cueRaw("词", {finishAt: true})` 先演后收束，数字只缓动一次。4–6 秒舞台保持幕内演进，预审检查 25% / 60% / 88% 实帧，禁用无意义震屏、闪白、砸字轰炸。完片后用 `hub promote` 回流独立优秀组件。
 
 - **读口播内容用 `make_video.py brief` 或 `subtitles.json`**，严禁整读词级 `transcript.json`；
 - **机械活交脚本、创意与审美留给 AI**：先跑 `make_video.py lookdev projects/<name>` 拿素材色温档案，`make_video.py lexicon` 查专业黑话（264 条动效/运镜/布光 + 48 套影像史流派），`make_video.py script init projects/<name>` 生成带语音锚点的《声画同步导演画面稿》并逐幕写实、`script validate/compile` 校验编译 → 原创 2–3 套概念样帧 HTML 跑 `--concepts` 给用户选方向 → 跑 `make_video.py scaffold projects/<name>` 生成纯时间轴与高清素材占位骨架 + 空白 `scenes.js/css` → **把全部精力倾注在每一幕的原创视觉设计与自由代码实现上**（幕内动画用 `ctx.cue("词")` 卡人声出口点，严禁盲猜秒数）；

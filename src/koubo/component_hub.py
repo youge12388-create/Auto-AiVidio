@@ -74,7 +74,7 @@ RENDER_MODE_LABELS: dict[str, str] = {
 _SAFE_ID_RE = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
 _CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
 _REGISTER_RENDERER_RE = re.compile(
-    r"""registerRenderer\s*\(\s*['"]([a-zA-Z0-9_\-]+)['"]"""
+    r"""\b(?:registerRenderer|defineScene)\s*\(\s*['"]([a-zA-Z0-9_\-]+)['"]"""
 )
 
 # 16 类统一视觉概念词典（兼容 FredTalk 14 类并扩展纯文案/破立/开场场景）
@@ -523,16 +523,19 @@ def promote_project_stage_plugin(
     overwrite: bool = False,
     component_library_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """从已有项目的 custom_stage.js (+ 可选 custom_stage.css) 一键抽提沉淀到全局自建组件库。"""
+    """优先沉淀独立插件，兼容只含单个自由组件的 v3 项目。"""
     proj = Path(project_dir).expanduser().resolve()
     js_path = proj / "custom_stage.js"
     if not js_path.is_file():
-        raise FileNotFoundError(f"项目目录中未找到 custom_stage.js: {js_path}")
-    css_path = proj / "custom_stage.css"
+        js_path = proj / "scenes.js"
+    css_path = js_path.with_suffix(".css")
     js_text = js_path.read_text(encoding="utf-8")
+    if js_path.name == "scenes.js" and len(_REGISTER_RENDERER_RE.findall(js_text)) != 1:
+        raise ValueError("请将要沉淀的单个场景独立为 custom_stage.js，避免带入整片逻辑")
     detected_tpl = _detect_stage_template_id(js_text, proj.name)
     cid = sanitize_component_id(component_id or template_id or detected_tpl)
-    final_tpl = sanitize_component_id(template_id or detected_tpl)
+    # 文件夹 ID 需要规范化，JS 注册名则区分大小写且允许连字符。
+    final_tpl = sanitize_component_id(template_id) if template_id else detected_tpl
     return register_component(
         component_id=cid,
         kind="stage_plugin",
@@ -543,7 +546,7 @@ def promote_project_stage_plugin(
         tags=tags,
         aspects=aspects,
         energy=energy,
-        template_id=final_tpl,
+        template_id=template_id,
         source_origin=f"project:{proj.name}",
         overwrite=overwrite,
         component_library_dir=component_library_dir,
@@ -567,7 +570,7 @@ def resolve_library_stage_plugins(
     *,
     component_library_dir: Path | None = None,
 ) -> tuple[list[Path], list[Path]]:
-    """根据 storyboard 中使用的 template / meta.components，解析全局自建组件库中对应的 stage_plugin CSS/JS。"""
+    """按项目声明及场景渲染器按需加载舞台插件，保留旧 template 入口。"""
     lib_dir = Path(component_library_dir).resolve() if component_library_dir else ASSETS_COMPONENT_LIBRARY_DIR.resolve()
     if not lib_dir.is_dir():
         return [], []
@@ -594,7 +597,8 @@ def resolve_library_stage_plugins(
     if isinstance(scenes, list):
         for sc in scenes:
             if isinstance(sc, dict):
-                _add_need(sc.get("template"))
+                for field in ("template", "renderer", "scene", "component"):
+                    _add_need(sc.get(field))
 
     if not needed:
         return [], []
@@ -1225,6 +1229,33 @@ def _rank_items(
 
     scored.sort(key=lambda pair: (-pair[0], pair[1]["uid"]))
     return _spread_across_sources(scored)
+
+
+def recommend_hub_for_shots(
+    shots: list[dict[str, Any]], *, component_library_dir: Path | None = None, top_k: int = 2,
+) -> dict[str, Any]:
+    """只推荐可直出的自建插件。沿用统一词典和排序，不用无关候选凑比例。"""
+    plugins = [
+        item for item in _load_custom_items(component_library_dir)
+        if item["kind"] == "stage_plugin" and any(p.endswith(".js") for p in item["entry_paths"])
+    ]
+    results = []
+    for shot in shots:
+        vision = str(shot.get("visual_vision") or "").strip()
+        query = " ".join((str(shot.get("said") or ""), "" if vision.startswith("待 AI") else vision)).strip()
+        ranked = _rank_items(plugins, query) if query else []
+        candidates = [
+            {"id": item["id"], "title": item["title"], "score": item["score"],
+             "reason": "；".join(item["reasons"])}
+            for item in ranked[:max(0, top_k)]
+        ]
+        results.append({"id": shot.get("id"), "hub_candidates": candidates})
+    eligible = sum(bool(r["hub_candidates"]) for r in results)
+    remix = min(eligible, round(len(results) * 0.6))
+    return {"shots": results, "reuse_plan": {
+        "target_ratio": 0.6, "total": len(results), "eligible": eligible,
+        "remix": remix, "original": len(results) - remix,
+    }}
 
 
 def search_hub(
