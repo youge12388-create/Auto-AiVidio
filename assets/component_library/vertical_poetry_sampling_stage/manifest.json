@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "id": "vertical_poetry_sampling_stage",
+  "kind": "stage_plugin",
+  "template_id": "vertical_poetry_sampling_stage",
+  "title": "暗房竖排古诗语料墙 · 概率采样收束",
+  "description": "2.5D倾斜暗房古典竖排诗词语料矩阵，配合随机采样单字金框高亮、前景宋体逐字渐显与朱红分隔线结语",
+  "concepts": [
+    "text",
+    "focus",
+    "summary",
+    "cards"
+  ],
+  "uses": [
+    "recording-focus",
+    "verdict"
+  ],
+  "tags": [
+    "古诗",
+    "唐诗",
+    "竖排",
+    "语料",
+    "采样",
+    "收尾",
+    "暗房",
+    "宋体",
+    "光学",
+    "微距"
+  ],
+  "aspects": "both",
+  "energy": "low",
+  "native_duration_s": null,
+  "entry": "plugin.js",
+  "entry_css": null,
+  "scene_name": null,
+  "preview": null,
+  "sample_data": null,
+  "adaptation": "在 storyboard.json 场景中直接设置 template='vertical_poetry_sampling_stage'，无需拷贝 JS/CSS 即可全局直出渲染。",
+  "source_origin": "project:vibe_no_llm_macro",
+  "files": [
+    {
+      "path": "plugin.js",
+      "size": 6969,
+      "sha256": "77108d0b5167762bb23d194e1cc975c10dd4892e1d3621341d2aff6236331e1c"
+    }
+  ],
+  "created_at": "2026-12-12T18:53:22+00:00",
+  "updated_at": "2026-12-12T18:53:22+00:00"
+}

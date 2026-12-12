@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-12T18:39:11+00:00",
-  "count": 13,
+  "updated_at": "2026-12-12T18:53:22+00:00",
+  "count": 14,
   "components": [
     {
       "id": "bento_recap_stage",
@@ -328,6 +328,36 @@
         "vs"
       ],
       "updated_at": "2026-12-12T17:14:59+00:00"
+    },
+    {
+      "id": "vertical_poetry_sampling_stage",
+      "kind": "stage_plugin",
+      "template_id": "vertical_poetry_sampling_stage",
+      "title": "暗房竖排古诗语料墙 · 概率采样收束",
+      "aspects": "both",
+      "concepts": [
+        "text",
+        "focus",
+        "summary",
+        "cards"
+      ],
+      "uses": [
+        "recording-focus",
+        "verdict"
+      ],
+      "tags": [
+        "古诗",
+        "唐诗",
+        "竖排",
+        "语料",
+        "采样",
+        "收尾",
+        "暗房",
+        "宋体",
+        "光学",
+        "微距"
+      ],
+      "updated_at": "2026-12-12T18:53:22+00:00"
     },
     {
       "id": "workflow_cursor_stage",
