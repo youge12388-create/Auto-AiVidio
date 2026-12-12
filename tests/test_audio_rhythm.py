@@ -475,7 +475,7 @@ class AudioRhythmEngineTest(unittest.TestCase):
         self.assertAlmostEqual(float(np.median(intervals)), period, delta=0.015)
 
     def test_audio_qa_items_shape(self) -> None:
-        """验证 audio_qa.run_audio_checks 返回与 qa._check_item 完全同构的 6 项音频门禁。"""
+        """验证 audio_qa.run_audio_checks 返回与 qa._check_item 完全同构的 9 项音频门禁。"""
         sr = audio.SAMPLE_RATE
         voice = _make_voice_with_pauses(sr, 8.0, [(0.2, 3.6), (4.2, 7.6)], amp=0.18)
         voice_wav = self.proj / "voice.wav"
@@ -505,6 +505,9 @@ class AudioRhythmEngineTest(unittest.TestCase):
             "sfx_legacy_volume_key",
             "sfx_density_budget",
             "sfx_concurrency",
+            "sfx_unresolved_queries",
+            "sfx_return_to_presenter_restraint",
+            "post_visual_sound_pass",
         }
         self.assertEqual({it["id"] for it in items}, expected_ids)
         for it in items:

@@ -8,9 +8,38 @@ description: >-
   restraint rules plus EBU R128 loudness mastering.
 ---
 
-# Sound Skill · 峰值对齐微音效、8 大动效配方与真实多段 BGM 工程规范
+# Sound Skill · 画后声音精修、峰值对齐微音效与真实多段 BGM 工程规范
 
-本技能融合 [`vibe-motion/sound`](https://github.com/vibe-motion/sound)（浙大猫学长）的演播级选材方法论与 `Auto-AiVidio` 双引擎（`make_video.py` / `vibe.py`）音频节奏架构，核心解决 **声画滞后（拖拍）、闷糊合成 BGM、高频单声道嘶声与音效过载吵闹** 四大顽疾。
+本技能融合 [`vibe-motion/sound`](https://github.com/vibe-motion/sound)（浙大猫学长）的演播级选材方法论与 `Auto-AiVidio` 双引擎（`make_video.py` / `vibe.py`）音频节奏架构，核心解决 **画前盲猜音效、声画滞后（拖拍）、闷糊合成 BGM、高频单声道嘶声与音效过载吵闹** 五大顽疾。
+
+---
+
+## 0. 画后 Sound Skill 声音精修标准工作流（Post-Visual Sound Pass）
+
+**黄金原则：画前只定音乐骨架与留白，画面定型出接触表后再独立精修声音。**
+
+- **画前（导演画面稿阶段）**：只在 `audio_skeleton` 定好 `bgm_style`、`master_profile` 与金句留白原则，不在画面未画完前盲猜零碎音效。
+- **画后（`preflight` 生成 `contact_sheet.jpg` 并完成画面自检后、正式 `render` 之前）**，按三步完成独立声音精修：
+  1. **勘测已定型画面与精确毫秒动作点**：
+     ```bash
+     <PY> make_video.py sound brief projects/<name>
+     ```
+     产出 `output/sound_pass_brief.md/.json`，自动汇集每幕画面材质、`speech_cues` 毫秒锚点、Sound Skill 本地/外网选材建议，以及三类声音禁区（`no_edit`/`sfx_silence`、切回真人主讲留白点、`<1s` 快切禁 Whoosh 点）。
+  2. **看图配音 + 一键执行 Sound Skill 选材、预混音与 9 项声学体检**：
+     - 对照 `output/contact_sheet.jpg` 的真实画面质感与 `sound_pass_brief.md` 编写 `storyboard.json` 的 `audio.sfx_cues`：常规高频动作优先复用本地 44 槽实录，特色物理材质/强语义动作写 `sfx_query`（如 `"ceramic cup click"` / `"heavy rubber stamp"`）交给 Sound Skill 联网挑实录；
+     - 执行闭环精修与快速全片预混音（提前解锁真实 EBU R128 响度实测，并登记 `audio.sound_pass` 状态）：
+       ```bash
+       <PY> make_video.py sound polish projects/<name> --strict
+       # 若希望全片重点动作强制从外部库定制全新差异化实录，附加 --bespoke
+       ```
+  3. **按需局部带完整混音抽听 + 随接触表呈报摘要**：
+     ```bash
+     # 无需整片渲染，切 4 秒含人声降噪 + BGM 闪避 + 峰值对齐 SFX 的真实混音抽听小样
+     <PY> make_video.py sound preview projects/<name> --at <秒>
+     ```
+     最终将 `output/contact_sheet.jpg` 连同 `output/sound_pass_summary.md` 的 3–5 行中文摘要一并交用户验收。
+
+> **9 项自动化音频门禁（`audio_qa.py`）**：在原有 6 项（`bgm_real_asset` / `ebur128_loudness` / `sfx_legacy_volume_key` / `sfx_peak_alignment` / `sfx_density_budget` / `sfx_concurrency`）基础上，新增 `sfx_unresolved_queries`（拦截悬空未解析检索词）、`sfx_return_to_presenter_restraint`（守护切回真人主讲留白）与 `post_visual_sound_pass`（校验画后声音精修状态）。
 
 ---
 

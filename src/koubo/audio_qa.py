@@ -19,6 +19,11 @@ from .audio import (
     resolve_bgm_plan,
 )
 from .config import ASSETS_AUDIO_CUSTOM_DIR, ASSETS_AUDIO_V3_DIR
+from .sound_pass import (
+    _DECORATIVE_TRANSITION_SFX,
+    detect_return_to_presenter_times,
+    find_unresolved_sfx_queries,
+)
 
 
 def _check_item(
@@ -70,13 +75,16 @@ def run_audio_checks(
     custom_dir: Path = ASSETS_AUDIO_CUSTOM_DIR,
     audio_dir: Path = ASSETS_AUDIO_V3_DIR,
 ) -> list[dict[str, Any]]:
-    """执行 6 项音频节奏与响度门禁检查：
+    """执行 9 项音频节奏、响度与画后 Sound Skill 精修门禁检查：
     1. `bgm_real_asset` — 拦截静默回退至 v3 合成 BGM 循环
-    2. `ebur128_loudness` — 校验集成响度 LUFS / LRA / True Peak 是否符合所选 master_profile
-    3. `sfx_peak_alignment` — 校验 peak_time_sec > 60ms 的音效是否启用峰值预滚与视觉提前量
-    4. `sfx_legacy_volume_key` — 拦截 sfx_cues 误用旧版 `volume` 替代 `gain`
+    2. `ebur128_loudness` — 校验集成响度 LUFS / LRA / True Peak 是否符合所选 master_profile（优先实测 final.mp4 / mixed_audio_preview.wav）
+    3. `sfx_legacy_volume_key` — 拦截 sfx_cues 误用旧版 `volume` 替代 `gain`
+    4. `sfx_peak_alignment` — 校验 peak_time_sec > 60ms 的音效是否启用峰值预滚与视觉提前量
     5. `sfx_density_budget` — 按题材原型检验独立 SFX 簇密度与短切禁 Whoosh 红线
     6. `sfx_concurrency` — 校验 100ms 窗口并发 <= 2（复合层除外）与长尾不叠糊
+    7. `sfx_unresolved_queries` — 拦截尚未通过 Sound Skill 检索落地的 sfx_query / search: 占位
+    8. `sfx_return_to_presenter_restraint` — 校验切回真人主讲人默认不加装饰性转场音效
+    9. `post_visual_sound_pass` — 校验画面定型后是否已完成画后 Sound Skill 声音精修闭环
     """
     proj = Path(project_dir)
     dur = _infer_duration(storyboard, duration)
@@ -136,9 +144,12 @@ def run_audio_checks(
         audio_target = Path(final_path)
     else:
         cand_final = proj / "output" / "final.mp4"
+        cand_preview_mix = proj / "output" / "mixed_audio_preview.wav"
         cand_mix = proj / "output" / "mixed_audio.wav"
         if cand_final.is_file():
             audio_target = cand_final
+        elif cand_preview_mix.is_file():
+            audio_target = cand_preview_mix
         elif cand_mix.is_file():
             audio_target = cand_mix
 
@@ -375,6 +386,106 @@ def run_audio_checks(
                 "audio",
                 "pass",
                 "SFX 并发与长尾隔离健康（任意 100ms 窗口非复合并发 <= 2，无长尾叠糊）",
+            )
+        )
+
+    # 7. sfx_unresolved_queries：拦截尚未通过 Sound Skill 下载绑定真实文件的 sfx_query / search: 占位
+    unresolved_q = find_unresolved_sfx_queries(storyboard, proj if proj.exists() else None)
+    if unresolved_q:
+        sample = ", ".join(f"{u['where']}:{u['query']}" for u in unresolved_q[:4])
+        checks.append(
+            _check_item(
+                "sfx_unresolved_queries",
+                "audio",
+                "fail",
+                f"发现 {len(unresolved_q)} 处尚未通过 Sound Skill 检索落地的音效占位: {sample}",
+                f"运行 `make_video.py sound polish {proj}` 自动检索、声学体检并绑定真实实录音效",
+            )
+        )
+    else:
+        checks.append(
+            _check_item(
+                "sfx_unresolved_queries",
+                "audio",
+                "pass",
+                "无悬空未解析的音效检索词，所有音效引用均已指向有效资产",
+            )
+        )
+
+    # 8. sfx_return_to_presenter_restraint：切回真人主讲默认不加装饰性转场音效
+    return_times = detect_return_to_presenter_times(storyboard)
+    return_violations: list[str] = []
+    for rt in return_times:
+        for ev in sfx_events:
+            if ev["name"] not in _DECORATIVE_TRANSITION_SFX:
+                continue
+            ev_t = float(ev.get("anchor_time", ev["time"]))
+            if abs(ev_t - rt) <= 0.12:
+                reason_txt = str(ev.get("reason") or "")
+                if "allow_return_sfx" not in reason_txt and "刻意" not in reason_txt:
+                    return_violations.append(f"{ev['name']}@{rt:.2f}s")
+    if return_violations:
+        checks.append(
+            _check_item(
+                "sfx_return_to_presenter_restraint",
+                "audio",
+                "warn",
+                f"检测到 {len(return_violations)} 处切回真人主讲边界误加装饰转场音: {', '.join(return_violations[:4])}",
+                "切回真人主讲默认保持干净无转场音效；请移除该处装饰音或在 reason 中注明刻意保留理由",
+            )
+        )
+    else:
+        checks.append(
+            _check_item(
+                "sfx_return_to_presenter_restraint",
+                "audio",
+                "pass",
+                f"切回真人主讲留白合规（共检测 {len(return_times)} 处回切边界，无多余转场音）",
+            )
+        )
+
+    # 9. post_visual_sound_pass：画后 Sound Skill 声音精修完成度检查
+    sfx_enabled = bool(audio_cfg.get("sfx_enabled", True))
+    has_scenes = bool(storyboard.get("scenes"))
+    sound_pass_info = audio_cfg.get("sound_pass") if isinstance(audio_cfg.get("sound_pass"), dict) else {}
+    sp_status = str(sound_pass_info.get("status") or "").lower().strip()
+    if not sfx_enabled or not has_scenes:
+        checks.append(
+            _check_item(
+                "post_visual_sound_pass",
+                "audio",
+                "pass",
+                "本片未启用音效或无分镜场景，无需执行画后 Sound Skill 精修",
+            )
+        )
+    elif sp_status == "passed":
+        checks.append(
+            _check_item(
+                "post_visual_sound_pass",
+                "audio",
+                "pass",
+                f"已完成画后 Sound Skill 声音精修（mode={sound_pass_info.get('mode', 'local_first')}, "
+                f"音效={sound_pass_info.get('sfx_events_count', len(sfx_events))} 处）",
+            )
+        )
+    elif sp_status == "needs_fix":
+        checks.append(
+            _check_item(
+                "post_visual_sound_pass",
+                "audio",
+                "warn",
+                f"画后 Sound Skill 声音精修存在待修复项（fail={sound_pass_info.get('qa_fail', '?')}）",
+                f"修复音频告警后重跑 `make_video.py sound polish {proj}`",
+            )
+        )
+    else:
+        checks.append(
+            _check_item(
+                "post_visual_sound_pass",
+                "audio",
+                "warn",
+                "尚未执行画后 Sound Skill 声音精修（建议在画面接触表定型后独立精修音效并预混音实测）",
+                f"运行 `make_video.py sound brief {proj}` 审图配音后，再运行 `make_video.py sound polish {proj}`",
             )
         )
 

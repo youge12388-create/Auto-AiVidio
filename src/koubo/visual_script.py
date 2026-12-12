@@ -225,7 +225,7 @@ def init_visual_script(
                 "local_t": round(max(0.0, t_hit - st), 3),
                 "action": f"待 AI 描写：念到「{cc['at_word']}」瞬间的具体画面动作（{cc['reason']}）",
                 "lexicon": hints["motions"][c_idx % len(hints["motions"])]["id"] if hints["motions"] else "#001",
-                "sfx": sl.get("sfx", "") if c_idx == 0 else "",
+                "sfx": "",  # 留待画面定型后，在画后 Sound Skill 阶段对照预览图与精确动作时间点统一精修
             })
 
         shots.append({
@@ -286,6 +286,12 @@ def init_visual_script(
             "material_and_lighting": "待 AI 用专业材质与布光黑话定调（如暗房颗粒/蓝晒纸纹/磨砂玻璃/伦勃朗光）",
             "typography": "待 AI 定字阶反差（标题:正文 >= 2.4x，留白 30%-45%）",
             "motion_feel": "待 AI 定物理动效手感（如 3-4 帧干脆盖章弹簧 / 阻尼慢推）",
+        },
+        "audio_skeleton": {
+            "bgm_style": "clean_minimal",
+            "master_profile": "editorial_cinema" if editing_style in ("mediastorm", "hetongxue") else "viral_explainer",
+            "silence_notes": "待 AI 标注金句与反差留白段；具体逐幕实录音效在画面定型出接触表后由画后 Sound Skill 阶段统一精修",
+            "post_visual_sound_pass": True,
         },
         "no_edit": [],
         "shots": shots,
@@ -851,11 +857,17 @@ def compile_visual_script(
                 base.pop("_needs_polish", None)
             merged_scenes.append(base)
 
+        audio_sk = script_data.get("audio_skeleton") or {}
         audio_cfg = dict(existing_sb.get("audio") or {
-            "bgm_style": "clean_minimal",
-            "master_profile": "editorial_cinema",
+            "bgm_style": str(audio_sk.get("bgm_style") or "clean_minimal"),
+            "master_profile": str(audio_sk.get("master_profile") or "editorial_cinema"),
             "sfx_policy": vs_meta.get("pacing", "curated"),
         })
+        if isinstance(audio_sk, dict):
+            if audio_sk.get("bgm_style") and not (existing_sb.get("audio") or {}).get("bgm_style"):
+                audio_cfg["bgm_style"] = str(audio_sk["bgm_style"])
+            if audio_sk.get("master_profile") and not (existing_sb.get("audio") or {}).get("master_profile"):
+                audio_cfg["master_profile"] = str(audio_sk["master_profile"])
         manual = [c for c in audio_cfg.get("sfx_cues") or [] if not c.get("visual_cue")]
         audio_cfg["sfx_cues"] = manual + derived_sfx_cues
 

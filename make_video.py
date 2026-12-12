@@ -102,6 +102,12 @@ from koubo.sfx import (  # noqa: E402
     search_sfx,
 )
 from koubo.silence import cut_silences  # noqa: E402
+from koubo.sound_pass import (  # noqa: E402
+    apply_sound_pass,
+    build_sound_brief,
+    find_unresolved_sfx_queries,
+    render_sound_preview,
+)
 from koubo.speech_sync import build_speech_skeleton, format_speech_skeleton_brief, locate_phrase_time  # noqa: E402
 from koubo.stock import (  # noqa: E402
     backfill_broll_usage_ledger,
@@ -362,11 +368,25 @@ def cmd_render(args: argparse.Namespace) -> None:
                 file=sys.stderr,
             )
             sys.exit(2)
-    if getattr(args, "autofill_sfx", False):
+    sb_check_fp = proj / "storyboard.json"
+    sb_precheck: dict[str, Any] = {}
+    if sb_check_fp.is_file():
+        try:
+            sb_precheck = json.loads(sb_check_fp.read_text(encoding="utf-8"))
+        except Exception:
+            sb_precheck = {}
+    unresolved_sfx = find_unresolved_sfx_queries(sb_precheck, proj) if sb_precheck else []
+    if getattr(args, "autofill_sfx", False) or unresolved_sfx:
         af = autofill_project_sfx(proj, license_filter="cc0", bespoke=False, bind=True)
         print(
             f"[sfx/autofill] 渲染前自动配音补齐: 规划 {af['tasks_planned']} 项 -> 完成 {af['resolved_count']} 项"
             + ("（已回写 storyboard.json）" if af.get("storyboard_updated") else "")
+        )
+    sp_state = ((sb_precheck.get("audio") or {}).get("sound_pass") or {}) if isinstance(sb_precheck, dict) else {}
+    if sb_precheck.get("scenes") and bool((sb_precheck.get("audio") or {}).get("sfx_enabled", True)) and sp_state.get("status") != "passed":
+        print(
+            f"[sound/hint] 本片尚未登记画后 Sound Skill 声音精修（建议渲染前先运行: "
+            f"python make_video.py sound polish {args.project}）。"
         )
     print(f"[render] 开始渲染成片: {proj}")
     res = render_final_video(proj, use_cache=not args.no_cache)
@@ -907,6 +927,94 @@ def cmd_sfx(args: argparse.Namespace) -> None:
             return
         print(f"[sfx/refresh-manifest] 已重测并刷新 {len(rows)} 个实录音效槽位的声学峰值与起音指标。")
         return
+
+
+def cmd_sound(args: argparse.Namespace) -> None:
+    """画后 Sound Skill 声音精修闭环：brief 勘测画面动作点 -> polish 选材体检预混音 -> preview 局部带声抽听。"""
+    act = args.sound_action
+    proj = Path(args.project).resolve()
+
+    if act == "brief":
+        res = build_sound_brief(proj, write=not getattr(args, "no_write", False))
+        if getattr(args, "json", False):
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return
+        sk = res["audio_skeleton"]
+        st = res["stats"]
+        rs = res["restraint_summary"]
+        print(
+            f"[sound/brief] 画后声音勘测完成: {res['project']} ({res['duration']:.2f}s)\n"
+            f"              接触表就绪: {'是' if res['contact_sheet_ready'] else '否'} | "
+            f"BGM: {sk['bgm_style']} ({sk['bgm_segments_count']} 段) | 响度档位: {sk['master_profile']}\n"
+            f"              场景数: {st['scenes_count']} 幕 | 精确动作锚点: {st['action_anchors_count']} 个 | "
+            f"已配音效: {st['existing_sfx_cues_count']} 条 | 未解析检索词: {len(rs['unresolved_sfx_queries'])} 项\n"
+            f"              留白场景: {len(rs['silence_scenes'])} 幕 | 切回主讲留白点: {len(rs['return_to_presenter_times'])} 处 | "
+            f"<1s 快切禁 Whoosh 点: {len(rs['rapid_media_cut_times'])} 处"
+        )
+        if res.get("brief_md_path"):
+            print(f"              勘测清单: {res['brief_md_path']}")
+        return
+
+    if act == "polish":
+        res = apply_sound_pass(
+            proj,
+            sources=getattr(args, "sources", None),
+            license_filter=getattr(args, "license", "cc0"),
+            bespoke=bool(getattr(args, "bespoke", False)),
+            max_clips=int(getattr(args, "max_clips", 6)),
+            render_preview_mix=not bool(getattr(args, "no_mix", False)),
+            dry_run=bool(getattr(args, "dry_run", False)),
+        )
+        if getattr(args, "json", False):
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return
+        print(
+            f"[sound/polish] 画后 Sound Skill 声音精修完成: {res['project']} -> {res['status'].upper()} "
+            f"(mode={res['mode']}, pass={res['qa_pass']} / warn={res['qa_warn']} / fail={res['qa_fail']})"
+        )
+        print(res["summary_zh"])
+        for chk in res.get("checks") or []:
+            if chk.get("severity") != "pass":
+                print(f"  [{chk['severity'].upper()}] {chk['id']}: {chk['detail']}")
+                if chk.get("fix_hint"):
+                    print(f"         建议: {chk['fix_hint']}")
+        if res.get("preview_mix_path"):
+            print(f"  预混音轨: {res['preview_mix_path']}")
+        if res.get("summary_md_path"):
+            print(f"  声音摘要: {res['summary_md_path']}")
+        if getattr(args, "strict", False) and res["qa_fail"] > 0:
+            sys.exit(2)
+        return
+
+    if act == "preview":
+        res = render_sound_preview(
+            proj,
+            at=getattr(args, "at", None),
+            duration=float(getattr(args, "duration", 4.0)),
+            audio_only=bool(getattr(args, "audio_only", False)),
+            fps=int(getattr(args, "fps", 12)),
+            force_remix=bool(getattr(args, "force_remix", False)),
+        )
+        if getattr(args, "json", False):
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return
+        eb = res.get("ebur128") or {}
+        lufs_s = (
+            f" | EBU R128: {eb['integrated_lufs']:.2f} LUFS (TP {eb.get('true_peak_dbtp', '?')} dBTP)"
+            if eb.get("integrated_lufs") is not None
+            else ""
+        )
+        if res["mode"] == "video_with_final_mix":
+            print(
+                f"[sound/preview] 带完整最终混音的局部抽听小样已生成 ({res['start']:.2f}s, 时长 {res['clip_duration']:.2f}s{lufs_s}):\n"
+                f"                视频小样: {res['video_path']}\n"
+                f"                全片预混: {res['audio_path']}"
+            )
+        else:
+            print(f"[sound/preview] 全片最终混音预听轨已生成 ({res['duration']:.2f}s{lufs_s}):\n                {res['audio_path']}")
+        return
+
+    raise ValueError(f"未知 sound 子命令: {act}")
 
 
 def cmd_catalog(args: argparse.Namespace) -> None:
@@ -1944,6 +2052,41 @@ def build_parser() -> argparse.ArgumentParser:
     p_sfx_ref = sfx_sub.add_parser("refresh-manifest", help="重新测算并刷新全部全局实录音效槽位的声学峰值、起音与时长元数据")
     p_sfx_ref.add_argument("--json", action="store_true", help="输出刷新后的清单 JSON")
     p_sfx_ref.set_defaults(func=cmd_sfx)
+
+    # ── 画后 Sound Skill 声音精修闭环（画面定型后独立精修音效、快速预混音体检与带声抽听） ──
+    p_sound = sub.add_parser(
+        "sound",
+        help="画后 Sound Skill 声音精修闭环：brief 勘测画面动作点 / polish 选材体检预混音 / preview 带完整混音局部抽听",
+    )
+    sound_sub = p_sound.add_subparsers(dest="sound_action", required=True)
+
+    p_snd_brief = sound_sub.add_parser("brief", help="基于已定型画面与精确毫秒动作点，生成画后声音勘测单（含留白禁区与 Sound Skill 检索词）")
+    p_snd_brief.add_argument("project", help="项目目录，如 projects/my_video")
+    p_snd_brief.add_argument("--no-write", action="store_true", help="仅打印概览，不落盘 sound_pass_brief.json/.md")
+    p_snd_brief.add_argument("--json", action="store_true", help="输出原始 JSON")
+    p_snd_brief.set_defaults(func=cmd_sound)
+
+    p_snd_polish = sound_sub.add_parser("polish", help="一键执行画后 Sound Skill 选材落地、声学体检、快速全片预混音与 9 项音频门禁验收")
+    p_snd_polish.add_argument("project", help="项目目录，如 projects/my_video")
+    p_snd_polish.add_argument("--sources", default=None, help="覆盖检索优先级（如 freesound,mixkit）")
+    p_snd_polish.add_argument("--license", default="cc0", choices=["cc0", "by"], help="商用许可门槛，默认 cc0")
+    p_snd_polish.add_argument("--bespoke", action="store_true", help="为全片重点槽位强制从外部库定制差异化新实录")
+    p_snd_polish.add_argument("--max-clips", type=int, default=6, help="单次最多联网下载音效数，默认 6")
+    p_snd_polish.add_argument("--no-mix", action="store_true", help="跳过全片预混音生成（仅做选材落地与静态音频门禁）")
+    p_snd_polish.add_argument("--dry-run", action="store_true", help="仅预演规划，不下载、不改写分镜也不混音")
+    p_snd_polish.add_argument("--strict", action="store_true", help="存在音频 fail 项时返回非零退出码")
+    p_snd_polish.add_argument("--json", action="store_true", help="输出原始 JSON")
+    p_snd_polish.set_defaults(func=cmd_sound)
+
+    p_snd_prev = sound_sub.add_parser("preview", help="无需整片渲染，快速导出带完整最终混音（人声+BGM闪避+峰值SFX）的局部声画小样或全片预混音")
+    p_snd_prev.add_argument("project", help="项目目录，如 projects/my_video")
+    p_snd_prev.add_argument("--at", type=float, default=None, help="局部抽听中心时间点（秒）；省略则仅输出全片预混音 WAV")
+    p_snd_prev.add_argument("--duration", type=float, default=4.0, help="局部抽听视频时长（秒，1.5-8.0），默认 4.0")
+    p_snd_prev.add_argument("--fps", type=int, default=12, help="局部抽听帧率，默认 12")
+    p_snd_prev.add_argument("--audio-only", action="store_true", help="仅输出全片预混音 WAV 与 EBU R128 测量")
+    p_snd_prev.add_argument("--force-remix", action="store_true", help="忽略缓存强制重混全片预听音轨")
+    p_snd_prev.add_argument("--json", action="store_true", help="输出原始 JSON")
+    p_snd_prev.set_defaults(func=cmd_sound)
 
     p_cap = sub.add_parser("capture", help="使用 Playwright 按 2× DPI 实拍真实网页证据（支持直接给 URL 或给主题词自动查百科）")
     p_cap.add_argument("project", help="项目目录，如 projects/my_video")

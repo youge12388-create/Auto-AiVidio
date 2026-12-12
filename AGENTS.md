@@ -33,9 +33,9 @@
    - 截图数字与口播严格一致、隐私信息打码、外部素材标 `source_note`、口播提速（1.03–1.10×）只能在规划前只加速人声与时间轴；
    - **语音先导与声画同步铁律（语音先出来，画面永远跟着语音与文案走）**：先提取语音骨架（词级时间戳/气口停顿/人声重音峰/粗剪接缝，`make_video.py speech`），再写《声画同步导演画面稿》（`make_video.py script init/validate/compile`），逐幕画面描写（美术世界观、构图分层、专业黑话编号、挂靠词与幕内触发词）全部写实校验通过后才允许动工组建；换镜挂在具体词上（停顿前早 ~120ms 吸进气口、句中 0ms），幕内动画一律 `ctx.cue("触发词", 0.38, M.easeOutCubic)` 绑定人声出口点（或读 `ctx.speech.energy` 做人声能量响应），**严禁盲猜动画秒数**。
 
-5. **人声、真实 BGM 与峰值对齐音效标准**：
+5. **人声、真实 BGM 与画后 Sound Skill 声音精修标准**：
    - 自适应 STFT Wiener 先降噪后轻压 + EBU R128 分级响度母带（`viral_explainer` `-11.5 LUFS` / `editorial_cinema` `-13.5 LUFS` / `music_showcase` `-13.0 LUFS`）；
-   - 优先使用 `assets/audio/custom/` **17 首**真实无版权多段编曲 BGM + **44 槽**全实录 CC0/Mixkit Foley 微音效（`align: "peak"` + `lead_ms` `-5..-47ms` 提前量 + **12 项 `audio.RECIPES`**，**切回主讲默认不加音效**，详参 `skills/sound/SKILL.md`）。
+   - **前期只定音乐骨架，画后独立跑 Sound Skill 精修**：策划阶段只在 `audio_skeleton` 定 BGM 风格、响度档位与金句留白，不盲猜零碎音效；等全片画面定型出接触表后，运行 `make_video.py sound brief` 对照接触表材质与精确毫秒动作点编排音效，再用 `make_video.py sound polish` 联动本地 **44 槽**实录 + 按需联网 Sound Skill 选材 + 快速预混音完成 **9 项**声学体检（优先使用 **17 首**真实无版权多段 BGM、`align: "peak"` + `lead_ms` `-5..-47ms` 提前量 + **12 项 `audio.RECIPES`**，**切回主讲默认不加音效**，按需用 `make_video.py sound preview --at <秒>` 抽听带完整混音的小样，详参 `skills/sound/SKILL.md`）。
 
 6. **审片与物理质量硬门禁**：
    - 必须在 `meta.visual_reviews` 登记真实 1–5 分审片评分与评语，完成自由画面精修并删除 `meta._needs_polish`；
@@ -43,7 +43,7 @@
 
 7. **双引擎前置硬停交互红线（严禁偷跑，覆盖 `make_video.py` 与 `vibe.py`）**：
    - **硬停闸口 1（动工前 · 先出《声画同步导演画面稿》与分镜策划问用户确认）**：分析完原片/素材/BGM 后，**严禁直接写完一整片 `storyboard.json` / `scenes.js` / `film.js`**；必须先写实并校验《声画同步导演画面稿》（`visual_script.json`：整片美术世界观、逐幕语音驱动的画面描写、专业黑话编号、换镜挂靠词与幕内触发词），再向用户呈报完整策划案（原创美术方向、基于素材提炼的色彩/材质/字体/空间感、2–3 套原创概念方向对比样帧 `output/style_preview.jpg`、剪辑节奏预设、音乐与音效规划、逐幕构图与文案安排），并**用 `ask_question` 或结束当前轮次等待用户拍板**后再动工；
-   - **硬停闸口 2（渲染前 · 必发预览接触表给用户验收）**：生成全片预览拼图（`output/contact_sheet.jpg` 或 `output/preview_sheet.jpg`）并完成 AI 自检修复后，**必须展示给用户验收并结束当前轮次等待确认**，严禁在同一轮顺手调用 `render`；仅在用户明确批准后才允许附加 `--approved` 渲染；
+   - **硬停闸口 2（渲染前 · 必发预览接触表与声音摘要给用户验收）**：生成全片预览拼图（`output/contact_sheet.jpg` 或 `output/preview_sheet.jpg`）并完成 AI 画面自检 + 画后 Sound Skill 声音精修（`make_video.py sound brief / polish`）后，**必须将预览图连同简短声音编排摘要展示给用户验收并结束当前轮次等待确认**，严禁在同一轮顺手调用 `render`；仅在用户明确批准后才允许附加 `--approved` 渲染；
    - **极窄豁免条款**：“文案你来设计 / 画面你自由发挥 / 高级感拉满”仅代表**创意委托**，**绝不等于跳过确认**；只有用户原话明确写出“跳过确认 / 不要问我 / 不用发预览 / 直接渲染出片”时，才允许免停并加 `--skip-gate`。
 
 8. **对用户沟通说大白话、只交付核心成品路径**：
@@ -54,7 +54,7 @@
 
 - **读口播内容用 `make_video.py brief` 或 `subtitles.json`**，严禁整读词级 `transcript.json`；
 - **机械活交脚本、创意与审美留给 AI**：先跑 `make_video.py lookdev projects/<name>` 拿素材色温档案，`make_video.py lexicon` 查专业黑话（264 条动效/运镜/布光 + 48 套影像史流派），`make_video.py script init projects/<name>` 生成带语音锚点的《声画同步导演画面稿》并逐幕写实、`script validate/compile` 校验编译 → 原创 2–3 套概念样帧 HTML 跑 `--concepts` 给用户选方向 → 跑 `make_video.py scaffold projects/<name>` 生成纯时间轴与高清素材占位骨架 + 空白 `scenes.js/css` → **把全部精力倾注在每一幕的原创视觉设计与自由代码实现上**（幕内动画用 `ctx.cue("词")` 卡人声出口点，严禁盲猜秒数）；
-- **一步预审**：渲染前运行 `make_video.py preflight projects/<name> --strict`（串联 `ledger` + `verify` + `contact_sheet.jpg`），先肉眼审接触表，仅对疑似遮挡/溢出的个别镜头抽看单帧原图精修。
+- **一步预审 + 画后声音精修**：画面写完后先跑 `make_video.py preflight projects/<name> --strict`（串联 `ledger` + `verify` + `contact_sheet.jpg`）肉眼审接触表定型画面；再跑 `make_video.py sound brief` 对照接触表材质与精确动作点配音，跑 `make_video.py sound polish --strict` 完成 Sound Skill 选材、预混音实测与 9 项体检（需要抽听重点转场可跑 `make_video.py sound preview --at <秒>`）。
 
 ## 3. 核心模块速查
 
@@ -63,7 +63,7 @@
 - **素材色温分析、原创概念预演、剪辑决策与纯时间轴骨架**：`src/koubo/{lookdev,editorial,matcher,planner,scaffold,component_hub,ext_engines}.py`
 - **语音骨架、专业黑话词典与声画同步导演画面稿**：`src/koubo/{speech_sync,lexicon,visual_script}.py` + `assets/visual_library/{motion_prompt_catalog,film_history_styles,cinematic_lexicon,code_video_styles}.json`（四库共 1333 条）+ 参考组件 `vendor/AI-Coding-Video/`
 - **多轨合成、清晰度画框、虚拟镜头与剪映导出**：`src/koubo/{graphics,media,framecache,camera,stock,receipts,compose,jianying,studio}.py`
-- **人声配音、真实 BGM 与峰值对齐音效**：`src/koubo/{tts,audio,sfx,audio_qa}.py`
+- **人声配音、真实 BGM、峰值对齐音效与画后声音精修**：`src/koubo/{tts,audio,sfx,sound_pass,audio_qa}.py`
 - **防复用台账与物理/视觉 QA**：`src/koubo/{ledger,qa}.py`
 - **云端 GPU Blender 光追 3D**：`src/koubo/{cloud3d,cloud3d_presets}.py`
 - **Vibe Motion 3D / 卡点引擎**：`vibe.py`、`vibe/{stage.html,vibe_kit.js,README.md}`

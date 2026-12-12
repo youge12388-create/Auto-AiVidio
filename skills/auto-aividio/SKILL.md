@@ -59,7 +59,7 @@ description: >-
 1. **三层混合制与真实影像优先**：真人出镜 20%–30%（纯配音设 `meta.no_presenter: true`）+ 自有实录/高清真视频/摄影/少量网页证据 40%–50% + AI 原创动态画面 20%–30%；纯代码硬上限：长片 ≥ 60s ≤ 55%（真视频 ≥ 15%），短片 20–59s ≤ 60%（建议 ≤ 55%，真视频 ≥ 12%）；网页证据建议 ≤ 22%（硬上限 35%）；无贴题高清真视频时优先用文生图生成专属定制视觉图（配亚像素缓推）或自由原创画面/Cloud3D，严禁老空镜硬凑。
 2. **清晰度护栏 × 自由叠合**：非 `ambient_bg` 媒体放大硬上限 **`≤ 1.25×`**（低清/跨幅面/截图用 `layout: "auto"`, `frame: "auto"`，竖图进横屏路由 `device_phone`）；原生透明通道素材（Blender ProRes 4444 `.mov` / Manim `.mov` / 透明 `.png`）自动保留 Alpha；`hetongxue`/`mediastorm` 拿到原生 ≥ 1080p 实拍允许裸全屏直出（`layout: "full"`, `allow_fullbleed: true`, `frame: "none"`）；画框与字幕配色由 `meta.palette` / `meta.subtitle` / `clip.palette` 自由设定；自由画布代码可用 `ctx.mediaBox` 精确对齐实拍边框做 `layer: "media_sandwich"` / `"over_person"` / `"ar_sandwich"` 透明前景排版；需要把画面突然平移放大看清细节时，按需调用 `camera_track` / `scene.focus_zooms`。
 3. **剪辑节奏铁律（详见 `skills/editing-craft/SKILL.md`）**：先定节奏基准（`xiaolin` / `hetongxue` / `mediastorm` / `koubo_pip`）；72%–91% 的剪辑挂在具体实体词/数字/转折词上，严禁每行字幕翻页 PPT；停顿后词早 `~120ms` 切进停顿、句中词卡 Whisper 开口 `~0ms`；换镜 87%–95% 用硬切、80%–90% 低能量；字/图停留 `≥ 1.0s`，最后动作离下一刀 `≥ 0.5s`；登记 `no_edit` 留白句与每刀 `why`；粗剪接缝帧级掩盖；口播提速（1.03–1.10×）只能前置加速人声与时间轴。
-4. **声音与峰值对齐微音效**：优先用 `assets/audio/custom/` 17 首真实 BGM + 44 槽实录 Foley 微音效（`align: "peak"` + `lead_ms`，字段用 `gain`）+ EBU R128 母带，**切回主讲默认不加音效**（详见 `skills/sound/SKILL.md`）。
+4. **声音与画后 Sound Skill 精修**：前期只定音乐骨架（17 首真实 BGM 风格、响度档位与金句留白），**不在画面未画完前盲猜零碎音效**；等全片画面定型出接触表后，独立运行画后 Sound Skill 精修（`make_video.py sound brief` → 对照接触表材质与精确毫秒动作点编排 → `make_video.py sound polish` 联动 44 槽实录 + 按需联网 Sound Skill 搜选 + 预混音 9 项体检，**切回主讲默认不加音效**，详见 `skills/sound/SKILL.md`）。
 
 ### 执行步骤
 1. **Step 1 · 建基 + 字幕对齐 + 素材盘点**
@@ -79,7 +79,7 @@ description: >-
    - **严禁直接开写全片 scenes.js！** AI 必须先把《声画同步导演画面稿》逐幕写实：
      - `art_direction`：整片美术世界观（60-30-10 色彩、材质与布光黑话、字阶、动效物理手感）+ 参考影像流派编号；
      - 每幕 `visual_vision`：按该句语音原话写清画面主体、构图分层（Z0 底面/Z1 信息层/Z2 主体/Z3 前景）、材质光影，直接翻译该句逻辑；
-     - 每幕 `anchor_word`（换镜挂靠词）与 `speech_cues`（念到「某词」瞬间的幕内画面动作 + 黑话编号 + 微音效）；
+     - 每幕 `anchor_word`（换镜挂靠词）与 `speech_cues`（念到「某词」瞬间的幕内画面动作 + 黑话编号；`sfx` 字段前期留空，仅在 `audio_skeleton` 定好 BGM 曲风、响度档位与金句留白原则，具体逐幕音效留到画面定型后的画后 Sound Skill 阶段再精准编排）；
      - 每幕 `asset_needs`：本幕究竟需要纯自由画布 / 自有实拍 / 定向新拉素材 / 文生图（写清中英提示词）/ 3D，明确组建计划；
      - 填写真实 `why`（每刀剪辑与画面语义依据），登记 `no_edit` 留白句，删除 `_draft`，运行 `<PY> make_video.py script validate projects/<name>` 直到 0 错误；
    - 根据本片文案语境、情绪与真实素材主色，**AI 独立创作 2–3 套风格迥异的原创概念样帧 HTML**（写入 `projects/<name>/lookdev_concepts/dir_a.html`, `dir_b.html`, `dir_c.html`——切忌敷衍换色，要真正拉开构图秩序、光影材质、排版气质与空间层次差距！）；
@@ -98,13 +98,24 @@ description: >-
      ```bash
      <PY> make_video.py scaffold projects/<name> --aspect 16:9 --pacing curated --editing-style <节奏预设>
      ```
-   - **核心创作阶段**：基于用户拍板的视觉方向，在 `projects/<name>/scenes.js` & `scenes.css`（或单幕独立 `scenes/sXX.html`）中**为每一幕量身编写高质量自由画面代码**（充分利用 `KouboCanvas` 的数学弹簧、SVG 路径动画、Canvas/Three.js、`ctx.mediaBox` 实拍坐标对齐、Lottie、Manim、文生图与 Cloud3D）；**严禁盲猜动画秒数**——幕内动画一律用 `ctx.cue("触发词", 0.38, M.easeOutCubic)` 绑定人声出口点（或读 `ctx.speech.energy` 做人声能量响应），并对照 `visual_script.resolved.json` 中该幕 `lexicon_resolved` 的物理参数落动画曲线；同时在 `storyboard.json` 中完善 `meta.art_direction`、`meta.palette`、`meta.subtitle` 自由配色、`meta.visual_reviews` 真实审片打分与 `sfx_cues`，完成后删除 `_needs_polish`。
-4. **Step 4 · 【硬停闸口 2】一键物理预审 + 全片接触表交用户验收**
-   ```bash
-   <PY> make_video.py preflight projects/<name> --strict
-   <PY> make_video.py editplan check projects/<name> --style <节奏预设>
-   ```
-   查看开场与主动作前中后帧，必要时用 `--motion-at <秒>` 抽听原声短片。核对结果是否抢跑、动作有无语义和收尾，注意未测项。先 AI 内部目视检查 `output/contact_sheet.jpg`（发现疑似穿帮、裁切、文字溢出、对比度不足或色彩杂乱立即修代码重跑 `preflight`），确认达到发布级审美后再**展示 `output/contact_sheet.jpg` 并 STOP 等待用户明确批准渲染**。
+   - **核心创作阶段**：基于用户拍板的视觉方向，在 `projects/<name>/scenes.js` & `scenes.css`（或单幕独立 `scenes/sXX.html`）中**为每一幕量身编写高质量自由画面代码**（充分利用 `KouboCanvas` 的数学弹簧、SVG 路径动画、Canvas/Three.js、`ctx.mediaBox` 实拍坐标对齐、Lottie、Manim、文生图与 Cloud3D）；**严禁盲猜动画秒数**——幕内动画一律用 `ctx.cue("触发词", 0.38, M.easeOutCubic)` 绑定人声出口点（或读 `ctx.speech.energy` 做人声能量响应），并对照 `visual_script.resolved.json` 中该幕 `lexicon_resolved` 的物理参数落动画曲线；同时在 `storyboard.json` 中完善 `meta.art_direction`、`meta.palette`、`meta.subtitle` 自由配色与 `meta.visual_reviews` 真实审片打分，完成后删除 `_needs_polish`（本阶段聚焦把画面做到极致，具体实录音效留待 Step 4B 画面定型后统一精修）。
+4. **Step 4 · 画面预审 + 画后 Sound Skill 声音精修 → 【硬停闸口 2】接触表与声音摘要交用户验收**
+   - **4A · 画面物理预审与接触表自检**：
+     ```bash
+     <PY> make_video.py preflight projects/<name> --strict
+     <PY> make_video.py editplan check projects/<name> --style <节奏预设>
+     ```
+     先 AI 内部目视检查 `output/contact_sheet.jpg`（发现穿帮、裁切、文字溢出、对比度不足或色彩杂乱立即修代码重跑 `preflight`），确保全片画面全部定型。
+   - **4B · 画后 Sound Skill 独立声音精修（对照已定型预览图 + 毫秒级动作点）**：
+     ```bash
+     <PY> make_video.py sound brief projects/<name>
+     # 对照 output/contact_sheet.jpg 材质质感与 output/sound_pass_brief.md 的精确毫秒动作点、留白禁区，
+     # 在 storyboard.json 的 audio.sfx_cues 中精准编排音效（常规优先本地 44 槽实录，特色材质/物理动作写 sfx_query 交 Sound Skill 联网搜选）
+     <PY> make_video.py sound polish projects/<name> --strict
+     # 可选：全片重点槽位定制专属外网实录可加 --bespoke；想抽听重点转场可切 3-4 秒带完整最终混音的小样：
+     # <PY> make_video.py sound preview projects/<name> --at <秒>
+     ```
+     确认 9 项音频门禁（含预混音真实 EBU R128 响度、未解析占位拦截、切回主讲留白与峰值对齐）全过、画面与声音均达发布级品质后，**将 `output/contact_sheet.jpg` 连同 3–5 行大白话声音编排摘要一并呈报用户验收，并 STOP 等待用户明确批准渲染**。
 5. **Step 5 · 获批后完整渲染 + 剪映草稿 + 极简交付**
    ```bash
    <PY> make_video.py render projects/<name> --with-draft --draft-name "<草稿名>" --verify --approved
