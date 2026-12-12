@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-12T17:52:24+00:00",
-  "count": 8,
+  "updated_at": "2026-12-12T18:39:11+00:00",
+  "count": 13,
   "components": [
     {
       "id": "bento_recap_stage",
@@ -27,6 +27,35 @@
         "bento"
       ],
       "updated_at": "2026-12-12T17:14:59+00:00"
+    },
+    {
+      "id": "dark_corpus_odometer_stage",
+      "kind": "stage_plugin",
+      "template_id": "dark_corpus_odometer_stage",
+      "title": "暗房语料扫描 · 分词与机械计数",
+      "aspects": "both",
+      "concepts": [
+        "text",
+        "data"
+      ],
+      "uses": [
+        "data"
+      ],
+      "tags": [
+        "语料",
+        "语料库",
+        "扫描",
+        "词频",
+        "统计",
+        "分词",
+        "切片",
+        "配对",
+        "计数",
+        "滚轮",
+        "词对",
+        "tokenization"
+      ],
+      "updated_at": "2026-12-12T18:39:11+00:00"
     },
     {
       "id": "dark_kpi_glass_stage",
@@ -107,6 +136,33 @@
       "updated_at": "2026-12-10T07:30:21+00:00"
     },
     {
+      "id": "interactive_distribution_slider_stage",
+      "kind": "stage_plugin",
+      "template_id": "interactive_distribution_slider_stage",
+      "title": "温度滑块 · 概率重分布与随机采样",
+      "aspects": "both",
+      "concepts": [
+        "data",
+        "comparison"
+      ],
+      "uses": [
+        "data"
+      ],
+      "tags": [
+        "温度",
+        "采样",
+        "随机采样",
+        "温度滑块",
+        "重分布",
+        "概率分布",
+        "Softmax",
+        "Temperature",
+        "argmax",
+        "滑轨"
+      ],
+      "updated_at": "2026-12-12T18:39:11+00:00"
+    },
+    {
       "id": "optical_filmstrip_rank_stage",
       "kind": "stage_plugin",
       "template_id": "optical_filmstrip_rank_stage",
@@ -135,6 +191,91 @@
         "评测"
       ],
       "updated_at": "2026-12-12T17:52:24+00:00"
+    },
+    {
+      "id": "optical_paper_formula_stage",
+      "kind": "stage_plugin",
+      "template_id": "optical_paper_formula_stage",
+      "title": "条件概率公式 · 韦恩图与输入法",
+      "aspects": "both",
+      "concepts": [
+        "text",
+        "focus"
+      ],
+      "uses": [
+        "data"
+      ],
+      "tags": [
+        "条件概率",
+        "联合概率",
+        "韦恩图",
+        "公式",
+        "推导",
+        "输入法",
+        "候选词",
+        "教科书",
+        "交集",
+        "红笔",
+        "Venn"
+      ],
+      "updated_at": "2026-12-12T18:39:11+00:00"
+    },
+    {
+      "id": "optical_probability_matrix_stage",
+      "kind": "stage_plugin",
+      "template_id": "optical_probability_matrix_stage",
+      "title": "Bigram 概率矩阵 · 自回归接龙",
+      "aspects": "both",
+      "concepts": [
+        "focus",
+        "data"
+      ],
+      "uses": [
+        "data"
+      ],
+      "tags": [
+        "Bigram",
+        "二元模型",
+        "概率矩阵",
+        "矩阵",
+        "热力图",
+        "热力矩阵",
+        "自回归",
+        "接龙",
+        "查表",
+        "扫描",
+        "词链",
+        "下一词"
+      ],
+      "updated_at": "2026-12-12T18:39:11+00:00"
+    },
+    {
+      "id": "precision_ruler_timeline_stage",
+      "kind": "stage_plugin",
+      "template_id": "precision_ruler_timeline_stage",
+      "title": "精密刻度时间轴 · 摩尔斯电码与演变史",
+      "aspects": "both",
+      "concepts": [
+        "process",
+        "comparison"
+      ],
+      "uses": [
+        "data"
+      ],
+      "tags": [
+        "时间轴",
+        "标尺",
+        "刻度",
+        "时间线",
+        "年份",
+        "摩尔斯",
+        "电码",
+        "里程碑",
+        "历史",
+        "演变史",
+        "GPT-3"
+      ],
+      "updated_at": "2026-12-12T18:39:11+00:00"
     },
     {
       "id": "split_gauge_stage",

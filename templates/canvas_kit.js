@@ -27,6 +27,10 @@
       ink: "#181818", ink_dark: "#fff", muted: "#737373", accent: "#525252",
       radius: 16, shadow: "0 12px 36px rgba(0,0,0,.1)", optical_grain: 0,
       fontFamily: style.font_family || "inherit", ...style,
+      serif: style.serif || style.font_serif || 'Georgia, "Songti SC", SimSun, serif',
+      paper: style.paper || style.bg_light || "#f6eedc",
+      amber: style.amber || "#e9ad53",
+      vermilion: style.vermilion || style.accent || "#de4028",
       accent_soft: style.accent_soft ?? `color-mix(in srgb, ${style.accent || "#525252"} 14%, transparent)`,
     };
   }
@@ -1170,7 +1174,171 @@
         ...o.brandStyle }, o.brandTag));
   }
 
+  // 概率表的表头与数值格共用坐标系，光标可用小数行列跨格移动。
+  function probabilityMatrix(rows, cols, values, o = {}) {
+    const s = theme(o), dark = o.polarity === "dark";
+    const ink = dark ? s.ink_dark : s.ink;
+    const accent = o.accentColor || s.vermilion, heat = o.heatColor || s.amber;
+    const n = cols.length, m = rows.length, head = 1.55;
+    const scan = unit(o.scanProgress), reveal = unit(o.revealProgress ?? 1);
+    const grid = { display: "grid", gridTemplateColumns: `${head}fr repeat(${Math.max(1,n)},minmax(0,1fr))`,
+      position: "relative", minHeight: 0 };
+    const cell = { ...center, position: "relative", minWidth: 0, textAlign: "center",
+      borderBottom: "1px solid currentColor", borderColor: "color-mix(in srgb,currentColor 14%,transparent)" };
+    const header = { ...cell, fontSize: ".91em", fontWeight: 600 };
+    const [r, c] = o.cursorAt || [];
+    const cursor = Number.isFinite(r) && Number.isFinite(c);
+    return surface(o, s, {
+      width: "100%", height: "100%", display: "grid", gridTemplateRows: `repeat(${m+1},1fr)`,
+      background: dark ? s.bg_dark : s.paper, color: ink, fontVariantNumeric: "tabular-nums",
+      fontSize: `${Math.min(3.25, 21/(n+head), 25/(m+1))}vmin`,
+    }, box(grid, box({ ...header, fontSize: ".72em", padding: "0 .5em", color: s.muted },
+      o.cornerLabel ?? "当前词 / 下一个词"), cols.map(col => box(header, col))),
+    rows.map((row, i) => {
+      const active = i === o.activeRow;
+      const opacity = smoothstep(0, 1, reveal * (m + 1) - i);
+      return box({ ...grid, opacity, transform: `translateY(${(1-opacity)*.45}em)` },
+        box({ ...header, opacity: dark && !active ? .4 : 1, color: active ? (dark ? heat : accent) : ink }, row),
+        cols.map((_, j) => {
+          const p = unit(values?.[i]?.[j]);
+          const hit = o.hitCell?.[0] === i && o.hitCell[1] === j;
+          const x = scan * n - j;
+          const glow = active && scan > 0 && scan < 1 ? 1 - unit(Math.abs(x - .5) / 1.5) : 0;
+          const tint = dark ? 4 + 12 * p + 22 * glow : p ? 7 + 65 * Math.sqrt(p) : 0;
+          return box({ ...cell, opacity: !dark || active || hit ? 1 : .27,
+            background: hit && dark ? accent : `color-mix(in srgb,${heat} ${tint}%,transparent)`,
+            boxShadow: hit ? `inset 0 0 0 .08em ${accent},0 0 .8em color-mix(in srgb,${accent} 35%,transparent)` : "none",
+            color: hit && dark ? s.ink_dark : ink, fontWeight: hit ? 750 : 500,
+          }, p.toFixed(o.decimals ?? 4));
+        }),
+        dark && active && scan > 0 && scan < 1 && box({ position: "absolute", top: 0, bottom: 0,
+          left: `${100*(head + scan*n)/(n+head)}%`, width: ".065em", background: heat,
+          boxShadow: `0 0 .6em .08em ${heat}` }));
+    }),
+    cursor && svg("svg", { viewBox: "0 0 24 28", style: { position: "absolute", width: "1.05em",
+      left: `${100*(head+c+.85)/(n+head)}%`, top: `${100*(r+1.73)/(m+1)}%`,
+      transform: `scale(${1-.18*unit(o.clickProgress)})`, transformOrigin: "top left",
+      filter: "drop-shadow(0 .08em .09em #0005)" } },
+      svg("path", { d: "M2 2L21 15L13 16L18 24L14 26L9 17L3 23Z", fill: s.ink,
+        stroke: s.ink_dark, "stroke-width": 1.4, "stroke-linejoin": "round" })));
+  }
+
+  // 只生成视窗内的刻度。速度为每秒移动的数值，按可视跨度换算快门拖影。
+  function precisionRuler(ticks, currentVal, o = {}) {
+    const s = theme(o), accent = o.accentColor || s.vermilion;
+    const { min = 0, max = 100, majorStep = 10, minorPerMajor = 5, highlights = [] } = ticks;
+    const span = Math.max(.001, Number(o.span) || 80);
+    const count = Math.max(1, Math.trunc(minorPerMajor) || 1);
+    const step = majorStep > 0 ? majorStep / count : span / 10;
+    const start = currentVal - span / 2;
+    const blur = Math.min(5, Math.abs(o.velocity || 0) * 2 / span).toFixed(2);
+    const id = "koubo-pan-" + blur.replace(".", "-");
+    const filter = +blur ? `url(#${id})` : "none";
+    const marks = [];
+    function mark(value, major, special) {
+      const x = (value - start) / span;
+      if (x < 0 || x > 1 || value < min || value > max) return;
+      marks.push(box({ position: "absolute", left: `${100*x}%`, top: 0,
+        height: major ? "29%" : "16%", width: special ? ".08em" : "1px",
+        background: special ? accent : "currentColor", opacity: major ? 1 : .48 },
+      // 近邻年份分层，避免 1838 与 1840 的字面重叠。
+      major && box({ position: "absolute", top: special ? "220%" : "115%", left: 0, transform: "translateX(-50%)",
+        color: special ? accent : "inherit", fontFamily: s.serif, whiteSpace: "nowrap" },
+      o.labelFormat ? o.labelFormat(value) : value)));
+    }
+    const first = Math.max(0, Math.ceil((start-min)/step));
+    const last = Math.min(Math.floor((max-min)/step), Math.floor((start+span-min)/step));
+    for (let i = first; i <= last && i-first < 2000; i++) {
+      const val = +(min + i*step).toPrecision(12);
+      if (highlights.includes(val)) continue;
+      mark(val, i % count === 0, false);
+    }
+    highlights.forEach(h => mark(h, true, true));
+    return surface(o, s, { width: `${o.widthPct ?? 100}%`, height: "13vmin", margin: "0 auto",
+      color: o.polarity === "light" ? s.ink : s.ink_dark, fontSize: "3.1vmin", fontVariantNumeric: "tabular-nums" },
+    +blur > 0 && svg("svg", { width: 0, height: 0, style: { position: "absolute" } },
+      svg("defs", {}, svg("filter", { id }, svg("feGaussianBlur", { stdDeviation: blur + " 0" })))),
+    box({ ...fill, maskImage: "linear-gradient(90deg,transparent,#000 14%,#000 86%,transparent)" },
+      box({ ...fill, borderTop: "1px solid currentColor", filter }, marks)),
+    box({ position: "absolute", left: "50%", top: "-15%", height: "46%", background: accent,
+      width: ".06em", transform: "translateX(-50%)" },
+    box({ position: "absolute", left: "50%", transform: "translateX(-50%)", width: ".29em", height: ".29em",
+      borderRadius: "50%", background: accent, boxShadow: `0 0 .48em ${accent}` })),
+    o.panel && box({ position: "absolute", top: "124%", width: "100%", filter }, o.panel));
+  }
+
+  function distributionSliderChart(items, temperature, o = {}) {
+    const s = theme(o), accent = o.accentColor || s.vermilion, gold = o.heatColor || s.amber;
+    const t = clamp(Number(temperature) || 0, 0, 3);
+    const probs = items.map(item => unit(item.prob));
+    const peak = Math.max(0, ...probs), winner = peak ? probs.indexOf(peak) : -1;
+    // 除以最大值等价于在 log 空间减去最大 logit，低温下不会整行下溢。
+    const weights = probs.map((p,i) => t <= .03 ? Number(i === winner) : peak ? (p / peak) ** (1 / t) : 0);
+    const sum = weights.reduce((a, b) => a+b, 0);
+    const normalized = weights.map(w => w / (sum || 1));
+    // 候选列表可能截断。仅在显示层连续还原 T=1 时的概率质量。
+    const raw = o.displayMode === "raw_at_1";
+    const mass = raw ? lerp(probs.reduce((a,b) => a+b, 0), 1, smoothstep(0, .97, Math.abs(1-t))) : 1;
+    const cold = 1 - smoothstep(.03, .6, t);
+    const top = normalized[winner] || 1;
+    const rows = items.map((item, i) => {
+      const prob = normalized[i], displayed = raw && t === 1 ? probs[i] : prob * mass;
+      const chosen = o.selectedIndex === i;
+      const color = i === winner ? `color-mix(in srgb,${accent} ${100*cold}%,${gold})` : gold;
+      return el("div", { dataset: { probability: prob, displayed, selected: chosen }, style: {
+        display: "grid", alignItems: "center", gridTemplateColumns: "19% 1fr 5.6em", gap: "2%",
+        padding: ".28em .55em", borderRadius: ".4em", border: `.055em solid ${chosen ? gold : "transparent"}`,
+        boxShadow: chosen ? `0 0 .7em color-mix(in srgb,${gold} 35%,transparent)` : "none",
+      } }, box({ whiteSpace: "nowrap" }, item.label,
+        item.tag && el("small", { style: { fontSize: ".53em", marginLeft: ".5em", opacity: .68 } }, item.tag)),
+      box({ position: "relative", height: ".84em", background: "#ffffff10", borderRadius: ".12em" },
+        box({ background: color, width: `${100*prob/top}%`, height: "100%", minWidth: "1px", borderRadius: "inherit" }),
+        i === winner && cold > 0 && box({ position: "absolute", top: "50%", left: ".5em", opacity: cold,
+          transform: "translateY(-50%)", fontSize: ".68em", fontWeight: 700, color: s.ink_dark }, "argmax")),
+      box({ textAlign: "right", fontWeight: 600 }, displayed.toFixed(o.decimals ?? 4)));
+    });
+    return surface(o, s, { color: s.ink_dark, fontSize: `${Math.min(3.3, 25/(rows.length+1))}vmin`,
+      fontVariantNumeric: "tabular-nums", display: "grid", gap: ".4em" },
+    rows, box({ display: "flex", justifyContent: "space-between", margin: ".7em .55em 0" },
+      box({ fontSize: ".82em", letterSpacing: ".04em" }, o.sliderLabel ?? "温度 Temperature"),
+      box({ color: gold }, t.toFixed(2))),
+    box({ position: "relative", margin: ".2em .7em 1.45em", height: ".09em",
+      background: `linear-gradient(90deg,${gold} ${100*t/3}%,#ffffff38 0)` },
+      [0,1,2,3].map(i => box({ position: "absolute", left: `${100*i/3}%`, fontSize: ".7em",
+        top: ".45em", transform: "translateX(-50%)", opacity: .75 }, i)),
+      box({ position: "absolute", left: `${100*t/3}%`, top: "50%", transform: "translate(-50%,-50%)",
+        borderRadius: "50%", background: s.ink_dark, width: ".56em", height: ".56em",
+        boxShadow: `0 0 .48em ${gold},0 0 .08em .06em ${gold}` })),
+    o.caption && box({ justifySelf: "center", borderRadius: "2em", padding: ".45em 1.2em",
+      border: "1px solid #ffffff29", background: s.surface_dark, fontSize: ".76em" }, o.caption));
+  }
+
+  function vennOverlapDiagram(labelA, labelB, progress, o = {}) {
+    const s = theme(o), accent = o.accentColor || s.vermilion;
+    const p = unit(progress), hatch = unit(o.hatchProgress ?? smoothstep(.68, 1, p));
+    // 对称圆交点 (300, 136 ± sqrt(116² − 72²))，两段圆弧构成精确透镜。
+    const dy = Math.sqrt(116**2 - 72**2);
+    const lens = `M300 ${136-dy}a116 116 0 0 1 0 ${2*dy}a116 116 0 0 1 0 ${-2*dy}Z`;
+    const id = "koubo-hatch-" + (o.id || accent).replace(/[^a-z0-9_-]/gi, "");
+    const label = (x, y, text, opacity, size) => svg("text", { x, y, opacity, fill: s.ink,
+      "text-anchor": "middle", "font-family": s.serif, "font-size": size, "font-weight": 600 }, text);
+    return surface(o, s, { width: "100%", height: "100%" },
+      svg("svg", { viewBox: "0 0 600 320", width: "100%", height: "100%" },
+        svg("defs", {}, svg("pattern", { id, patternUnits: "userSpaceOnUse", width: 10, height: 10 },
+          svg("path", { d: "M0 0L10 10M10 0L0 10", stroke: accent, "stroke-width": 1.3 }))),
+        svg("path", { d: lens, fill: `url(#${id})`, opacity: hatch }),
+        [228,372].map((cx, i) => svg("circle", { cx, cy: 136, r: 116, stroke: s.ink,
+          fill: accent, "fill-opacity": i ? 0 : .14*unit(o.focusA)*p, "stroke-width": 1.8,
+          pathLength: 1, "stroke-dasharray": 1, "stroke-dashoffset": 1-smoothstep(.21*i,.5+.21*i,p),
+          transform: `rotate(-90 ${cx} 136)` })),
+        label(187, 143, labelA, smoothstep(.05,.35,p), 21),
+        label(413, 143, labelB, smoothstep(.25,.55,p), 21),
+        svg("path", { d: "M300 201V270", stroke: accent, opacity: hatch, "stroke-width": 1.4 }),
+        label(300, 299, o.intersectionLabel ?? "P(AB)", hatch, 26)));
+  }
+
   const editorial = {
+    probabilityMatrix, precisionRuler, distributionSliderChart, vennOverlapDiagram,
     opticalTiltStage, spotlightDeck, radialRing, metricBarCompare, odometerNumber,
     livePromptCursor, mediaHudOverlay, perspectiveFilmstrip, bentoRecapWall, editorialMark, editorialChrome,
   };

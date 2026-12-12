@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "id": "dark_corpus_odometer_stage",
+  "kind": "stage_plugin",
+  "template_id": "dark_corpus_odometer_stage",
+  "title": "暗房语料扫描 · 分词与机械计数",
+  "description": "语料逐行流动，关键词高亮，滚轮计数在报数时锁停，分词切片展示相邻词对。",
+  "concepts": [
+    "text",
+    "data"
+  ],
+  "uses": [
+    "data"
+  ],
+  "tags": [
+    "语料",
+    "语料库",
+    "扫描",
+    "词频",
+    "统计",
+    "分词",
+    "切片",
+    "配对",
+    "计数",
+    "滚轮",
+    "词对",
+    "tokenization"
+  ],
+  "aspects": "both",
+  "energy": "low",
+  "native_duration_s": null,
+  "entry": "plugin.js",
+  "entry_css": null,
+  "scene_name": null,
+  "preview": null,
+  "sample_data": {
+    "keyword": "咖啡",
+    "value": 4389,
+    "countCue": "4389",
+    "tokenizeCue": "分词",
+    "tokens": [
+      "我",
+      "早上",
+      "喝了",
+      "一杯",
+      "咖啡"
+    ]
+  },
+  "adaptation": "lines 传语料句数组，keyword 指定命中词，startCue 和 endCue 定位滚动。value 为计数结果，countCue 或 cue 为报数词，dur 指定提前量。设置 tokenizeCue 才按 tokens 分词并依次配对。 stageStyle、optics、chrome 可分别覆盖舞台、光学和边注样式。",
+  "source_origin": "custom",
+  "files": [
+    {
+      "path": "plugin.js",
+      "size": 5449,
+      "sha256": "b6bb96f27a1e8a05c582985ee753a29a67c065bfc316e5fd97b5879ae4489c0d",
+      "size_bytes": 5449
+    }
+  ],
+  "created_at": "2026-12-12T18:39:11+00:00",
+  "updated_at": "2026-12-12T18:39:11+00:00"
+}

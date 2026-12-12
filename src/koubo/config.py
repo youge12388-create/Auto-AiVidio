@@ -40,6 +40,8 @@ def resolve_canvas_size(meta: dict | None) -> tuple[int, int, bool]:
     aspect = str(m.get("aspect", "")).strip().lower()
     raw_w = m.get("width")
     raw_h = m.get("height")
+    if aspect in ("3:4", "editorial_portrait", "xhs", "xiaohongshu"):
+        return int(raw_w or PORTRAIT_WIDTH), int(raw_h or 1440), True
     if aspect in ("9:16", "portrait", "vertical", "shorts", "douyin"):
         w = int(raw_w) if raw_w else PORTRAIT_WIDTH
         h = int(raw_h) if raw_h else PORTRAIT_HEIGHT

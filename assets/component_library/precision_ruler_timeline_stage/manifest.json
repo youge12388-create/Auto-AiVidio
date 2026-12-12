@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "id": "precision_ruler_timeline_stage",
+  "kind": "stage_plugin",
+  "template_id": "precision_ruler_timeline_stage",
+  "title": "精密刻度时间轴 · 摩尔斯电码与演变史",
+  "description": "固定红针下滑动的年份标尺，用档案展板对比长短码，锁停于巨幅模型名。",
+  "concepts": [
+    "process",
+    "comparison"
+  ],
+  "uses": [
+    "data"
+  ],
+  "tags": [
+    "时间轴",
+    "标尺",
+    "刻度",
+    "时间线",
+    "年份",
+    "摩尔斯",
+    "电码",
+    "里程碑",
+    "历史",
+    "演变史",
+    "GPT-3"
+  ],
+  "aspects": "both",
+  "energy": "low",
+  "native_duration_s": null,
+  "entry": "plugin.js",
+  "entry_css": null,
+  "scene_name": null,
+  "preview": null,
+  "sample_data": {
+    "title": "语言预测演变史 · 从统计频次到大语言模型",
+    "span": 80,
+    "milestones": [
+      {
+        "year": 1838,
+        "cue": "摩尔斯",
+        "title": "摩尔斯电码",
+        "columns": [
+          {
+            "label": "常用短码",
+            "code": "E  ·"
+          },
+          {
+            "label": "罕见长码",
+            "code": "Q  −−·−"
+          }
+        ]
+      },
+      {
+        "year": 1948,
+        "cue": "香农",
+        "title": "信息论",
+        "text": "H(X) = −∑ p(x) log₂ p(x)"
+      },
+      {
+        "year": 2020,
+        "cue": "GPT-3",
+        "title": "GPT-3",
+        "mode": "hero"
+      }
+    ]
+  },
+  "adaptation": "milestones 含 year、cue、title，可加 text 或 columns 的 label 和 code。mode 为 hero 时显示巨幅大字。ticks 配置刻度范围，span 控制可视跨度，travelDur 控制提前滑行时间。 stageStyle、optics、chrome 可分别覆盖舞台、光学和边注样式。",
+  "source_origin": "custom",
+  "files": [
+    {
+      "path": "plugin.js",
+      "size": 3844,
+      "sha256": "eabdcaa072b4fbd98c1f940632027e77019b7c6cb027bd8bd3dba2f55f49fd00",
+      "size_bytes": 3844
+    }
+  ],
+  "created_at": "2026-12-12T18:39:11+00:00",
+  "updated_at": "2026-12-12T18:39:11+00:00"
+}

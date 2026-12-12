@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "id": "optical_paper_formula_stage",
+  "kind": "stage_plugin",
+  "template_id": "optical_paper_formula_stage",
+  "title": "条件概率公式 · 韦恩图与输入法",
+  "description": "微距纸面例句、红笔批注与交集影线，按语音分步推导联合概率。",
+  "concepts": [
+    "text",
+    "focus"
+  ],
+  "uses": [
+    "data"
+  ],
+  "tags": [
+    "条件概率",
+    "联合概率",
+    "韦恩图",
+    "公式",
+    "推导",
+    "输入法",
+    "候选词",
+    "教科书",
+    "交集",
+    "红笔",
+    "Venn"
+  ],
+  "aspects": "both",
+  "energy": "low",
+  "native_duration_s": null,
+  "entry": "plugin.js",
+  "entry_css": null,
+  "scene_name": null,
+  "preview": null,
+  "sample_data": {
+    "mode": "formula_ime",
+    "example": "祝你生日快乐",
+    "imeCue": "输入法",
+    "vennCue": "韦恩图",
+    "lineCues": [
+      "联合概率",
+      "条件概率",
+      "代入"
+    ]
+  },
+  "adaptation": "mode 选 formula_ime 或 venn_derivation，前者设 vennCue 可串联两页。example、formula、note、comparison、candidates 配置示例，startCue 到 imeCue 完成候选框。labelA、labelB、venn、lines、lineCues 与 endCue 控制推导。 stageStyle、optics、chrome 可分别覆盖舞台、光学和边注样式。",
+  "source_origin": "custom",
+  "files": [
+    {
+      "path": "plugin.js",
+      "size": 4209,
+      "sha256": "1dc1561902c6ec2d10db91d1e29de1f0397324a5f2419b14e491cc1d173f8b3c",
+      "size_bytes": 4209
+    }
+  ],
+  "created_at": "2026-12-12T18:39:11+00:00",
+  "updated_at": "2026-12-12T18:39:11+00:00"
+}

@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "id": "optical_probability_matrix_stage",
+  "kind": "stage_plugin",
+  "template_id": "optical_probability_matrix_stage",
+  "title": "Bigram 概率矩阵 · 自回归接龙",
+  "description": "浅色热力表微距查表，暗房演示自回归逐行扫描，锁亮最大概率格后延长词链。",
+  "concepts": [
+    "focus",
+    "data"
+  ],
+  "uses": [
+    "data"
+  ],
+  "tags": [
+    "Bigram",
+    "二元模型",
+    "概率矩阵",
+    "矩阵",
+    "热力图",
+    "热力矩阵",
+    "自回归",
+    "接龙",
+    "查表",
+    "扫描",
+    "词链",
+    "下一词"
+  ],
+  "aspects": "both",
+  "energy": "low",
+  "native_duration_s": null,
+  "entry": "plugin.js",
+  "entry_css": null,
+  "scene_name": null,
+  "preview": null,
+  "sample_data": {
+    "polarity": "dark",
+    "cues": [
+      "早上",
+      "喝了",
+      "咖啡",
+      "结束"
+    ],
+    "titleCue": "自回归",
+    "badges": [
+      "Bigram",
+      "GPT"
+    ]
+  },
+  "adaptation": "rows、cols、values 传当前词、下一词和概率二维数组。polarity 为 light 时 hitCell=[行,列]，hitCue 定位点击。dark 时从 startRow 按各行最大值和 cues 推进，或用 steps 的 row、col、cue 指定路径。titleCue 切到 endTitle 和 badges。 stageStyle、optics、chrome 可分别覆盖舞台、光学和边注样式。",
+  "source_origin": "custom",
+  "files": [
+    {
+      "path": "plugin.js",
+      "size": 4528,
+      "size_bytes": 4528,
+      "sha256": "965c04378db8c072fe6fe6f188244b7f5a5ec78d0f8b7351f5d03ece727a67df"
+    }
+  ],
+  "created_at": "2026-12-12T18:39:11+00:00",
+  "updated_at": "2026-12-12T18:39:11+00:00"
+}

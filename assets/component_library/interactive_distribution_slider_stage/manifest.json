@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "id": "interactive_distribution_slider_stage",
+  "kind": "stage_plugin",
+  "template_id": "interactive_distribution_slider_stage",
+  "title": "温度滑块 · 概率重分布与随机采样",
+  "description": "低温锁定 argmax，升温展开候选词，再按权重跳选并停靠指定词。",
+  "concepts": [
+    "data",
+    "comparison"
+  ],
+  "uses": [
+    "data"
+  ],
+  "tags": [
+    "温度",
+    "采样",
+    "随机采样",
+    "温度滑块",
+    "重分布",
+    "概率分布",
+    "Softmax",
+    "Temperature",
+    "argmax",
+    "滑轨"
+  ],
+  "aspects": "both",
+  "energy": "low",
+  "native_duration_s": null,
+  "entry": "plugin.js",
+  "entry_css": null,
+  "scene_name": null,
+  "preview": null,
+  "sample_data": {
+    "zeroCue": "零温度",
+    "oneCue": "温度一",
+    "sampleCue": "抽中",
+    "highCue": "升温",
+    "highTemp": 2.5,
+    "selectedIndex": 1,
+    "items": [
+      {
+        "label": "早上",
+        "prob": 0.0812
+      },
+      {
+        "label": "是",
+        "prob": 0.0644
+      },
+      {
+        "label": "在",
+        "prob": 0.0533
+      },
+      {
+        "label": "的",
+        "prob": 0.0298
+      },
+      {
+        "label": "喝了",
+        "prob": 0.0143
+      },
+      {
+        "label": "</s>",
+        "prob": 0.0026
+      }
+    ]
+  },
+  "adaptation": "items 含 label、prob 和可选 tag。zeroCue、oneCue、highCue 控制从零到一再到 highTemp，sampleCue 指定停靠时刻，seed 控制抽样序列，selectedIndex 指定最终词。displayMode 默认为 raw_at_1，改为 normalized 始终显示归一化概率。caption 覆盖解释。 stageStyle、optics、chrome 可分别覆盖舞台、光学和边注样式。",
+  "source_origin": "custom",
+  "files": [
+    {
+      "path": "plugin.js",
+      "size": 2755,
+      "sha256": "5d674d79043ceb04e98630ecedc8ea782c97cd4e0334215162c4b1d8e937ad10",
+      "size_bytes": 2755
+    }
+  ],
+  "created_at": "2026-12-12T18:39:11+00:00",
+  "updated_at": "2026-12-12T18:39:11+00:00"
+}

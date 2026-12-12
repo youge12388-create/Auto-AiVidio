@@ -546,6 +546,12 @@ def cmd_brief(args: argparse.Namespace) -> None:
             print(f"  #{i:02d} [{float(sl['start']):05.2f}-{float(sl['end']):05.2f}s] {eff}{hit_str}")
 
 
+def _save_editorial_aspect(path: str, document: dict) -> None:
+    """竖屏生成器只区分横竖，保留 CLI 选择的 3:4，防止下一次编译重置高度。"""
+    document["meta"]["aspect"] = "3:4"
+    Path(path).write_text(json.dumps(document, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
 def cmd_scaffold(args: argparse.Namespace) -> None:
     proj = Path(args.project).resolve()
     res = generate_scaffold(
@@ -561,6 +567,8 @@ def cmd_scaffold(args: argparse.Namespace) -> None:
     if res["compiled"]:
         print("[scaffold] 保留已编译的分镜、语音锚点和素材轨，仅处理画布入口。请按组建清单绑定素材。")
         return
+    if args.aspect == "3:4":
+        _save_editorial_aspect(res["storyboard_path"], res["storyboard"])
     print(
         f"[scaffold] 已生成零模板纯时间轴分镜骨架:\n"
         f"           分镜结构: {res['storyboard_path']}（{res['scenes_count']} 幕自由画面占位 / {res['media_clips_count']} 段素材轨）\n"
@@ -1048,7 +1056,7 @@ def cmd_catalog(args: argparse.Namespace) -> None:
         f"  • 内置拟真与科技微音效: {caps['sfx_count']} 类 (其中 custom 真实 Foley 实录覆盖 {ca.get('custom_sfx_count', 0)} 类)\n"
         f"  • Sound Skill 多源音效优先级: {' -> '.join(ss.get('search_priority') or [])} (make_video.py sfx)\n"
         f"  • 情绪背景音乐 BGM 曲库: {len(caps['bgm_styles'])} 套 ({', '.join(caps['bgm_styles'])} | custom 真实曲库 {ca.get('custom_bgm_count', 0)} 首)\n"
-        f"  • 支持画幅规格: 16:9 横屏 (1920x1080) & 9:16 竖屏 (1080x1920, meta.aspect='9:16')\n"
+        f"  • 支持画幅规格: 16:9 横屏 (1920x1080)、9:16 竖屏 (1080x1920)、3:4 竖屏 (1080x1440)\n"
         f"  • 就绪视频检索源: {', '.join(caps['providers_ready']['video'])}\n"
         f"  • 就绪图片检索源: {', '.join(caps['providers_ready']['image'])}\n"
         f"  • 就绪音效检索源: {', '.join(caps['providers_ready'].get('sfx') or [])}\n"
@@ -1782,6 +1790,10 @@ def cmd_script(args: argparse.Namespace) -> None:
         if not res["created"]:
             print(f"[script] visual_script.json 已存在（使用 --overwrite 重新初始化）: {res['visual_script_path']}")
             return
+        if args.aspect == "3:4":
+            script = res["visual_script"]
+            _save_editorial_aspect(res["visual_script_path"], script)
+            Path(res["visual_script_md_path"]).write_text(render_visual_script_markdown(script), encoding="utf-8")
         print(
             f"[script/init] 已根据语音骨架 + 黑话词典生成初始导演画面稿（{res['shots_count']} 幕）:\n"
             f"     结构化画面稿: {res['visual_script_path']}\n"
@@ -1818,6 +1830,9 @@ def cmd_script(args: argparse.Namespace) -> None:
             overwrite_scenes_js=bool(args.scenes_js),
             strict=bool(args.strict),
         )
+        if res["storyboard_path"] and res["resolved"]["meta"].get("aspect") == "3:4":
+            path = res["storyboard_path"]
+            _save_editorial_aspect(path, json.loads(Path(path).read_text(encoding="utf-8")))
         print(
             f"[script/compile] 声画同步导演画面稿编译完成: {res['validation']['ok'] and 'PASS' or 'WARN(非严格模式)'}\n"
             f"     编译结果    : {res['resolved_path']}\n"
@@ -1871,7 +1886,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_tts_gen.add_argument("--loudness", type=int, default=0, help="音量调节 (-50 到 100)，默认 0")
     p_tts_gen.add_argument("--pitch", type=int, default=0, help="音高调节 (-12 到 12)，默认 0")
     p_tts_gen.add_argument("--max-chars", type=int, default=16, help="单行字幕最大字数（用于自动拆行），默认 16，填 0 保留原生断句")
-    p_tts_gen.add_argument("--aspect", default=None, choices=["16:9", "9:16"], help="纯配音占位画布比例，默认读取分镜配置")
+    p_tts_gen.add_argument("--aspect", default=None, choices=["16:9", "9:16", "3:4"], help="纯配音占位画布比例，默认读取分镜配置")
     p_tts_gen.add_argument("--no-presenter", action="store_true", help="强制按纯配音无出镜模式封装基准视频")
     p_tts_gen.add_argument("--no-sync-storyboard", action="store_true", help="不自动重映射已有 storyboard.json 的时间轴")
     p_tts_gen.add_argument("--no-backup", action="store_true", help="跳过替换前的旧配音与成片备份")
@@ -1884,7 +1899,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_scaf = sub.add_parser("scaffold", help="生成零模板纯时间轴与高清素材占位分镜骨架（含空白 scenes.js/css）")
     p_scaf.add_argument("project", help="项目目录，如 projects/my_video")
-    p_scaf.add_argument("--aspect", default="16:9", choices=["16:9", "9:16"], help="画幅比例，默认 16:9")
+    p_scaf.add_argument("--aspect", default="16:9", choices=["16:9", "9:16", "3:4"], help="画幅比例，默认 16:9")
     p_scaf.add_argument("--pacing", default="curated", choices=["curated", "rich", "ultra"], help="节奏与音效密度，默认 curated")
     p_scaf.add_argument("--editing-style", default=None, choices=["xiaolin", "hetongxue", "mediastorm", "koubo_pip"], help="可选：剪辑导演风格（hetongxue/mediastorm 高清实拍允许裸全屏不加画框）")
     p_scaf.add_argument("--brand", default="", help="可选：品牌印记文案")
@@ -1895,7 +1910,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ld = sub.add_parser("lookdev", help="素材色温档案分析 + 渲染 AI 原创概念方向对比预演图（零固定模板皮肤）")
     p_ld.add_argument("project", help="项目目录，如 projects/my_video")
     p_ld.add_argument("--concepts", default=None, help="逗号分隔的 AI 原创概念 HTML 路径，渲染并拼合为 output/style_preview.jpg")
-    p_ld.add_argument("--aspect", default="16:9", choices=["16:9", "9:16"], help="指定预演画幅（默认 16:9 横屏）")
+    p_ld.add_argument("--aspect", default="16:9", choices=["16:9", "9:16", "3:4"], help="指定预演画幅（默认 16:9 横屏）")
     p_ld.add_argument("--time-sec", type=float, default=0.8, help="概念样帧定格时间点（秒），默认 0.8")
     p_ld.set_defaults(func=cmd_lookdev)
 
@@ -1903,7 +1918,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_plan.add_argument("project", help="项目目录，如 projects/my_video")
     p_plan.add_argument("--pacing", default="curated", choices=["curated", "rich", "ultra"], help="草拟分镜时的节奏档位，默认 curated")
     p_plan.add_argument("--art-direction", default=None, help="标注本片原创视觉美术方向说明")
-    p_plan.add_argument("--aspect", default=None, choices=["16:9", "9:16"], help="标注目标画幅")
+    p_plan.add_argument("--aspect", default=None, choices=["16:9", "9:16", "3:4"], help="标注目标画幅")
     p_plan.set_defaults(func=cmd_plan)
 
     p_ep = sub.add_parser("editplan", help="口播剪辑决策引擎（融合 kelip-edit）：录前估时、挂词精确帧解析、粗剪接缝核查与头部作者节奏对标")
@@ -2195,7 +2210,7 @@ def build_parser() -> argparse.ArgumentParser:
         p_c3d_job.add_argument("--title", default=None, help="快捷覆盖主标题文案（支持中文思源黑体）")
         p_c3d_job.add_argument("--metric", default=None, help="快捷覆盖核心大数字，如 4.2 或 99.4")
         p_c3d_job.add_argument("--unit", default=None, help="快捷覆盖核心数字单位，如 倍 或 %%")
-        p_c3d_job.add_argument("--aspect", default="16:9", choices=["16:9", "9:16"], help="画幅比例，默认 16:9")
+        p_c3d_job.add_argument("--aspect", default="16:9", choices=["16:9", "9:16", "3:4"], help="画幅比例，默认 16:9")
         p_c3d_job.add_argument("--width", type=int, default=None, help="可选：自定义输出宽度")
         p_c3d_job.add_argument("--height", type=int, default=None, help="可选：自定义输出高度")
         p_c3d_job.add_argument("--fps", type=int, default=24, help="动画帧率，默认 24")
@@ -2264,7 +2279,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_hub_search = hub_sub.add_parser("search", help="按一句文案或画面描写，一次检索五大资产池并均衡排序")
     p_hub_search.add_argument("query", nargs="?", default="", help="文案或画面描写，如 '三个工具价格对比'")
     p_hub_search.add_argument("--source", default="all", help=f"筛选资产池（逗号分隔），可选 all 或 {','.join(ALL_SOURCES)}")
-    p_hub_search.add_argument("--aspect", default="16:9", choices=["16:9", "9:16"], help="目标画幅，默认 16:9")
+    p_hub_search.add_argument("--aspect", default="16:9", choices=["16:9", "9:16", "3:4"], help="目标画幅，默认 16:9")
     p_hub_search.add_argument("--motion-boost", default="standard", choices=["standard", "engaging", "high"], help="动效吸睛档位")
     p_hub_search.add_argument("--top-k", type=int, default=8, help="综合榜返回条数，默认 8")
     p_hub_search.add_argument("--per-source-k", type=int, default=3, help="各资产池分桶展示条数，默认 3")
@@ -2281,7 +2296,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_hub_plan.add_argument("--text", default=None, help="直接通过命令行传入一段完整文案")
     p_hub_plan.add_argument("--mode", default="pure_copy", choices=["pure_copy", "talking_head"], help="创作模式：pure_copy（纯文案成片，默认）或 talking_head（口播混合制）")
     p_hub_plan.add_argument("--source", default="all", help=f"筛选资产池（逗号分隔），可选 all 或 {','.join(ALL_SOURCES)}")
-    p_hub_plan.add_argument("--aspect", default="16:9", choices=["16:9", "9:16"], help="目标画幅，默认 16:9")
+    p_hub_plan.add_argument("--aspect", default="16:9", choices=["16:9", "9:16", "3:4"], help="目标画幅，默认 16:9")
     p_hub_plan.add_argument("--motion-boost", default="standard", choices=["standard", "engaging", "high"], help="动效吸睛档位")
     p_hub_plan.add_argument("--top-k", type=int, default=3, help="每幕返回候选数（1 首选 + 备选），默认 3")
     p_hub_plan.add_argument("--project", default=None, help="当前项目名（用于防撞脸账本）")
@@ -2301,7 +2316,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_hub_add.add_argument("--tags", default=None, help="关键词标签（逗号分隔）")
     p_hub_add.add_argument("--concepts", default=None, help="可选：手动指定概念标签（逗号分隔，默认自动推导）")
     p_hub_add.add_argument("--uses", default=None, help="可选：手动指定用途标签（逗号分隔，默认自动推导）")
-    p_hub_add.add_argument("--aspect", default="both", choices=["both", "16:9", "9:16"], help="适配画幅，默认 both")
+    p_hub_add.add_argument("--aspect", default="both", choices=["both", "16:9", "9:16", "3:4"], help="适配画幅，默认 both")
     p_hub_add.add_argument("--energy", default="mid", choices=["low", "mid", "high"], help="动效能量档位，默认 mid")
     p_hub_add.add_argument("--duration", type=float, default=None, help="可选：建议原生时长（秒）")
     p_hub_add.add_argument("--template-id", default=None, help="可选：stage_plugin 注册的模板名（默认自动从 registerRenderer 提取）")
@@ -2321,7 +2336,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_hub_promote.add_argument("--title", default="", help="组件中文标题")
     p_hub_promote.add_argument("--desc", default="", help="组件效果与场景说明")
     p_hub_promote.add_argument("--tags", default=None, help="关键词标签（逗号分隔）")
-    p_hub_promote.add_argument("--aspect", default="both", choices=["both", "16:9", "9:16"], help="适配画幅")
+    p_hub_promote.add_argument("--aspect", default="both", choices=["both", "16:9", "9:16", "3:4"], help="适配画幅")
     p_hub_promote.add_argument("--energy", default="mid", choices=["low", "mid", "high"], help="动效能量档位")
     p_hub_promote.add_argument("--overwrite", action="store_true", help="覆盖已存在同名组件")
     p_hub_promote.add_argument("--json", action="store_true", help="输出入库后的 manifest JSON")
@@ -2386,7 +2401,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_script_init = script_sub.add_parser("init", help="按语音骨架+黑话词典生成初始画面稿 visual_script.json / visual_script.md")
     p_script_init.add_argument("project", help="项目目录")
     p_script_init.add_argument("--pacing", default="curated", choices=["curated", "rich", "ultra"], help="节奏档位")
-    p_script_init.add_argument("--aspect", default="16:9", help="画幅 16:9 或 9:16")
+    p_script_init.add_argument("--aspect", default="16:9", help="画幅 16:9、9:16 或 3:4")
     p_script_init.add_argument("--editing-style", default="", help="剪辑节奏预设（xiaolin/hetongxue/mediastorm/koubo_pip）")
     p_script_init.add_argument(
         "--mode",
