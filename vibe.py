@@ -484,6 +484,14 @@ def _safe_rel_or_uri(target: Path, base: Path) -> str:
         return _file_uri(target)
 
 
+def _camera_track_script(proj: Path) -> str:
+    path = proj / "cache" / "camera_track.json"
+    if not path.is_file():
+        return ""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return "window.__VIBE_CAMERA_TRACK = " + json.dumps(data, ensure_ascii=False, separators=(",", ":")) + ";\n"
+
+
 def _write_preview_launcher(proj: Path, *, width: int | None = None, height: int | None = None,
                             media: Path | None = None) -> Path:
     rel_stage = _safe_rel_or_uri(STAGE_HTML, proj)
@@ -493,6 +501,12 @@ def _write_preview_launcher(proj: Path, *, width: int | None = None, height: int
     sp_file = proj / "output" / "speech_stage_data.js"
     sp_q = f"&speechData={quote(_safe_rel_or_uri(sp_file, VIBE_DIR))}" if sp_file.is_file() else ""
     target = f"{rel_stage}?mode=preview&film={quote(film_rel)}&video={quote(video_rel)}{dim_q}{sp_q}"
+    track_file = proj / "cache" / "camera_track_data.js"
+    track_script = _camera_track_script(proj)
+    if track_script:
+        track_file.write_text(track_script, encoding="utf-8")
+    if track_file.is_file():
+        target += f"&trackData={quote(_safe_rel_or_uri(track_file, VIBE_DIR))}"
     html = f"""<!DOCTYPE html>
 <html><head><meta charset="UTF-8"><title>Vibe Motion Preview - {proj.name}</title>
 <meta http-equiv="refresh" content="0; url={target}">
@@ -580,6 +594,43 @@ def cmd_voice(args: argparse.Namespace) -> None:
         f"lead trim {res['lead_trim_sec']:.2f}s, {res['subtitles_count']} subtitles)"
     )
     _analyze_voiceover_project(proj, voice_wav)
+
+
+def _parse_occluder_box(value: str):
+    try:
+        box = tuple(map(float, value.split(",")))
+        x, y, w, h = box
+        if 0 <= x < x + w <= 1 and 0 <= y < y + h <= 1:
+            return box
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError("请用 x,y,w,h 框选画面内物体，坐标和宽高均按 0 到 1 归一化")
+
+
+def cmd_track(args: argparse.Namespace) -> None:
+    from koubo.camera_track import track_video_camera
+
+    proj = _ensure_project(args.project)
+    inp = proj / "input.mp4"
+    src = Path(args.input).resolve() if args.input else inp
+    if not src.is_file():
+        raise FileNotFoundError(f"找不到实拍视频 {src}")
+    if src != inp.resolve():
+        shutil.copy2(src, inp)
+    data = track_video_camera(inp, proj, solver=args.solver, max_frames=args.max_frames,
+                              max_image_size=args.max_size, fov_deg=args.fov, plane_span_m=args.plane_span,
+                              occluder_box=args.occluder_box, occluder_frame=args.occluder_frame)
+    intr = data["intrinsics"]
+    _write_preview_launcher(proj, width=intr["width"], height=intr["height"])
+    q = data["quality"]
+    print(f"[track] {data['solver']}  重投影误差 {q['reprojection_error_px']:.3f} px  "
+          f"三维点 {q['num_points_3d']}  注册 {q['registered_frames']}/{q['sampled_frames']} "
+          f"({q['registration_ratio']:.1%})")
+    print(f"平面数 {1 + len(data['planes']['surfaces'])}  主光方向 "
+          f"{[round(v, 3) for v in data['lighting']['sun_dir']]}")
+    print(f"诊断图 {proj / 'output' / 'track_diagnostics.jpg'}")
+    if not q["passed"]:
+        print("追踪质量未达标，请检查诊断图和原片视差。")
 
 
 def cmd_analyze(args: argparse.Namespace) -> None:
@@ -869,7 +920,9 @@ def _compose_ar_frame(
     bg_dim = float(plan.get("bgDim", 0.0))
 
     pres = _apply_camera_and_resize(presenter_bgr, out_w, out_h, scale, tx, ty)
-    if pass_mode == "none":
+    if pass_mode in ("none", "ar_tracked"):
+        if pass_mode == "ar_tracked" and front_bgra is not None:
+            pres = _over_bgra(pres, front_bgra)
         if sub_cache:
             pres = _overlay_cached_subtitle(pres, t, sub_cache)
         return pres
@@ -884,6 +937,8 @@ def _compose_ar_frame(
 
     if pass_mode == "front_only" or matte_gray is None:
         comp = bg
+        if pass_mode == "ar_occluded" and back_bgra is not None:
+            comp = _over_bgra(comp, back_bgra)
         if front_bgra is not None:
             comp = _over_bgra(comp, front_bgra)
         if sub_cache:
@@ -948,6 +1003,7 @@ def _open_stage_page(pw, proj: Path, out_w: int, out_h: int, *, external_sub: bo
         raise FileNotFoundError(f"Missing film script: {film_path}")
     video_frames_map = _prepare_vibe_video_frames(proj, film_path, fps=fps)
     speech_payload, subs_payload = _build_vibe_stage_speech_bundle(proj)
+    track_script = _camera_track_script(proj)
     try:
         browser = pw.chromium.launch(channel="chrome", headless=True, args=_gpu_chrome_args())
     except Exception:
@@ -959,7 +1015,7 @@ def _open_stage_page(pw, proj: Path, out_w: int, out_h: int, *, external_sub: bo
         f"window.__VIBE_SPEECH = {json.dumps(speech_payload, ensure_ascii=False)};"
         f"window.__VIBE_SUBTITLES = {json.dumps(subs_payload, ensure_ascii=False)};"
     )
-    context.add_init_script(init_js)
+    context.add_init_script(init_js + track_script)
     page = context.new_page()
     cdp = context.new_cdp_session(page)
     cdp.send("Emulation.setDefaultBackgroundColorOverride", {"color": {"r": 0, "g": 0, "b": 0, "a": 0}})
@@ -991,18 +1047,59 @@ def _capture_passes(page, cdp, t: float, pm: str):
     if pm == "full":
         page.evaluate("(t) => window.__vibeRender(t, 'all')", float(t))
         full_bgr = _capture_full_bgr(cdp)
+    elif pm == "ar_tracked":
+        page.evaluate("(t) => window.__vibeRender(t, 'all')", float(t))
+        front_bgra = _capture_alpha_bgra(cdp)
     elif pm == "front_only":
         page.evaluate("(t) => window.__vibeRender(t, 'front')", float(t))
         front_bgra = _capture_alpha_bgra(cdp)
     elif pm == "back_only":
         page.evaluate("(t) => window.__vibeRender(t, 'back')", float(t))
         back_bgra = _capture_alpha_bgra(cdp)
-    elif pm == "sandwich":
+    elif pm in ("sandwich", "ar_occluded"):
         page.evaluate("(t) => window.__vibeRender(t, 'back')", float(t))
         back_bgra = _capture_alpha_bgra(cdp)
         page.evaluate("(t) => window.__vibeRender(t, 'front')", float(t))
         front_bgra = _capture_alpha_bgra(cdp)
     return back_bgra, front_bgra, full_bgr
+
+
+class _MatteReader:
+    """Decode only the requested mask, retaining each stream's own frame cursor."""
+
+    def __init__(self, matte_path: Path):
+        self.person = matte_path
+        self.object = matte_path.with_name("occluder_matte.mp4")
+        self.captures = {}
+        self.last = {}
+
+    def read(self, index: int, mode: str):
+        if mode not in ("ar_occluded", "sandwich", "back_only"):
+            return None
+        paths = (self.object, self.person) if mode == "ar_occluded" else (self.person, self.object)
+        for path in paths:
+            if path not in self.captures:
+                self.captures[path] = cv2.VideoCapture(str(path)) if path.is_file() else None
+            cap = self.captures[path]
+            if cap is None:
+                continue
+            previous, gray = self.last.get(path, (-1, None))
+            if index == previous:
+                return gray
+            if index != previous + 1:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, index)
+            ok, frame = cap.read()
+            if ok:
+                gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                self.last[path] = index, gray
+                return gray
+            self.last.pop(path, None)
+        return None
+
+    def release(self):
+        for cap in self.captures.values():
+            if cap is not None:
+                cap.release()
 
 
 # -----------------------------------------------------------------------------
@@ -1017,7 +1114,7 @@ def cmd_preview(args: argparse.Namespace) -> None:
     has_video = inp.is_file()
     cap = cv2.VideoCapture(str(inp)) if has_video else None
     src_fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0) if cap is not None else 60.0
-    mcap = cv2.VideoCapture(str(matte_path)) if (has_video and matte_path.is_file()) else None
+    mattes = _MatteReader(matte_path)
 
     stills_dir = proj / "output" / "stills"
     stills_dir.mkdir(parents=True, exist_ok=True)
@@ -1049,16 +1146,13 @@ def cmd_preview(args: argparse.Namespace) -> None:
                     ok, pres_bgr = cap.read()
                     if not ok:
                         pres_bgr = None
-                    if mcap is not None and pres_bgr is not None:
-                        mcap.set(cv2.CAP_PROP_POS_FRAMES, f_idx)
-                        mok, mbgr = mcap.read()
-                        if mok:
-                            matte_gray = cv2.cvtColor(mbgr, cv2.COLOR_BGR2GRAY)
 
                 plan = page.evaluate("(t) => window.__vibeFramePlan(t)", float(t))
                 pm = plan.get("passMode", "full" if pres_bgr is None else "sandwich")
                 if pres_bgr is None:
                     pm = "full"
+                else:
+                    matte_gray = mattes.read(f_idx, pm)
                 back_bgra, front_bgra, full_bgr = _capture_passes(page, cdp, float(t), pm)
 
                 comp = _compose_ar_frame(
@@ -1075,8 +1169,7 @@ def cmd_preview(args: argparse.Namespace) -> None:
 
     if cap is not None:
         cap.release()
-    if mcap is not None:
-        mcap.release()
+    mattes.release()
 
     cols = 4
     if out_h > out_w:
@@ -1548,20 +1641,17 @@ def _render_frame_shard(
     has_video = inp.is_file()
     cap = cv2.VideoCapture(str(inp)) if has_video else None
     src_fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0) if cap is not None else out_fps
-    mcap = cv2.VideoCapture(str(matte_path)) if (has_video and matte_path.is_file()) else None
+    mattes = _MatteReader(matte_path)
 
     start_src_idx = max(0, int(math.floor((start_frame / out_fps) * src_fps + 1e-6)))
     if cap is not None and start_src_idx > 0:
         cap.set(cv2.CAP_PROP_POS_FRAMES, start_src_idx)
-        if mcap is not None:
-            mcap.set(cv2.CAP_PROP_POS_FRAMES, start_src_idx)
     cur_src_idx = start_src_idx - 1
     cur_pres_bgr = None
-    cur_matte_gray = None
 
     # Skip decoding video frames on pure-3D virtual avatar frames ("full") or pure-BGM mode for max speed!
     def get_source_pair(t_sec: float, pm: str) -> tuple[np.ndarray | None, np.ndarray | None]:
-        nonlocal cur_src_idx, cur_pres_bgr, cur_matte_gray
+        nonlocal cur_src_idx, cur_pres_bgr
         if pm == "full" or cap is None:
             return None, None
         target_idx = max(0, int(math.floor(t_sec * src_fps + 1e-6)))
@@ -1570,12 +1660,8 @@ def _render_frame_shard(
             if not ok:
                 break
             cur_pres_bgr = frame
-            if mcap is not None:
-                mok, mf = mcap.read()
-                if mok:
-                    cur_matte_gray = cv2.cvtColor(mf, cv2.COLOR_BGR2GRAY)
             cur_src_idx += 1
-        return cur_pres_bgr, cur_matte_gray
+        return cur_pres_bgr, mattes.read(cur_src_idx, pm) if cur_pres_bgr is not None else None
 
     ffmpeg_bin, _ = resolve_ffmpeg_binaries()
     if use_cpu:
@@ -1646,8 +1732,7 @@ def _render_frame_shard(
 
     if cap is not None:
         cap.release()
-    if mcap is not None:
-        mcap.release()
+    mattes.release()
     if ff_proc.stdin:
         ff_proc.stdin.close()
     rc = ff_proc.wait()
@@ -1844,6 +1929,18 @@ def cmd_render(args: argparse.Namespace) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Vibe Motion — Clean 3D Video Pipeline")
     sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_track = sub.add_parser("track", help="Recover a 3D camera, support planes and optional foreground mask")
+    p_track.add_argument("project")
+    p_track.add_argument("--input", help="Source video to copy into the project")
+    p_track.add_argument("--solver", choices=("auto", "colmap", "opencv"), default="auto")
+    p_track.add_argument("--max-frames", type=int, default=180)
+    p_track.add_argument("--max-size", type=int, default=1280)
+    p_track.add_argument("--fov", type=float, help="Vertical field of view in degrees")
+    p_track.add_argument("--plane-span", type=float, default=.65, help="Desk span in metres")
+    p_track.add_argument("--occluder-box", type=_parse_occluder_box, metavar="x,y,w,h")
+    p_track.add_argument("--occluder-frame", type=int, default=0)
+    p_track.set_defaults(func=cmd_track)
 
     p_an = sub.add_parser("analyze", help="Extract Whisper/speech clock, vocal accents, gesture cues & smoothed matte")
     p_an.add_argument("project", help="Project folder (e.g., projects/vibe_demo)")

@@ -12,6 +12,8 @@
 - `vibe/stage.html` — 通用多幅面双模舞台（读取 `window.__VIBE_VIEWPORT`、`window.__VIBE_SPEECH`、`window.__VIBE_SUBTITLES` 与 URL `?w=&h=&speechData=`，原生支持 16:9 与 9:16 竖屏，内置 `dark_pill` / `light_glass` / `cinema_clean` / `none` 多风格适配字幕）：双击项目内 `preview.html` 可在浏览器 60fps 实时拖动预览；无头渲染模式下按 `window.__vibeRender(t, pass)` 绝对锁帧，数学上 0 掉帧。
 - `vibe.py` — 极简 CLI（`voice` / `analyze` / `preview` / `render`，原生打通 Doubao Seed Audio 1.5 配音、词级语音骨架、本机 Whisper、ONNX 人物抠图、`koubo.framecache` 确定性视频抽帧、RTX WebGL 2.0、NVENC 硬件编码、STFT 降噪、真实 BGM 自动闪避、0ms 峰值对齐微音效与自动归档）。
 
+**实拍 3D 相机追踪**。运行 `vibe.py track projects/<name> --input "<原片.mp4>"`，先看诊断图确认桌面贴合。预览通过 `?trackData=` 加载轨迹，渲染直接注入，两者均从 `ctx.track` 读取。用 `VibeKit.AR.createLightRigFromTrack` 布光，将 `createShadowCatcher(...).mesh` 和 `createDepthOccluder(...).group` 加入场景，角色开启 `castShadow`。每帧调用 `VibeKit.AR.applyTrackedCamera(ctx.camera, ctx.track, t)`，用 `ar_tracked` 合成。移动前景可在追踪时加 `--occluder-box x,y,w,h`（归一化）和 `--occluder-frame N`，用 `ar_occluded` 让物体遮罩在最终合成时挡住后层。
+
 ## 端到端 5 步人机协同工作流（含双硬停交互闸口）
 
 > **强制前置交互原则**：严禁未经用户确认方案与预览图就偷跑 `render`（即使需求说“文案/动效你来安排”，也只是创意委托而非跳过确认）。`vibe.py render` 已内置门禁校验，必须先生成 `output/preview_sheet.jpg` 并获用户批准后传 `--approved` 方可渲染。

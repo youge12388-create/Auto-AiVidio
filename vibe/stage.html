@@ -27,6 +27,7 @@
   }
   #stage-shell {
     position: relative;
+    flex-shrink: 0;
     width: var(--vibe-w);
     height: var(--vibe-h);
     overflow: hidden;
@@ -52,6 +53,7 @@
   }
   #vibe-gl {
     position: absolute;
+    background: transparent;
     inset: 0;
     width: var(--vibe-w);
     height: var(--vibe-h);
@@ -192,6 +194,7 @@
     const filmDirParam = params.get("filmDir") || "";
     const videoSrc = params.get("video") || "";
     const speechDataSrc = params.get("speechData") || "";
+    const trackDataSrc = params.get("trackData") || "";
     const externalSub = params.get("nosub") === "1";
 
     const vp = window.__VIBE_VIEWPORT || { w: 1920, h: 1080 };
@@ -223,6 +226,11 @@
       bgDom,
       fgDom,
       kit: VibeKit,
+      track: window.__VIBE_CAMERA_TRACK || null,
+      refreshTrack() {
+        ctx.track = window.__VIBE_CAMERA_TRACK || null;
+        return ctx.track;
+      },
       speech: VibeKit.Speech.createController(window.__VIBE_SPEECH || {}, window.__VIBE_SUBTITLES || []),
       cue(t, phraseOrTime, dur, easeOrSpring, opts) {
         return ctx.speech.cue(t, phraseOrTime, dur, easeOrSpring, opts);
@@ -354,6 +362,7 @@
     window.__vibeRender = renderAt;
     window.__vibeApplySubtitleStyle = applySubtitleStyle;
     window.__vibeRefreshSpeech = refreshSpeechContext;
+    window.__vibeRefreshTrack = ctx.refreshTrack;
     window.__vibeRenderSubOnly = function (text) {
       bgDom.style.visibility = "hidden";
       glCanvas.style.visibility = "hidden";
@@ -387,6 +396,7 @@
     window.__onVibeFilmRegistered = function (spec) {
       film = spec;
       refreshSpeechContext();
+      ctx.refreshTrack();
       if (film && film.meta && film.meta.subtitleStyle != null) {
         applySubtitleStyle(film.meta.subtitleStyle);
       }
@@ -434,9 +444,12 @@
         readout.textContent = `${curT.toFixed(2)}s / ${dur.toFixed(2)}s`;
         const plan = window.__vibeFramePlan(curT);
         if (videoSrc) {
+          const tracked = plan.passMode === "ar_tracked" || plan.passMode === "ar_occluded";
           vid.style.opacity = plan.passMode === "full" ? "0" : "1";
           const cam = plan.camera || { scale: 1, tx: 0, ty: 0 };
-          vid.style.transform = `translate(${cam.tx || 0}px, ${cam.ty || 0}px) scale(${cam.scale || 1})`;
+          // Match the tracked plate's cover-scale floor in the host compositor.
+          const scale = tracked ? Math.max(1, cam.scale || 1) : cam.scale || 1;
+          vid.style.transform = `translate(${cam.tx || 0}px, ${cam.ty || 0}px) scale(${scale})`;
         }
         renderAt(curT, passSel.value);
       }
@@ -482,6 +495,7 @@
 
     function loadFilmScript() {
       refreshSpeechContext();
+      ctx.refreshTrack();
       if (filmSrc) {
         const s = document.createElement("script");
         s.src = filmSrc;
@@ -490,15 +504,15 @@
       }
     }
 
-    if (speechDataSrc) {
-      const spScript = document.createElement("script");
-      spScript.src = speechDataSrc;
-      spScript.onload = loadFilmScript;
-      spScript.onerror = loadFilmScript;
-      document.head.appendChild(spScript);
-    } else {
-      loadFilmScript();
+    function loadData(src) {
+      return new Promise((resolve) => {
+        const script = document.createElement("script");
+        script.src = src;
+        script.onload = script.onerror = resolve;
+        document.head.appendChild(script);
+      });
     }
+    Promise.all([speechDataSrc, trackDataSrc].filter(Boolean).map(loadData)).then(loadFilmScript);
   })();
   </script>
 </body>

@@ -143,6 +143,7 @@ description: >-
      ```
      自动生成 Doubao Seed Audio 1.5 纯人声干声 `voice_master.wav` + 字幕 `subtitles.json` + 词级语音骨架 `output/speech_skeleton.json` + `output/speech_stage_data.js`（零黑屏视频、零无效抠像），供 3D 舞台通过 `ctx.speech.cue(t, "关键词", ...)` 实现毫秒级声画同步；
    - **真人 AR 夹心 / 纯 BGM 卡点**：运行 `<PY> vibe.py analyze projects/<name> --input "<原片.mp4 或 音乐.mp3/.wav>"`，分析词级时间轴 / BPM、节拍与乐段结构。
+   - **实拍 3D 相机追踪**。用 `<PY> vibe.py track projects/<name> --input "<原片.mp4>"` 反求相机，核对诊断图和桌面尺度。方案确认后用 `VibeKit.AR` 逐帧跟随 `ctx.track`，为桌面加透明接影面，为固定物体加深度代理（`ar_tracked`）。需要移动前景遮挡时，追踪时用 `--occluder-box x,y,w,h` 框选物体，采用 `ar_occluded`，将需被遮挡的网格标为 `userData.depthLayer = "back"`，检查合成帧的遮罩边缘。
 2. **Step 2 · 【硬停闸口 1】原创美术与 3D 镜头策划确认（严禁套皮）**
    - 严禁把上一部片的主题世界（例如 macOS 桌面/终端套壳）直接换贴图套皮复用！必须围绕本片文案情绪从零设计专属 3D 空间世界观、主角/道具隐喻、材质色板与镜头动线；
    - 从 `docs/research/benchmark_videos_1_3.md`、`benchmark_videos_4_7.md`、`benchmark_videos_8_14.md` 与同目录 `benchmark_audio_rhythm.md` 中实读相似片段。按关键动作在项目画面稿记录「来源时间或帧号 → 观察到的手法 → 本片怎么变 → 连续画面里看什么」；没有匹配项时说明原创依据；

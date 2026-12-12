@@ -1800,6 +1800,411 @@
     };
   })();
 
+  // Stage 1 already stores camera-to-world poses in Three.js axes and metres.
+  const AR = (function () {
+    function unitQuat(q) {
+      const n = q && Math.hypot(...q);
+      return n ? q.map(v => v / n) : [0, 0, 0, 1];
+    }
+
+    const quatDot = (a, b) => a.reduce((sum, v, i) => sum + v * b[i], 0);
+
+    function slerp(a, b, u) {
+      let dot = quatDot(a, b);
+      if (dot < 0) {
+        b = b.map(v => -v);
+        dot = -dot;
+      }
+      if (typeof THREE !== "undefined" && THREE.Quaternion) {
+        return new THREE.Quaternion(...a).slerp(new THREE.Quaternion(...b), u).normalize().toArray();
+      }
+      if (dot > 0.999999) return unitQuat(a.map((v, i) => lerp(v, b[i], u)));
+      const theta = Math.acos(dot);
+      const wa = Math.sin((1 - u) * theta), wb = Math.sin(u * theta);
+      return unitQuat(a.map((v, i) => wa * v + wb * b[i]));
+    }
+
+    function sampleCamera(track, t) {
+      const frames = track?.frames || [];
+      const intr = track?.intrinsics || {};
+      const fps = intr.fps || 30;
+      const time = i => frames[i].t ?? (frames[i].frame ?? i) / fps;
+      let lo = 0, hi = Math.max(0, frames.length - 1);
+      while (hi - lo > 1) {
+        const mid = (lo + hi) >> 1;
+        if (time(mid) < t) lo = mid;
+        else hi = mid;
+      }
+      const a = frames[lo] || {}, b = frames[hi] || a;
+      const u = hi === lo ? 0 : clamp01(((Number(t) || 0) - time(lo)) / (time(hi) - time(lo) || 1));
+      const frame = lerp(a.frame ?? lo, b.frame ?? hi, u);
+      const pos = a.pos || [0, 0, 1];
+      const fov = intr.fov_y_deg ?? 50;
+      const err = track?.quality?.reprojection_error_px ?? 0;
+      // Anchor signs and angle wraps to the first pose, never to the previous seek.
+      const first = frames[0] || {};
+      let qa = unitQuat(a.quat);
+      if (first.quat && quatDot(qa, first.quat) < 0) qa = qa.map(v => -v);
+      const eulerDeg = (a.euler_deg || [0, 0, 0]).map((v, i) => {
+        const delta = (b.euler_deg?.[i] ?? v) - v;
+        const start = v + 360 * Math.round(((first.euler_deg?.[i] ?? v) - v) / 360);
+        return start + (delta - 360 * Math.round(delta / 360)) * u;
+      });
+      return {
+        pos: pos.map((v, i) => lerp(v, b.pos?.[i] ?? v, u)),
+        quat: slerp(qa, unitQuat(b.quat ?? a.quat), u),
+        fovY: lerp(a.fov_y ?? fov, b.fov_y ?? fov, u),
+        eulerDeg, reprojErrPx: lerp(a.reproj_err_px ?? err, b.reproj_err_px ?? err, u),
+        frame, frameIndex: Math.round(frame), totalFrames: intr.total_frames ?? frames.length,
+        features2d: ((u < 0.5 ? a : b).features2d || []).map(p => p.slice()),
+      };
+    }
+
+    function aspectOf(track) {
+      const intr = track?.intrinsics || {};
+      return intr.width && intr.height ? intr.width / intr.height : intr.aspect || 16 / 9;
+    }
+
+    function applyTrackedCamera(camera, track, t, opts = {}) {
+      const sample = sampleCamera(track, t);
+      camera.position.set(...sample.pos);
+      camera.quaternion.set(...sample.quat);
+      camera.fov = sample.fovY;
+      camera.zoom = 1;
+      camera.filmOffset = 0;
+      if (camera.view?.enabled) camera.clearViewOffset();
+      camera.aspect = opts.aspect || aspectOf(track);
+      camera.near = opts.near ?? 0.02;
+      camera.far = opts.far ?? 50;
+      camera.updateProjectionMatrix();
+      camera.updateMatrixWorld(true);
+      return sample;
+    }
+
+    function shadowMaterial(opts) {
+      return new THREE.ShadowMaterial({
+        color: opts.color ?? 0x0b0f19, opacity: opts.opacity ?? 0.38, depthWrite: false,
+      });
+    }
+
+    function createShadowCatcher(opts = {}) {
+      const w = opts.width ?? opts.size ?? 4, d = opts.depth ?? opts.size ?? 4;
+      const h = opts.box || opts.type === "box" ? opts.height ?? 0.1 : 0;
+      const material = shadowMaterial(opts);
+      const mesh = new THREE.Mesh(h ? new THREE.BoxGeometry(w, h, d) : new THREE.PlaneGeometry(w, d), material);
+      if (!h) mesh.rotation.x = -Math.PI / 2;
+      mesh.receiveShadow = true;
+      mesh.castShadow = false;
+      mesh.renderOrder = opts.renderOrder ?? -10;
+      function setY(y) { mesh.position.y = y - h / 2; } // y denotes the contact surface.
+      setY(opts.y ?? 0);
+      return { mesh, material, setY, setOpacity(v) { material.opacity = clamp01(v); } };
+    }
+
+    function proxyGeometry(spec) {
+      if (spec.isBufferGeometry) return spec;
+      const [w, h, d] = spec.size || [0.1, 0.1, 0.1];
+      switch (spec.type) {
+        case "roundedBox": {
+          // Build at unit scale so the slab factory's minimum bevel never enlarges a small proxy.
+          const r = clamp(spec.radius ?? 0.01, 0, Math.min(w, h, d) * 0.49);
+          if (!r) return new THREE.BoxGeometry(w, h, d);
+          const s = 1 / r;
+          return Geo.makeBeveledSlabGeo(w * s, d * s, h * s, 1, 0.5, 1, 8)
+            .scale(r, r, r).center();
+        }
+        case "cylinder":
+          return new THREE.CylinderGeometry(spec.radiusTop ?? 0.05, spec.radiusBottom ?? 0.05, spec.height ?? h, 40);
+        case "dome":
+          return new THREE.SphereGeometry(spec.radius ?? 0.05, 40, 20, 0, Math.PI * 2, 0, Math.PI / 2)
+            .scale(...(spec.scale || [1, 1, 1]));
+        case "box":
+        case undefined:
+          return new THREE.BoxGeometry(w, h, d);
+        default:
+          throw new TypeError("Unknown AR occluder geometry: " + spec.type);
+      }
+    }
+
+    function createDepthOccluder(geometryOrSpec = {}, opts = {}) {
+      const geometry = proxyGeometry(geometryOrSpec);
+      const group = new THREE.Group();
+      const material = new THREE.MeshBasicMaterial({
+        colorWrite: false, depthWrite: true, depthTest: true, side: THREE.FrontSide,
+      });
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.renderOrder = opts.renderOrder ?? -20;
+      group.add(mesh);
+      let shadowMesh = null;
+      if (opts.receiveShadow) {
+        const shadow = shadowMaterial({ opacity: opts.shadowOpacity ?? opts.opacity, color: opts.shadowColor });
+        shadow.polygonOffset = true;
+        shadow.polygonOffsetFactor = -1;
+        shadow.polygonOffsetUnits = -1;
+        shadowMesh = new THREE.Mesh(geometry, shadow);
+        shadowMesh.receiveShadow = true;
+        shadowMesh.renderOrder = -15;
+        mesh.add(shadowMesh);
+      }
+      const debugMesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
+        color: opts.debugColor ?? 0x40eaff, transparent: true, depthWrite: false,
+        wireframe: true, toneMapped: false,
+      }));
+      debugMesh.renderOrder = 10;
+      mesh.add(debugMesh);
+      function setDebug(on, opacity = opts.debugOpacity ?? 0.45) {
+        debugMesh.visible = Boolean(on);
+        debugMesh.material.opacity = clamp01(opacity);
+      }
+      setDebug(opts.debug);
+      return { group, mesh, material, shadowMesh, debugMesh, setDebug };
+    }
+
+    function createLightRigFromTrack(studio, track, opts = {}) {
+      const source = { ...track?.lighting, ...opts.lighting };
+      const lighting = {
+        sun_dir: [-0.3, 0.8, 0.5], key_color: 0xfff8ee, key_intensity: 1.5,
+        ambient_sky: 0xeef4ff, ambient_ground: 0x4b5563, ambient_intensity: 0.85,
+        shadow_radius: 3.8, shadow_opacity: 0.38, ...source,
+      };
+      for (const k of Object.keys(lighting)) if (opts[k] != null) lighting[k] = opts[k];
+      const { key, hemi } = studio.lights;
+      key.color.set(lighting.key_color);
+      key.intensity = lighting.key_intensity;
+      hemi.color.set(lighting.ambient_sky);
+      hemi.groundColor.set(lighting.ambient_ground);
+      hemi.intensity = lighting.ambient_intensity;
+      const xyz = p => p.isVector3 ? p.toArray() : p;
+      const center = xyz(opts.target ?? track?.planes?.desk?.center ?? [0, 0, 0]);
+      const span = opts.shadowSpan || 1.2;
+      const offset = lighting.sun_dir.map(v => v * (opts.dist ?? 4.5));
+      enableStudioShadows(studio, {
+        mapSize: opts.mapSize ?? 2048, span, offset, near: 0.1, far: 18,
+        bias: -0.0003, normalBias: 0.006, radius: lighting.shadow_radius,
+      });
+      function setShadowCenter(x, y, z, size = span) {
+        studio.setShadowCenter(x, y, z, size);
+      }
+      function aimSun(pos, target = center) {
+        const c = xyz(target);
+        key.userData.shadowOffset = xyz(pos).map((v, i) => v - c[i]);
+        setShadowCenter(...c);
+      }
+      const sunPos = opts.sun_pos ?? opts.lighting?.sun_pos ?? (opts.sun_dir || source.sun_dir ? null : source.sun_pos);
+      if (sunPos) aimSun(sunPos);
+      else setShadowCenter(...center);
+      return { aimSun, setShadowCenter, lighting };
+    }
+
+    function createTrackedGridPlane(opts = {}) {
+      const group = new THREE.Group();
+      const uniforms = {
+        tint: { value: new THREE.Color(opts.color ?? 0xffa54a) },
+        opacity: { value: opts.opacity ?? 0.8 },
+        divisions: { value: new THREE.Vector2() },
+      };
+      const material = new THREE.ShaderMaterial({
+        uniforms, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+        extensions: { derivatives: true },
+        vertexShader: `
+          varying vec2 vUv;
+          void main() {
+            vUv = uv - 0.5;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }`,
+        fragmentShader: `
+          varying vec2 vUv;
+          uniform vec2 divisions;
+          uniform vec3 tint;
+          uniform float opacity;
+          void main() {
+            vec2 p = vUv * divisions;
+            vec2 stepPx = max(fwidth(p), vec2(0.00001));
+            vec2 dist = abs(fract(p + 0.5) - 0.5) / stepPx;
+            float line = min(dist.x, dist.y);
+            float glow = 0.7 * (1.0 - smoothstep(0.1, 1.1, line)) + 0.3 * exp(-line * 0.55);
+            vec2 center = abs(p) / stepPx;
+            float marker = (1.0 - smoothstep(1.0, 2.0, min(center.x, center.y)))
+                         * (1.0 - smoothstep(0.25, 0.32, max(abs(p.x), abs(p.y))));
+            float fade = 1.0 - smoothstep(0.34, 0.5, max(abs(vUv.x), abs(vUv.y)));
+            gl_FragColor = vec4(mix(tint, vec3(1.0), marker * 0.8), opacity * fade * max(marker, glow));
+            #include <colorspace_fragment>
+          }`,
+      });
+      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), material);
+      mesh.rotation.x = -Math.PI / 2;
+      group.position.y = opts.y ?? 0;
+      group.add(mesh);
+      function setSize(w, d = w) {
+        mesh.scale.set(w, d, 1);
+        const cell = opts.spacing || Math.max(w, d) / (opts.divisions || 16);
+        uniforms.divisions.value.set(w / cell, d / cell);
+      }
+      setSize(opts.width ?? opts.size ?? 1, opts.depth ?? opts.size ?? 1);
+      return { group, mesh, material, setSize, setOpacity(op) { uniforms.opacity.value = clamp01(op); } };
+    }
+
+    function createPointCloudViz(track, opts = {}) {
+      const data = track?.points3d || [];
+      const positions = [], colors = [];
+      const start = new THREE.Color(opts.color ?? 0xffc278);
+      const end = new THREE.Color(opts.endColor ?? (opts.color ?? 0x54e7ff));
+      const color = new THREE.Color();
+      data.forEach(([x, y, z, r, g, b], i) => {
+        positions.push(x, y, z);
+        if (r != null && opts.useRGB !== false && opts.color == null) {
+          color.setRGB(r / 255, g / 255, b / 255).convertSRGBToLinear();
+        } else {
+          color.copy(start).lerp(end, i / Math.max(1, data.length - 1));
+        }
+        colors.push(color.r, color.g, color.b);
+      });
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+      geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+      const pixels = new Uint8Array(32 * 32 * 4).fill(255);
+      for (let i = 0; i < 1024; i++) {
+        const radius = Math.hypot(i % 32 - 15.5, Math.floor(i / 32) - 15.5);
+        pixels[4 * i + 3] = 255 * (1 - smoothstep(3, 16, radius));
+      }
+      const map = new THREE.DataTexture(pixels, 32, 32);
+      map.magFilter = map.minFilter = THREE.LinearFilter;
+      map.needsUpdate = true;
+      const material = new THREE.PointsMaterial({
+        map, size: opts.size ?? 0.008, vertexColors: true, transparent: true,
+        opacity: opts.opacity ?? 1, depthWrite: false, toneMapped: false,
+      });
+      const points = new THREE.Points(geometry, material);
+      const group = new THREE.Group();
+      group.add(points);
+      function setReveal(u) { geometry.setDrawRange(0, Math.round(data.length * clamp01(u))); }
+      setReveal(opts.reveal ?? 1);
+      return { group, points, material, setReveal, setOpacity(op) { material.opacity = clamp01(op); } };
+    }
+
+    function createCameraPathViz(track, opts = {}) {
+      const frames = track?.frames || [];
+      const group = new THREE.Group();
+      const depth = opts.size ?? 0.055, aspect = aspectOf(track);
+      const color = opts.color ?? 0x5ce4ff;
+      function line(vertices, tint, opacity, segments) {
+        const geometry = new THREE.BufferGeometry().setFromPoints(vertices);
+        const material = new THREE.LineBasicMaterial({
+          color: tint, transparent: true, opacity, depthWrite: false, toneMapped: false,
+        });
+        return segments ? new THREE.LineSegments(geometry, material) : new THREE.Line(geometry, material);
+      }
+      const path = line(frames.map(f => new THREE.Vector3(...f.pos)), color, 0.9, false);
+      const origin = new THREE.Vector3();
+      const corners = [[-1,-1], [1,-1], [1,1], [-1,1]].map(([x, y]) => new THREE.Vector3(x * aspect, y, -1));
+      const edges = corners.flatMap((p, i) => [origin, p, p, corners[(i + 1) % 4]]);
+      const scale = fov => depth * Math.tan(fov * Math.PI / 360);
+      const step = Math.max(1, Math.round(opts.step || 12));
+      // Batch all fixed frusta into one draw call. Only the active pose moves.
+      const vertices = [];
+      for (let i = 0; i < frames.length; i += step) {
+        const f = frames[i];
+        const pose = new THREE.Quaternion(...f.quat).normalize();
+        const pos = new THREE.Vector3(...f.pos);
+        const h = scale(f.fov_y ?? track.intrinsics?.fov_y_deg ?? 50);
+        for (const v of edges) {
+          vertices.push(new THREE.Vector3(v.x * h, v.y * h, v.z * depth).applyQuaternion(pose).add(pos));
+        }
+      }
+      const frusta = line(vertices, color, 0.38, true);
+      const active = line([...edges, origin, new THREE.Vector3(0, 0, -3)], opts.activeColor ?? 0xffb44a, 1, true);
+      active.renderOrder = 2;
+      active.visible = frames.length > 0;
+      group.add(path, frusta, active);
+      function setActiveTime(t) {
+        const sample = sampleCamera(track, t);
+        active.position.set(...sample.pos);
+        active.quaternion.set(...sample.quat);
+        const h = scale(sample.fovY);
+        active.scale.set(h, h, depth);
+      }
+      setActiveTime(0);
+      return { group, path, frusta, active, setActiveTime };
+    }
+
+    function createExplodedCompositeStack(opts = {}) {
+      const width = opts.width ?? 1.6, height = opts.height ?? 0.9;
+      const group = new THREE.Group();
+      const layers = [new THREE.Group(), new THREE.Group(), new THREE.Group()];
+      group.add(...layers);
+      const plate = new THREE.Mesh(new THREE.PlaneGeometry(width, height), new THREE.MeshBasicMaterial({
+        map: opts.footageTex ?? null, color: opts.footageTex ? 0xffffff : 0x1d2737,
+        side: THREE.DoubleSide, toneMapped: false,
+      }));
+      layers[0].add(plate);
+      const grid = createTrackedGridPlane({ ...opts.gridOpts, width, depth: height, y: 0 });
+      grid.material.polygonOffset = true;
+      grid.material.polygonOffsetUnits = -1;
+      grid.group.rotation.x = Math.PI / 2;
+      layers[1].add(grid.group);
+      if (opts.actorMesh) layers[2].add(opts.actorMesh);
+      function setSpread(u, tiltRad = -Math.PI / 5) {
+        const k = smoothstep(0, 1, u);
+        const spacing = k * (opts.maxSpread ?? height * 0.45);
+        layers[0].position.z = -spacing;
+        layers[2].position.z = spacing;
+        group.rotation.set(tiltRad * k, -Math.PI / 4 * k, 0);
+      }
+      setSpread(0);
+      return { group, layers, setSpread };
+    }
+
+    function createTrackerHud(container, opts = {}) {
+      const root = document.createElement("div");
+      root.style.cssText = "position:absolute;inset:0;pointer-events:none";
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.style.cssText = "position:absolute;inset:0;width:100%;height:100%";
+      svg.setAttribute("preserveAspectRatio", "none");
+      const crosses = document.createElementNS(svg.namespaceURI, "path");
+      crosses.setAttribute("stroke", "#ffda55");
+      crosses.setAttribute("stroke-width", "1.6");
+      crosses.setAttribute("fill", "none");
+      svg.appendChild(crosses);
+      const panel = document.createElement("div");
+      panel.style.cssText = `position:absolute;top:4%;left:3%;display:grid;justify-items:start;
+        gap:.4em;color:#eef7ff;font:500 ${opts.fontSize ?? Math.max(12, Math.round(_vpW / 88))}px/1.4
+        Consolas,"Microsoft YaHei",monospace;font-variant-numeric:tabular-nums`;
+      const rows = Array.from({ length: 5 }, () => {
+        const item = document.createElement("div");
+        item.style.cssText = `background:rgba(8,17,30,.76);border:1px solid #ffffff30;border-radius:2em;
+          backdrop-filter:blur(14px);padding:.32em .85em;white-space:pre`;
+        panel.appendChild(item);
+        return item;
+      });
+      root.append(svg, panel);
+      container.appendChild(root);
+      const signed = (n, digits, width) => (n < 0 ? "-" : "+") + Math.abs(n).toFixed(digits).padStart(width, "0");
+      function update(sample, track, config = {}) {
+        const count = track?.quality?.num_points_3d ?? track?.points3d?.length ?? 0;
+        const passed = track?.quality?.passed !== false && sample.reprojErrPx < 1.5;
+        rows[0].textContent = `帧 ${Math.min(sample.frameIndex + 1, sample.totalFrames)} / ${sample.totalFrames}`;
+        rows[1].textContent = "位置 " + sample.pos.map(n => signed(n, 3, 5)).join(" ") + " m";
+        rows[2].textContent = "朝向 " + sample.eulerDeg.map(n => signed(n, 1, 5) + "°").join(" ");
+        rows[3].textContent = `重投影误差 ${sample.reprojErrPx.toFixed(2)} px ${passed ? "✓" : "!"}`;
+        rows[3].style.color = passed ? "#83f5ce" : "#ffba71";
+        rows[4].textContent = "三维点 " + count.toLocaleString("en-US");
+        const show = config.showFeatures ?? opts.showFeatures;
+        svg.style.display = show ? "block" : "none";
+        const w = track?.intrinsics?.width || _vpW, h = track?.intrinsics?.height || _vpH;
+        svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+        // Stage 1 emits normalized UVs, independent of the feature detector resolution.
+        crosses.setAttribute("d", show ? sample.features2d.map(([u, v]) =>
+          `M${u*w-6} ${v*h}h4m4 0h4M${u*w} ${v*h-6}v4m0 4v4`).join("") : "");
+      }
+      return { root, update, dispose() { root.remove(); } };
+    }
+
+    return {
+      sampleCamera, applyTrackedCamera, createShadowCatcher, createDepthOccluder, createLightRigFromTrack,
+      createTrackedGridPlane, createPointCloudViz, createCameraPathViz, createExplodedCompositeStack, createTrackerHud,
+    };
+  })();
+
   // Disney Squash-Stretch Character Choreography, Coupled Dock Wave & One-Take Camera Rig
   const Physics = (function () {
     function _v3(arr) {
@@ -2888,6 +3293,7 @@
     createStudioEnvMap,
     enableStudioShadows,
     Geo,
+    AR,
     Physics,
     Speech,
     CAMERA_MOVES,

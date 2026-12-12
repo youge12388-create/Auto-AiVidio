@@ -52,6 +52,8 @@
 
 ## 2. 高效操作规范
 
+- **实拍 3D 相机追踪**。先跑 `vibe.py track projects/<name> --input "<原片.mp4>"` 并检查诊断图。按原片画幅用 `VibeKit.AR.applyTrackedCamera` 直接应用 `ctx.track`，不重复翻转坐标。桌面用 `createShadowCatcher` 透明接影，固定物体用 `createDepthOccluder` 只写深度（`ar_tracked`）。通用前景物体遮罩用 `--occluder-box x,y,w,h` 生成，切到 `ar_occluded` 并明确前后层。
+
 - **创作与回流**：按片改写审美决定表 `style_contract`，由 `ctx.style` 统一色彩、字体与材质。参考 `hub_candidates`，约 60% 用沉淀组件按片改编、40% 原创，比例不设门槛。用 `ctx.cueRaw("词", {finishAt: true})` 先演后收束，数字只缓动一次。4–6 秒舞台保持幕内演进，预审检查 25% / 60% / 88% 实帧，禁用无意义震屏、闪白、砸字轰炸。完片后用 `hub promote` 回流独立优秀组件。
 
 - **读口播内容用 `make_video.py brief` 或 `subtitles.json`**，严禁整读词级 `transcript.json`；
