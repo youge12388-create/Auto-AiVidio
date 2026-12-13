@@ -24,9 +24,9 @@ description: >-
 
 > **本系统已彻底拆除旧固定模板与固定背景色体系。禁止任何“选固定皮肤、套固定卡片模板、强加顶部栏”的流水线思维！**
 
-1. **从文案与真实素材里“长出”画面**：
+1. **第一性原理驱动、反样本过拟合（先诊断认知任务，再长出原生画面）**：
    - 画布 `templates/canvas_stage.html` 默认 100% 纯透明、无默认背景色、无顶栏、无主题色锁死；
-   - 开工前先通读文案、观察出镜人物画面与实拍素材色温（跑 `make_video.py lookdev projects/<name>` 拿素材色温档案），为本片量身原创一套独一无二的**美术世界观**：背景氛围与材质（实拍虚化、电影颗粒、纸张肌理、光影梯度、深空微粒、建筑留白、拟真交互空间或纯透明叠在实拍上）、色彩配比、字阶反差、构图秩序与动效物理手感。
+   - 开工前必须先按 `docs/aesthetic-bible.md` §零执行**四步动态决策树**：① 剥离题材判定每幕认知任务（建共识 / 打反差 / 推因果 / 感尺度 / 换维度 / 留白）；② 从本片文案与真实素材（`make_video.py lookdev`）自带的现实生活里长出独一无二的**物理容器与观察者视点**（绝不挪用旧对标视频的壳子换皮）；③ 按**生成语法**匹配底层的 3D 虚拟摄影机连续飞行（`cinemaCameraRig` + `sampleCameraTrack`）、真实移轴浅景深、中心锚点锁死高频快闪（`flashMontage`）或物理机制动态演进；④ 反过拟合自检，凡是“换个行业就只是旧模板套壳”的构图立即重写。
 2. **一幕一画，拒绝千篇一律的方块卡片**：
    - 根据每一句口播的**视觉隐喻**（对比、递进、拆解、时间、因果、反差、数据冲击、真实界面还原）自由作画：
      - **主力载体**：在项目目录直接编写 `scenes.js` + `scenes.css`（用 `KouboCanvas.defineScene("s01", (ctx) => ...)`），或为单幕挂载独立 `scenes/sXX.html`；
@@ -81,7 +81,7 @@ description: >-
    - **先查专业黑话再动笔**：`<PY> make_video.py lexicon --suggest-for "<开篇句>"` 与 `lexicon "<关键词>" --show-spec` 检索 264 条动效/运镜/布光/画风黑话与 48 套影像史流派（含精确到毫秒/像素/弹簧公式的物理参数）；
    - **生成带语音锚点的初始画面稿**：`<PY> make_video.py script init projects/<name> --pacing curated --editing-style <节奏预设>`（产出 `visual_script.json` + 人读审阅版 `visual_script.md`）；
    - **严禁直接开写全片 scenes.js！** AI 必须先把《声画同步导演画面稿》逐幕写实：
-     - 按片改写审美决定表 `style_contract`，用 `ctx.style` 继承色彩、字体（`font_family`）、圆角和光影。禁用无意义震屏、闪白、砸字轰炸。参考 `reuse_plan` 与每幕 `hub_candidates`，约 60% 从库中选合适的组件改编（填 `component` 和 `data`），40% 留空原创，无须凑数。
+     - 按《美学圣经》五条底层公理与四步动态决策树逐幕推导物理容器、摄影机轨迹与视觉节奏，再改写审美决定表 `style_contract`，用 `ctx.style` 继承色彩、字体（`font_family`）、圆角和光影。禁用无意义震屏、闪白、砸字轰炸。**优先组合跨题材通用物理原语（`cinemaCameraRig`、`sampleCameraTrack`、`flashMontage`），绝不为凑比例套用不贴题的旧组件壳子**（`hub_candidates` 仅作可选工艺参考，0%–100% 完全由本片最优视觉解法决定）。
      - 数字和圆环用 `ctx.cueRaw("词", {dur: 1.2, finishAt: true})` 先演后收束，出口时落稳。两词间用 `ctx.cueSpan`，已缓动进度传给滚数时设 `alreadyEased: true`。4–6 秒舞台可用 `ctx.stagePhase([{id, dur}, …])` 分节拍推进。
      - `art_direction`：整片美术世界观（60-30-10 色彩、材质与布光黑话、字阶、动效物理手感）+ 参考影像流派编号；
      - 每幕 `visual_vision`：按该句语音原话写清画面主体、构图分层（Z0 底面/Z1 信息层/Z2 主体/Z3 前景）、材质光影，直接翻译该句逻辑；

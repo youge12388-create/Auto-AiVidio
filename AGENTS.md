@@ -9,12 +9,11 @@
 
 ## 1. 核心创作哲学：彻底去模板化，释放 AI 极致审美
 
-1. **零预设模板、零固定背景色、零强制顶栏**：
-   - 本仓库已**彻底拆除旧 65 套固定模板与 8 套固定皮肤色板**；默认舞台 `templates/canvas_stage.html` 是纯透明裸画布（无默认 `#bg-light`/`#bg-dark`、无预设网格/渐变、无默认 72px 顶部栏、无固定 `--t-*` 主题锁死）。
-   - **画面必须从本片的文案情绪与真实素材中生长出来**：先通读口播文案、观察真人出镜画面色温/服装/光影与实拍素材（可用 `make_video.py lookdev projects/<name>` 自动提取素材色温档案），再为本项目从零确立原创美术世界观——背景材质（电影暗房颗粒、实拍氛围虚化、流体光影、暖调纸张、拉丝金属、建筑留白、3D 景深空间或透明直叠实拍）、色彩体系、字体层级、构图秩序与动效物理手感。
-   - **一幕一画，拒绝套壳卡片**：每一幕根据该句口播的视觉隐喻与叙事张力自由创作，在项目目录直接编写 `scenes.js` + `scenes.css`（通过 `window.KouboCanvas.defineScene(id, (ctx) => ...)`），或为单幕挂载独立 `scenes/sXX.html` 网页；自由运用原生 HTML/CSS、精细 SVG 矢量插画与路径绘制动画、Canvas 2D 粒子/波形、Three.js WebGL、离线 Lottie、Manim 原理动画、Cloud3D 光追与文生图定制主视觉。
+1. **第一性原理导演公理（反样本过拟合、彻底告别平面卡片与模板套壳）**：
+   - 本仓库已**彻底拆除旧 65 套固定模板与 8 套固定皮肤色板**；默认舞台 `templates/canvas_stage.html` 是纯透明裸画布（无默认背景色、无预设网格、无强制顶栏）。
+   - **五条底层公理 + 四步动态决策树（详参 `docs/aesthetic-bible.md` §零）**：面对任何新题材，禁止把旧对标视频的具体元素（如微信气泡/代码框/概率表/卡片墙）换皮复用！必须先走**动态决策树**：① 剥离题材诊断本幕认知任务（建共识 / 打反差 / 推因果 / 感尺度 / 换维度 / 留白）；② 从本片题材原生现实里长出独一无二的**物理容器**（拒绝无景深、无材质、平铺居中的电子卡片）；③ 按**生成语法**直接演绎视听方案（共识→中心锚点锁死 0.20–0.35s 多语境快闪 `flashMontage`；因果→超画幅单一世界 3D 虚拟摄影机连续飞行 + 真实移轴浅景深 `cinemaCameraRig` + `sampleCameraTrack`；反差→急刹减速 + 密度/明暗极性反转；数字→物理机制动态演进 + 提前起跑重音锁停 `cueRaw(..., {finishAt: true})`）；④ 反过拟合自检——若只是换皮旧套路则推翻重写。
+   - **只沉淀底层物理引擎能力，绝不锁死题材皮肤**：`scenes.js` / `scenes.css` / 单幕独立 HTML 自由组合原生 HTML/CSS、精细 SVG、Canvas 2D 物理/粒子/流体、Three.js WebGL、离线 Lottie、Manim、Cloud3D 光追与文生图；`hub` 组件库仅作工艺参考与按需复用，绝不强行设复用比例门槛。
    - **确定性时间铁律**：所有自由画面动画必须是 `ctx.localT` / `ctx.t` 的纯函数（配合 `KouboCanvas.math.spring` / 缓动函数），**严禁使用 `setTimeout`、`setInterval`、`requestAnimationFrame` 驱动状态或 `Date.now()`**，确保 30/60fps 任意抽帧与多进程渲染 100% 确定性不抖动。
-   - 若项目中有特别惊艳的原创自由组件或独立 HTML，可按需通过 `make_video.py hub add / promote` 沉淀到个人自建库复用（仅作可选资产，绝不构成强制模板）。
 
 2. **按片型分级适用画面比例护栏（混剪保底真实影像，纯动效/3D 免除纯代码占比上限）**：
    - **`hybrid_talking_head`（真人出镜/实拍混剪默认）**：推荐构成真人出镜 20%–30% + 自有实拍/真视频/高清摄影/少量网页证据 40%–50% + AI 原创动态视觉/信息图 20%–30%；纯代码画面硬上限长片（≥ 60s）**≤ 55%**、真视频 B-roll 目标 **≥ 15%**；短片（20–59s）**≤ 60%**（建议 ≤ 55%）、真视频 B-roll 建议 **≥ 12%**；非纯配音片严防 0% 真人露脸（纯配音片设 `meta.no_presenter: true`）；网页证据建议 **≤ 22%**（硬上限 **35%**）。
@@ -54,7 +53,7 @@
 
 - **实拍 3D 相机追踪**。先跑 `vibe.py track projects/<name> --input "<原片.mp4>"` 并检查诊断图。按原片画幅用 `VibeKit.AR.applyTrackedCamera` 直接应用 `ctx.track`，不重复翻转坐标。桌面用 `createShadowCatcher` 透明接影，固定物体用 `createDepthOccluder` 只写深度（`ar_tracked`）。通用前景物体遮罩用 `--occluder-box x,y,w,h` 生成，切到 `ar_occluded` 并明确前后层。
 
-- **创作与回流**：按片改写审美决定表 `style_contract`，由 `ctx.style` 统一色彩、字体与材质。参考 `hub_candidates`，约 60% 用沉淀组件按片改编、40% 原创，比例不设门槛。用 `ctx.cueRaw("词", {finishAt: true})` 先演后收束，数字只缓动一次。4–6 秒舞台保持幕内演进，预审检查 25% / 60% / 88% 实帧，禁用无意义震屏、闪白、砸字轰炸。完片后用 `hub promote` 回流独立优秀组件。
+- **创作与反过拟合纪律**：先用《美学圣经》五条底层公理与四步动态决策树为本片从零演绎物理容器与运镜语法，再改写审美决定表 `style_contract`（由 `ctx.style` 统一色彩、字体与材质）。优先调用跨题材底层物理原语（`cinemaCameraRig`、`sampleCameraTrack`、`flashMontage`、`cueRaw(..., {finishAt: true})`），绝不为凑复用率把旧题材壳子硬套到新文案上；数字只缓动一次，同一因果维度的长幕保持连续镜头演进，预审检查 25% / 60% / 88% 实帧，禁用无意义震屏、闪白、砸字轰炸。完片后仅将真正跨题材通用的底层机制通过 `hub promote` 沉淀。
 
 - **读口播内容用 `make_video.py brief` 或 `subtitles.json`**，严禁整读词级 `transcript.json`；
 - **机械活交脚本、创意与审美留给 AI**：先跑 `make_video.py lookdev projects/<name>` 拿素材色温档案，`make_video.py lexicon` 查专业黑话（264 条动效/运镜/布光 + 48 套影像史流派），`make_video.py script init projects/<name>` 生成带语音锚点的《声画同步导演画面稿》并逐幕写实、`script validate/compile` 校验编译 → 原创 2–3 套概念样帧 HTML 跑 `--concepts` 给用户选方向 → 跑 `make_video.py scaffold projects/<name>` 生成纯时间轴与高清素材占位骨架 + 空白 `scenes.js/css` → **把全部精力倾注在每一幕的原创视觉设计与自由代码实现上**（幕内动画用 `ctx.cue("词")` 卡人声出口点，严禁盲猜秒数）；
