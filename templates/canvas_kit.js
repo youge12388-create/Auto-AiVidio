@@ -1148,12 +1148,14 @@
       mixBlendMode: o.grainBlend || "overlay",
     });
 
-    return surface(o, s, {
+    const rootNode = surface(o, s, {
       position: "absolute",
       inset: 0,
       overflow: "hidden",
       background: o.studioBg || "radial-gradient(ellipse 92% 84% at 50% 48%, #1d1a17 0%, #090807 100%)",
     }, camContainer, ...dofLayers, lampLayer, grainLayer, o.screenOverlay || null);
+    if (rootNode && rootNode.dataset) rootNode.dataset.kouboOwnsCamera = "1";
+    return rootNode;
   }
 
   /**

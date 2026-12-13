@@ -320,6 +320,10 @@
     const cmObj = typeof cmRaw === "object" ? cmRaw : { kind: String(cmRaw) };
     const cmKind = String(cmObj.kind || (Array.isArray(cmObj.stops) ? "keyframes" : "none")).trim().toLowerCase();
     if (!cmKind || cmKind === "none") return node;
+    // 若场景内部已使用 3D cinemaCameraRig，避免外层叠加 3D 透视/平移导致 Chromium mask+backdrop-filter 失效或裁切主体
+    if (!cmObj.force_outer && node && (node.dataset?.kouboOwnsCamera === "1" || (node.querySelector && node.querySelector('[data-koubo-owns-camera="1"]')))) {
+      return node;
+    }
 
     const sStart = Number(sc.start || 0);
     const sDur = Math.max(0.2, Number(sc.end || sStart + 1) - sStart);
