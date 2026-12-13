@@ -64,9 +64,6 @@
 git clone --recursive https://github.com/youge12388-create/Auto-AiVidio.git
 cd Auto-AiVidio
 powershell -ExecutionPolicy Bypass -File .\setup.ps1
-
-# 拉取 17 首 CC-BY 3.0 真实多段编曲 BGM（44 槽实录 Foley 音效与 YuNet 人脸模型已随仓自带）
-.venv\Scripts\python.exe scripts\fetch_bgm.py
 ```
 
 ```bash
@@ -74,10 +71,26 @@ powershell -ExecutionPolicy Bypass -File .\setup.ps1
 git clone --recursive https://github.com/youge12388-create/Auto-AiVidio.git
 cd Auto-AiVidio
 bash ./setup.sh
-.venv/bin/python scripts/fetch_bgm.py
 ```
 
 *(若克隆时忘记加 `--recursive`，进入目录执行 `git submodule update --init --recursive` 即可补齐 `vendor/FredTalk`。)*
+
+### 可选素材资源包（按需自选下载，不强制拖慢克隆）
+
+为了保持仓库轻量，代码仓内仅随仓自带 **44 槽轻量 CC0 Foley 音效（~3.8 MB）**、**16 套可复用动效组件**、**视觉黑话词典**与 **YuNet 人脸模型**；**API 密钥（`.env`）、个人口播项目（`projects/`）、渲染成片（`output/`）以及大体积配乐/空镜视频包**均已列入 `.gitignore` 忽略清单。
+
+大体积无版权配乐与精选空镜已单独打包托管在 [GitHub Releases](https://github.com/youge12388-create/Auto-AiVidio/releases)，使用者可完全按需自选下载：
+
+```powershell
+# 查看可选资源包清单
+.venv\Scripts\python.exe scripts\download_assets.py --list
+
+# 按需自选下载（可只下 BGM、只下空镜，或 --all 全下）
+.venv\Scripts\python.exe scripts\download_assets.py --bgm
+.venv\Scripts\python.exe scripts\download_assets.py --broll
+# 或直接使用内置原源脚本拉取全部 17 首 CC-BY 3.0 真实多段 BGM：
+.venv\Scripts\python.exe scripts\fetch_bgm.py
+```
 
 ---
 
