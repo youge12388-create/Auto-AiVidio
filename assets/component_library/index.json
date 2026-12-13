@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-12T18:53:22+00:00",
-  "count": 14,
+  "updated_at": "2026-12-13T03:59:22+00:00",
+  "count": 16,
   "components": [
     {
       "id": "bento_recap_stage",
@@ -55,7 +55,7 @@
         "词对",
         "tokenization"
       ],
-      "updated_at": "2026-12-12T18:39:11+00:00"
+      "updated_at": "2026-12-13T03:48:07+00:00"
     },
     {
       "id": "dark_kpi_glass_stage",
@@ -163,6 +163,58 @@
       "updated_at": "2026-12-12T18:39:11+00:00"
     },
     {
+      "id": "macro_ime_typing_stage",
+      "kind": "stage_plugin",
+      "template_id": "macro_ime_typing_stage",
+      "title": "拼音打字微距 · 悬浮输入法候选窗",
+      "aspects": "both",
+      "concepts": [
+        "input",
+        "focus",
+        "text"
+      ],
+      "uses": [
+        "explain"
+      ],
+      "tags": [
+        "拼音",
+        "输入法",
+        "逐键",
+        "打字",
+        "候选窗",
+        "候选词",
+        "微距",
+        "IME"
+      ],
+      "updated_at": "2026-12-13T03:57:16+00:00"
+    },
+    {
+      "id": "matchcut_flash_montage_stage",
+      "kind": "stage_plugin",
+      "template_id": "matchcut_flash_montage_stage",
+      "title": "关键词匹配剪辑 · 多材质快闪蒙太奇",
+      "aspects": "both",
+      "concepts": [
+        "hook",
+        "handoff",
+        "text"
+      ],
+      "uses": [
+        "hook",
+        "handoff"
+      ],
+      "tags": [
+        "匹配剪辑",
+        "快闪",
+        "蒙太奇",
+        "关键词",
+        "多材质",
+        "画心",
+        "matchcut"
+      ],
+      "updated_at": "2026-12-13T03:57:16+00:00"
+    },
+    {
       "id": "optical_filmstrip_rank_stage",
       "kind": "stage_plugin",
       "template_id": "optical_filmstrip_rank_stage",
@@ -218,7 +270,7 @@
         "红笔",
         "Venn"
       ],
-      "updated_at": "2026-12-12T18:39:11+00:00"
+      "updated_at": "2026-12-13T03:48:07+00:00"
     },
     {
       "id": "optical_probability_matrix_stage",
@@ -247,7 +299,7 @@
         "词链",
         "下一词"
       ],
-      "updated_at": "2026-12-12T18:39:11+00:00"
+      "updated_at": "2026-12-13T03:57:16+00:00"
     },
     {
       "id": "precision_ruler_timeline_stage",

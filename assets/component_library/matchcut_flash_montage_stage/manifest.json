@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "id": "matchcut_flash_montage_stage",
+  "kind": "stage_plugin",
+  "template_id": "matchcut_flash_montage_stage",
+  "title": "关键词匹配剪辑 · 多材质快闪蒙太奇",
+  "description": "关键词在画心保持对位，十二个材质场景按镜头时长硬切，附微推与快门微曝。",
+  "concepts": [
+    "hook",
+    "handoff",
+    "text"
+  ],
+  "uses": [
+    "hook",
+    "handoff"
+  ],
+  "tags": [
+    "匹配剪辑",
+    "快闪",
+    "蒙太奇",
+    "关键词",
+    "多材质",
+    "画心",
+    "matchcut"
+  ],
+  "aspects": "both",
+  "energy": "high",
+  "native_duration_s": null,
+  "entry": "plugin.js",
+  "entry_css": null,
+  "scene_name": null,
+  "preview": null,
+  "sample_data": {
+    "anchorText": "出发",
+    "shotDur": 0.22,
+    "shots": [
+      {
+        "kind": "wechat",
+        "label": "08:30"
+      },
+      "card",
+      "ktv",
+      "book",
+      {
+        "kind": "lockscreen",
+        "label": "08:31"
+      },
+      "led",
+      "code",
+      "neon",
+      "banner",
+      "notice",
+      "imessage",
+      "vinyl"
+    ]
+  },
+  "adaptation": "anchorText 为全镜统一关键词。shots 按示例中的材质名排序，支持字符串或带 kind、dur、label 的对象。空数组默认十二镜。shotDur 默认 0.22 秒，单镜限制在 0.20 到 0.40 秒。startCue 定位起点，结束后保持末帧。shutterFlash 设为 false 关闭微曝。微信镜头可在全局或单镜配置 prefixText、suffixText。单镜 label 覆盖抬头或时间，贺卡可设 signature，书页可设 before 和 after，锁屏可设 appName 和 time，代码与通知可设 after。",
+  "source_origin": "custom",
+  "files": [
+    {
+      "path": "plugin.js",
+      "size": 10925,
+      "size_bytes": 10925,
+      "sha256": "b64ce9e80348231052a252a465671294ddb9b7295a74a7b08c640bd6b47eda03"
+    }
+  ],
+  "created_at": "2026-12-13T03:48:07+00:00",
+  "updated_at": "2026-12-13T03:57:16+00:00"
+}

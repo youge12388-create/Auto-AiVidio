@@ -4,7 +4,7 @@
   "kind": "stage_plugin",
   "template_id": "optical_paper_formula_stage",
   "title": "条件概率公式 · 韦恩图与输入法",
-  "description": "微距纸面例句、红笔批注与交集影线，按语音分步推导联合概率。",
+  "description": "暗桌上的印刷纸页，微距镜头从页眉移向韦恩图和逐行推导的条件概率公式。",
   "concepts": [
     "text",
     "focus"
@@ -48,11 +48,11 @@
   "files": [
     {
       "path": "plugin.js",
-      "size": 4209,
-      "sha256": "1dc1561902c6ec2d10db91d1e29de1f0397324a5f2419b14e491cc1d173f8b3c",
-      "size_bytes": 4209
+      "size": 6518,
+      "sha256": "62aadf63792d785812d7b4b2f3a3b05909f24c292a50ff92fc9d6cfaee8814d0",
+      "size_bytes": 6518
     }
   ],
   "created_at": "2026-12-12T18:39:11+00:00",
-  "updated_at": "2026-12-12T18:39:11+00:00"
+  "updated_at": "2026-12-13T03:48:07+00:00"
 }

@@ -966,6 +966,247 @@
       background: `url("data:image/svg+xml,${encodeURIComponent(noise)}") repeat`, mixBlendMode: o.grainBlend || "multiply" }));
   }
 
+  /**
+   * 多关键帧 3D 虚拟摄影机轨迹采样器（100% 确定性）
+   * keyframes: [{ t, x, y, z, zoom, rotX, rotY, rotZ, perspective, focusY, focusBand, focusAngle, dofPx, ease }]
+   */
+  function sampleCameraTrack(keyframes, t) {
+    const kfs = Array.isArray(keyframes) ? keyframes.slice().sort((a, b) => Number(a.t || 0) - Number(b.t || 0)) : [];
+    const base = {
+      x: 0, y: 0, z: 0, zoom: 1,
+      rotX: 0, rotY: 0, rotZ: 0,
+      perspective: 820,
+      focusY: 0.5, focusBand: 0.24, focusAngle: 0, dofPx: 16,
+      vx: 0, vy: 0,
+    };
+    if (!kfs.length) return base;
+    const tt = Number(t || 0);
+    const mergePose = (kf) => Object.assign({}, base, kf || {});
+    if (tt <= Number(kfs[0].t || 0)) return mergePose(kfs[0]);
+    if (tt >= Number(kfs[kfs.length - 1].t || 0)) return mergePose(kfs[kfs.length - 1]);
+    let idx = 0;
+    for (let i = 0; i < kfs.length - 1; i++) {
+      if (tt >= Number(kfs[i].t || 0) && tt <= Number(kfs[i + 1].t || 0)) { idx = i; break; }
+    }
+    const a = mergePose(kfs[idx]);
+    const b = mergePose(kfs[idx + 1]);
+    const dt = Math.max(1e-4, Number(b.t || 0) - Number(a.t || 0));
+    const u = clamp((tt - Number(a.t || 0)) / dt, 0, 1);
+    const eFn = _resolveEase(b.ease || a.ease || "easeInOutCubic");
+    const k = eFn(u);
+    const numKeys = ["x", "y", "z", "zoom", "rotX", "rotY", "rotZ", "perspective", "focusY", "focusBand", "focusAngle", "dofPx"];
+    const out = Object.assign({}, base);
+    for (const nk of numKeys) out[nk] = lerp(Number(a[nk]), Number(b[nk]), k);
+    // 瞬时速度估算（用于甩镜动态模糊）
+    const eps = 0.016;
+    const kNext = eFn(clamp((tt + eps - Number(a.t || 0)) / dt, 0, 1));
+    out.vx = ((Number(b.x) - Number(a.x)) * (kNext - k)) / eps;
+    out.vy = ((Number(b.y) - Number(a.y)) * (kNext - k)) / eps;
+    return out;
+  }
+
+  /**
+   * 电影级 3D 光学微距摄影机舞台：
+   * - 超画幅真实物理平面（纸张/亮屏显示器/暗房显示器/裸空间）置于暗房影棚空间，大倾角时自然露出真实物理边缘/边框
+   * - 支持子元素 preserve-3d + translateZ 真实立体视差与投射阴影
+   * - 屏幕空间 4 层渐进移轴浅景深虚化（零断层鬼影）+ 影棚顶光/暗角/反光/胶片微粒
+   */
+  function cinemaCameraRig(o = {}, ...worldChildren) {
+    const s = theme(o);
+    const cam = o.cam || {};
+    const persp = Number(o.perspective ?? cam.perspective ?? 820);
+    const camX = Number(o.x ?? cam.x ?? 0);
+    const camY = Number(o.y ?? cam.y ?? 0);
+    const camZ = Number(o.z ?? cam.z ?? 0);
+    const zoom = Number(o.zoom ?? cam.zoom ?? 1.0);
+    const rotX = Number(o.rotX ?? o.tiltX ?? cam.rotX ?? 0);
+    const rotY = Number(o.rotY ?? o.tiltY ?? cam.rotY ?? 0);
+    const rotZ = Number(o.rotZ ?? o.rollZ ?? cam.rotZ ?? 0);
+    const worldW = Number(o.worldW ?? 1440);
+    const worldH = Number(o.worldH ?? 1920);
+    const surfaceKind = String(o.surfaceKind || "bare");
+    const dofPx = Math.max(0, Number(o.dofPx ?? cam.dofPx ?? 16));
+    const focusY = clamp(Number(o.focusY ?? cam.focusY ?? 0.50), 0.05, 0.95);
+    const focusBand = clamp(Number(o.focusBand ?? cam.focusBand ?? 0.24), 0.04, 0.85);
+    const focusAngle = Number(o.focusAngle ?? cam.focusAngle ?? 0);
+    const vignette = clamp(Number(o.vignette ?? 0.46), 0, 0.92);
+    const glare = clamp(Number(o.glare ?? (surfaceKind.includes("monitor") ? 0.16 : 0.0)), 0, 0.65);
+    const grain = unit(o.grainOpacity ?? 0.062);
+    const mBlur = Math.max(0, Number(o.motionBlurPx ?? 0));
+
+    // 物理平面外观
+    let worldStyle = {
+      position: "absolute",
+      left: "50%",
+      top: "50%",
+      width: `${worldW}px`,
+      height: `${worldH}px`,
+      marginLeft: `${-worldW / 2}px`,
+      marginTop: `${-worldH / 2}px`,
+      transformStyle: "preserve-3d",
+      boxSizing: "border-box",
+    };
+    if (surfaceKind === "paper") {
+      Object.assign(worldStyle, {
+        background: o.worldBg || "linear-gradient(108deg, #e7e3da 0%, #f3f0e8 36%, #f0ece3 70%, #e1dcd1 100%)",
+        borderRadius: "4px",
+        boxShadow: "0 46px 130px rgba(0,0,0,0.88), 0 8px 28px rgba(0,0,0,0.55), inset 0 0 0 1px rgba(255,255,255,0.65)",
+      });
+    } else if (surfaceKind === "monitor") {
+      Object.assign(worldStyle, {
+        background: o.worldBg || "linear-gradient(155deg, #f6f5f1 0%, #efeee9 58%, #e4e2dc 100%)",
+        borderRadius: "28px",
+        border: "18px solid #161619",
+        boxShadow: "0 54px 140px rgba(0,0,0,0.92), 0 0 0 2px rgba(255,255,255,0.12), 0 0 85px rgba(255,248,235,0.14)",
+      });
+    } else if (surfaceKind === "dark_monitor") {
+      Object.assign(worldStyle, {
+        background: o.worldBg || "linear-gradient(155deg, #17171a 0%, #0f0f12 62%, #0a0a0d 100%)",
+        borderRadius: "28px",
+        border: "18px solid #1c1d21",
+        boxShadow: "0 54px 140px rgba(0,0,0,0.95), 0 0 0 2px rgba(255,255,255,0.10), 0 0 95px rgba(120,160,255,0.08)",
+      });
+    } else {
+      Object.assign(worldStyle, {
+        background: o.worldBg || "transparent",
+      });
+    }
+    if (o.worldStyle) Object.assign(worldStyle, o.worldStyle);
+
+    // 物理平面内嵌的细微 LCD 像素纹 / 纸面顶光
+    const surfaceExtras = [];
+    if (surfaceKind === "monitor" || surfaceKind === "dark_monitor") {
+      surfaceExtras.push(box({
+        ...fill, pointerEvents: "none", borderRadius: "inherit",
+        backgroundImage: "repeating-linear-gradient(0deg, rgba(0,0,0,0.03) 0px, rgba(0,0,0,0.03) 1px, transparent 1px, transparent 3px)",
+        opacity: surfaceKind === "monitor" ? 0.55 : 0.45,
+      }));
+    }
+    if (glare > 0) {
+      surfaceExtras.push(box({
+        ...fill, pointerEvents: "none", borderRadius: "inherit",
+        background: `linear-gradient(125deg, rgba(255,255,255,${(glare * 0.85).toFixed(3)}) 0%, rgba(255,255,255,${(glare * 0.22).toFixed(3)}) 24%, transparent 52%, rgba(255,255,255,${(glare * 0.14).toFixed(3)}) 100%)`,
+      }));
+    }
+
+    const worldNode = box(worldStyle, ...worldChildren, ...surfaceExtras);
+
+    const camContainer = box({
+      ...fill,
+      transformStyle: "preserve-3d",
+      perspective: `${persp.toFixed(1)}px`,
+      perspectiveOrigin: `${Number(o.perspX ?? 50).toFixed(1)}% ${Number(o.perspY ?? 50).toFixed(1)}%`,
+      filter: mBlur > 0.2 ? `blur(${mBlur.toFixed(2)}px)` : undefined,
+    },
+      box({
+        ...fill,
+        transformStyle: "preserve-3d",
+        transformOrigin: "50% 50%",
+        transform: `translate3d(${camX.toFixed(2)}px, ${camY.toFixed(2)}px, ${camZ.toFixed(2)}px) scale(${zoom.toFixed(4)}) rotateX(${rotX.toFixed(3)}deg) rotateY(${rotY.toFixed(3)}deg) rotateZ(${rotZ.toFixed(3)}deg)`,
+      }, worldNode)
+    );
+
+    // 屏幕空间 4 层渐进移轴浅景深虚化（随 focusAngle 贴合倾斜焦平面）
+    const dofLayers = [];
+    if (dofPx > 0.3) {
+      const half = focusBand * 0.5;
+      const tiers = [
+        { b: Math.max(1.8, dofPx * 0.16), pad: 0.00, feather: 0.13 },
+        { b: Math.max(4.0, dofPx * 0.38), pad: 0.08, feather: 0.18 },
+        { b: Math.max(8.0, dofPx * 0.70), pad: 0.18, feather: 0.20 },
+        { b: dofPx,                       pad: 0.30, feather: 0.22 },
+      ];
+      for (const tr of tiers) {
+        const topFull = clamp((focusY - half - tr.pad - tr.feather) * 100, -10, 100);
+        const topClear = clamp((focusY - half - tr.pad) * 100, 0, 100);
+        const botClear = clamp((focusY + half + tr.pad) * 100, 0, 100);
+        const botFull = clamp((focusY + half + tr.pad + tr.feather) * 100, 0, 110);
+        const grad = `linear-gradient(180deg, rgba(0,0,0,1) ${topFull.toFixed(1)}%, rgba(0,0,0,0) ${topClear.toFixed(1)}%, rgba(0,0,0,0) ${botClear.toFixed(1)}%, rgba(0,0,0,1) ${botFull.toFixed(1)}%)`;
+        dofLayers.push(box({
+          position: "absolute",
+          left: "-22%", top: "-22%", width: "144%", height: "144%",
+          pointerEvents: "none",
+          transform: `rotate(${focusAngle.toFixed(2)}deg)`,
+          backdropFilter: `blur(${tr.b.toFixed(2)}px)`,
+          WebkitBackdropFilter: `blur(${tr.b.toFixed(2)}px)`,
+          maskImage: grad,
+          WebkitMaskImage: grad,
+        }));
+      }
+    }
+
+    // 影棚光学暗角与顶光层次
+    const lampLayer = o.studioLight !== false && box({
+      ...fill, pointerEvents: "none",
+      background: `radial-gradient(ellipse 78% 66% at 50% ${(focusY * 100).toFixed(1)}%, rgba(255,250,240,${(o.lampStrength ?? 0.07).toFixed(3)}) 0%, transparent 56%, rgba(8,7,6,${vignette.toFixed(3)}) 100%)`,
+    });
+
+    const noiseSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="180" height="180"><filter id="g"><feTurbulence type="fractalNoise" baseFrequency=".82" numOctaves="3" seed="29"/></filter><rect width="100%" height="100%" filter="url(#g)"/></svg>';
+    const grainLayer = grain > 0 && box({
+      ...fill, pointerEvents: "none", opacity: grain,
+      background: `url("data:image/svg+xml,${encodeURIComponent(noiseSvg)}") repeat`,
+      mixBlendMode: o.grainBlend || "overlay",
+    });
+
+    return surface(o, s, {
+      position: "absolute",
+      inset: 0,
+      overflow: "hidden",
+      background: o.studioBg || "radial-gradient(ellipse 92% 84% at 50% 48%, #1d1a17 0%, #090807 100%)",
+    }, camContainer, ...dofLayers, lampLayer, grainLayer, o.screenOverlay || null);
+  }
+
+  /**
+   * 极速匹配剪辑快闪蒙太奇原语（0.20s–0.40s/镜，锁定视觉锚点并自带微推镜/快门闪切）
+   * shots: [{ dur, microZoom, microPanX, microPanY, rotZ, render(sCtx) }]
+   */
+  function flashMontage(shots, localT, o = {}) {
+    const list = Array.isArray(shots) ? shots : [];
+    if (!list.length) return box({ ...fill });
+    const defaultDur = Math.max(0.06, Number(o.shotDur ?? 0.26));
+    let acc = 0;
+    let activeIdx = list.length - 1;
+    let shotT = 0;
+    let shotDur = defaultDur;
+    const t = Math.max(0, Number(localT || 0));
+    for (let i = 0; i < list.length; i++) {
+      const d = Math.max(0.05, Number(list[i]?.dur ?? defaultDur));
+      if (t < acc + d || i === list.length - 1) {
+        activeIdx = i;
+        shotT = clamp(t - acc, 0, d);
+        shotDur = d;
+        break;
+      }
+      acc += d;
+    }
+    const shot = list[activeIdx];
+    const shotP = clamp(shotT / shotDur, 0, 1);
+    const zStart = Number(shot?.zoomFrom ?? o.zoomFrom ?? 1.0);
+    const zEnd = Number(shot?.zoomTo ?? o.zoomTo ?? 1.055);
+    const sc = lerp(zStart, zEnd, shotP);
+    const pxShift = lerp(Number(shot?.panFromX ?? 0), Number(shot?.panToX ?? 0), shotP);
+    const pyShift = lerp(Number(shot?.panFromY ?? 0), Number(shot?.panToY ?? 0), shotP);
+    const rot = lerp(Number(shot?.rotFrom ?? 0), Number(shot?.rotTo ?? 0), shotP);
+    const shutterPop = (o.shutterFlash !== false && shotT < 0.045) ? (1 + (1 - shotT / 0.045) * 0.08) : 1.0;
+
+    const content = typeof shot?.render === "function"
+      ? shot.render({ idx: activeIdx, shotT, shotDur, shotP, total: list.length })
+      : (shot?.node || null);
+
+    return box({
+      ...fill,
+      overflow: "hidden",
+      background: "#08080a",
+    },
+      box({
+        ...fill,
+        transformOrigin: "50% 50%",
+        transform: `translate3d(${pxShift.toFixed(1)}px, ${pyShift.toFixed(1)}px, 0) scale(${sc.toFixed(4)}) rotate(${rot.toFixed(2)}deg)`,
+        filter: shutterPop > 1.005 ? `brightness(${shutterPop.toFixed(3)})` : undefined,
+      }, content)
+    );
+  }
+
   function spotlightDeck(items, activeIndexOrMix, o = {}) {
     const s = theme(o);
     const mix = clamp(Number(activeIndexOrMix ?? o.activeMix) || 0, 0, Math.max(0, items.length - 1));
@@ -1338,6 +1579,7 @@
   }
 
   const editorial = {
+    sampleCameraTrack, cinemaCameraRig, flashMontage,
     probabilityMatrix, precisionRuler, distributionSliderChart, vennOverlapDiagram,
     opticalTiltStage, spotlightDeck, radialRing, metricBarCompare, odometerNumber,
     livePromptCursor, mediaHudOverlay, perspectiveFilmstrip, bentoRecapWall, editorialMark, editorialChrome,

@@ -4,7 +4,7 @@
   "kind": "stage_plugin",
   "template_id": "optical_probability_matrix_stage",
   "title": "Bigram 概率矩阵 · 自回归接龙",
-  "description": "浅色热力表微距查表，暗房演示自回归逐行扫描，锁亮最大概率格后延长词链。",
+  "description": "微距镜头在倾斜屏幕上逐格移动，亮屏查表，暗房演示自回归逐行扫描，按语音锁亮最大概率格并延长词链。",
   "concepts": [
     "focus",
     "data"
@@ -52,11 +52,11 @@
   "files": [
     {
       "path": "plugin.js",
-      "size": 4528,
-      "size_bytes": 4528,
-      "sha256": "965c04378db8c072fe6fe6f188244b7f5a5ec78d0f8b7351f5d03ece727a67df"
+      "size": 8152,
+      "size_bytes": 8152,
+      "sha256": "ef9477ada178130d08a8833d8d9bd2df2317efc811798dd72f487485558b842f"
     }
   ],
   "created_at": "2026-12-12T18:39:11+00:00",
-  "updated_at": "2026-12-12T18:39:11+00:00"
+  "updated_at": "2026-12-13T03:57:16+00:00"
 }

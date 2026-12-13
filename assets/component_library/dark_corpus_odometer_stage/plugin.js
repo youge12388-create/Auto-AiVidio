@@ -25,10 +25,32 @@ KouboCanvas.defineScene("dark_corpus_odometer_stage", (ctx) => {
   const pair = Math.floor(M.smoothstep(.62,1,cut)*Math.max(0,tokens.length-2));
   const glass = { borderRadius: s.radius+"px", border: "1px solid #ffffff2b",
     boxShadow: s.shadow, background: s.surface_dark, overflow: "hidden" };
-  const feed = box({ ...glass, position: "absolute", inset: "8% 5%", display: "flex", flexDirection: "column" },
-    box({ padding: ".8em 1.4em", borderBottom: "1px solid #ffffff22", letterSpacing: ".09em" }, d.title ?? "txt · 草稿"),
+  const cam = ctx.sampleCameraTrack([
+    { t: 0, x: 47, y: 102, zoom: .93, rotX: 23, rotY: 18, rotZ: -5, perspective: 742, dofPx: 19 },
+    { t: .44, x: -28, y: 14, zoom: 1.06, rotX: 19, rotY: 11, rotZ: -2, perspective: 790, dofPx: 17 },
+    { t: .78, x: 12, y: -16, zoom: 1.08, rotX: 15, rotY: -10, rotZ: 4, perspective: 814, dofPx: 16 },
+    { t: 1, x: 0, y: 0, zoom: 1, rotX: 13, rotY: -14, rotZ: 3, perspective: 830, dofPx: 18 }
+  ], ctx.progress);
+  // 旧景深端点转为中心与宽度。独立插件也接受旧倾角、透视和虚化参数。
+  const o = d.optics || {};
+  const band = o.focusBand;
+  const optics = { ...o, cam,
+    rotX: M.clamp(o.rotX ?? o.tiltX ?? cam.rotX,12,26),
+    rotY: M.clamp(o.rotY ?? o.tiltY ?? cam.rotY,-26,26),
+    rotZ: M.clamp(o.rotZ ?? cam.rotZ,-8,8),
+    perspective: M.clamp(parseFloat(o.perspective ?? cam.perspective),700,840),
+    dofPx: M.clamp(o.dofPx ?? o.dofBlurPx ?? cam.dofPx,14,20),
+    focusY: o.focusY ?? (Array.isArray(band) ? (band[0]+band[1])/2 : cam.focusY),
+    focusBand: Array.isArray(band) ? band[1]-band[0] : band ?? cam.focusBand };
+  const travel = ctx.cueTime(d.endCue,duration)-ctx.cueTime(d.startCue,0);
+  const blur = scroll > 0 && scroll < 1 ? Math.min(3.8, 7/travel + Math.abs(cam.vy)*.002) : 0;
+  const feed = box({ ...glass, position: "absolute", inset: "1.5%", display: "flex", flexDirection: "column" },
+    box({ padding: ".7em 1em", display: "flex", alignItems: "center", gap: ".42em",
+      background: "#353539", borderBottom: "1px solid #ffffff22", letterSpacing: ".09em" },
+      ["#ff6058","#ffbd44","#28c840"].map(background => box({ background, width: ".6em", height: ".6em", borderRadius: "50%" })),
+      box({ width: ".6em" }), d.title ?? "txt · 草稿"),
     box({ overflow: "hidden", flex: 1, maskImage: "linear-gradient(transparent,#000 13%,#000 87%,transparent)" },
-      box({ lineHeight: 1.85, transform: `translateY(${-scroll*18.5}em)`, opacity: .8-.57*fade },
+      box({ lineHeight: 1.85, filter: `blur(${blur.toFixed(2)}px)`, transform: `translateY(${-scroll*18.5}em)`, opacity: .8-.57*fade },
         Array.from({ length: 46 }, (_, i) => {
           const line = String(sources[i % sources.length]);
           return box({ whiteSpace: "nowrap", paddingLeft: "1em" },
@@ -39,13 +61,16 @@ KouboCanvas.defineScene("dark_corpus_odometer_stage", (ctx) => {
                 background: `color-mix(in srgb,${amber} 19%,transparent)`, borderRadius: ".18em" } }, keyword), part]));
         }))));
   const rise = M.smoothstep(0,.22,roll);
-  const card = cut < .21 && box({ ...glass, gridArea: "1 / 1", textAlign: "center", padding: "1.2em 2.4em", backdropFilter: "blur(1em)",
-    transform: `translateY(${1-rise-fade}em)`, opacity: rise*(1-fade) },
-    box({ color: amber, letterSpacing: ".1em" }, d.caption ?? `「${keyword}」出现次数`),
-    ctx.odometerNumber(d.from ?? 0, d.value ?? 4389, roll, { fontSize: d.fontSize ?? "12vmin",
-      blurY: 3, style: { color: s.ink_dark }, ...d.number }));
-  const sliced = cut > 0 && box({ gridArea: "1 / 1", display: "flex", flexDirection: "column", alignItems: "center", gap: "1.2em",
-    opacity: fade, fontSize: `${Math.min(5,75/(tokens.join("").length+tokens.length*1.1))}vmin` },
+  const card = cut < .21 && box({ ...glass, position: "absolute", top: "50%", left: "50%",
+    textAlign: "center", width: "max-content", padding: "1em 1.7em", backdropFilter: "blur(19px)",
+    boxShadow: `0 44px 68px #0009,inset 0 1px #fff5,0 0 54px color-mix(in srgb,${amber} 19%,transparent)`,
+    transform: `translate(-50%,-50%) translateZ(56px) translateY(${1-rise-fade}em)`, opacity: rise*(1-fade) },
+    box({ color: amber, letterSpacing: ".1em", fontSize: Math.min(32,460/(d.caption?.length || keyword.length+6))+"px" }, d.caption ?? `「${keyword}」出现次数`),
+    ctx.odometerNumber(d.from ?? 0, d.value ?? 4389, roll, { fontSize: d.fontSize ?? Math.min(132, 720/Math.max(5,String(d.value ?? 4389).length+1)),
+      blurY: 3, style: { color: s.ink_dark, textShadow: `0 0 .4em color-mix(in srgb,${amber} 40%,transparent)` }, ...d.number }));
+  const sliced = cut > 0 && box({ position: "absolute", left: "50%", top: "50%", width: "max-content",
+    transform: "translate(-50%,-50%) translateZ(38px)", display: "flex", flexDirection: "column", alignItems: "center", gap: "1.2em",
+    opacity: fade, fontSize: `${Math.min(5,59/Math.max(1,tokens.join("").length+tokens.length*1.1))}vmin` },
     box({ display: "flex", gap: `${.22*cut}em` }, tokens.map((text,i) => {
       const p = M.smoothstep(.12,.3,cut-.34*i/tokens.length);
       return box({ padding: `.22em ${.32*p}em`, borderRadius: ".18em", background: s.surface_dark,
@@ -56,7 +81,8 @@ KouboCanvas.defineScene("dark_corpus_odometer_stage", (ctx) => {
       tokens[pair], " → ", tokens[pair+1]));
   return box({ position: "absolute", inset: 0, color: s.ink_dark, background: s.bg_dark,
     fontFamily: s.fontFamily, fontSize: "2.65vmin", ...d.stageStyle },
-    ctx.opticalTiltStage({ tiltX: 6, tiltY: 3-scroll*5, dofBlurPx: 4, style: { color: s.ink_dark }, ...d.optics }, feed),
-    box({ position: "absolute", inset: 0, display: "grid", placeItems: "center" }, card, sliced),
+    ctx.cinemaCameraRig({ surfaceKind: "dark_monitor", worldW: ctx.width*1.08, worldH: ctx.height*1.06,
+      glare: .13, focusAngle: cam.rotZ, ...optics,
+      style: { color: s.ink_dark, transformOrigin: o.origin, ...o.style } }, feed, card, sliced),
     ctx.editorialChrome({ sourceNote: d.sourceNote, brandTag: d.brandTag, ...d.chrome }));
 });

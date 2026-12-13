@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "id": "macro_ime_typing_stage",
+  "kind": "stage_plugin",
+  "template_id": "macro_ime_typing_stage",
+  "title": "拼音打字微距 · 悬浮输入法候选窗",
+  "description": "在倾斜纸页或亮屏上逐键输入拼音，移动高亮并勾选候选词，可按语音上屏。",
+  "concepts": [
+    "input",
+    "focus",
+    "text"
+  ],
+  "uses": [
+    "explain"
+  ],
+  "tags": [
+    "拼音",
+    "输入法",
+    "逐键",
+    "打字",
+    "候选窗",
+    "候选词",
+    "微距",
+    "IME"
+  ],
+  "aspects": "both",
+  "energy": "low",
+  "native_duration_s": null,
+  "entry": "plugin.js",
+  "entry_css": null,
+  "scene_name": null,
+  "preview": null,
+  "sample_data": {
+    "pinyin": "shiguang",
+    "prefix": "一段",
+    "candidates": [
+      {
+        "word": "时光",
+        "tag": "常用"
+      },
+      {
+        "word": "拾光",
+        "tag": "同音"
+      },
+      "试光"
+    ],
+    "initialIndex": 1,
+    "candidateIndex": 0,
+    "label": {
+      "text": "当前词",
+      "target": "一段",
+      "subtext": "参考上文"
+    },
+    "surfaceKind": "monitor",
+    "imeCue": "拼音",
+    "selectCue": "选中",
+    "layout": "vertical",
+    "kicker": "语言笔记",
+    "subtitle": "同一串拼音，可以选哪个词？",
+    "pinyinHeader": "shi'guang"
+  },
+  "adaptation": "surfaceKind 选 paper 或 monitor。kicker 和 subtitle 配置眉标与副标题。prefix 接 pinyin，startCue 到 imeCue 逐键打出，keyTimes 是幕内秒数，keyCues 可逐键覆盖。候选窗 layout 默认 vertical，横排用 horizontal。showPinyin 设为 false 隐藏拼音行，pinyinHeader 可指定分音写法。candidates 可混用字符串和对象，词面取 word、text 或 label，右侧说明取 tag、badge 或 note。initialIndex 和 candidateIndex 从零计数，selectCue 切换并打勾，commitCue 可选上屏收窗。label 接受文字或含 target、text、subtext 的对象。accentColor 和 stageStyle 可改色与样式。",
+  "source_origin": "custom",
+  "files": [
+    {
+      "path": "plugin.js",
+      "size": 7641,
+      "size_bytes": 7641,
+      "sha256": "5a0c860df7453f05bf22fd87f6536ff7b519629914fc267ae4ffda9db59a209b"
+    }
+  ],
+  "created_at": "2026-12-13T03:48:07+00:00",
+  "updated_at": "2026-12-13T03:57:16+00:00"
+}
