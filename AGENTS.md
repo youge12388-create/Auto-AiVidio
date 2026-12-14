@@ -36,9 +36,9 @@
    - 自适应 STFT Wiener 先降噪后轻压 + EBU R128 分级响度母带（`viral_explainer` `-11.5 LUFS` / `editorial_cinema` `-13.5 LUFS` / `music_showcase` `-13.0 LUFS`）；
    - **前期只定音乐骨架，画后独立跑 Sound Skill 精修**：策划阶段只在 `audio_skeleton` 定 BGM 风格、响度档位与金句留白，不盲猜零碎音效；等全片画面定型出接触表后，运行 `make_video.py sound brief` 对照接触表材质与精确毫秒动作点编排音效，再用 `make_video.py sound polish` 联动本地 **44 槽**实录 + 按需联网 Sound Skill 选材 + 快速预混音完成 **9 项**声学体检（优先使用 **17 首**真实无版权多段 BGM、`align: "peak"` + `lead_ms` `-5..-47ms` 提前量 + **12 项 `audio.RECIPES`**，**切回主讲默认不加音效**，按需用 `make_video.py sound preview --at <秒>` 抽听带完整混音的小样，详参 `skills/sound/SKILL.md`）。
 
-6. **审片与物理质量硬门禁**：
-   - 必须在 `meta.visual_reviews` 登记真实 1–5 分审片评分与评语，完成自由画面精修并删除 `meta._needs_polish`；
-   - `qa.py` 聚焦**结果与物理品质**（自由画布实现完整性、渲染无 JS 报错、无死黑/全白/闪帧、清晰度放大上限、跨片素材 SHA-256 防复用、三层真实混合比例、EBU R128 响度与字幕可读性），不再用固定模板条框束缚创意。
+6. **审片、物理质量与防劣质“四道铁闸”硬门禁**：
+   - 废除作者自填 `score: 5` 放行的假机制，渲染前强制通过 **`make_video.py accept <project> --strict`** 防劣质四道铁闸（铁闸 1 代码静态扫雷拦截无目标慢缩放/`Math.sin` 飘忽/微软雅黑；铁闸 2 Chrome DOM 体检拦截叠字/PPT 页眉/小作文/裁切；铁闸 3 4fps OpenCV 光流运动法医拦截全局慢放大、往复晃动、死 PPT 与全程乱动无阅读窗并产出 `output/motion_profile.png`；铁闸 4 独立盲审官 6 维举证评分 `output/blind_review.json`，任一维 `<4/5` 或总分 `<85` 一票否决阻断 `render`）；
+   - `qa.py` 聚焦**结果与物理品质**（自由画布实现完整性、渲染无 JS 报错、无死黑/全白/闪帧、清晰度放大上限、跨片素材 SHA-256 防复用、三层真实混合比例、EBU R128 响度与精工字幕可读性），不再误伤正常的停稳阅读窗。
 
 7. **双引擎前置硬停交互红线（严禁偷跑，覆盖 `make_video.py` 与 `vibe.py`）**：
    - **硬停闸口 1（动工前 · 先出《声画同步导演画面稿》与分镜策划问用户确认）**：分析完原片/素材/BGM 后，**严禁直接写完一整片 `storyboard.json` / `scenes.js` / `film.js`**；必须先写实并校验《声画同步导演画面稿》（`visual_script.json`：整片美术世界观、逐幕语音驱动的画面描写、专业黑话编号、换镜挂靠词与幕内触发词），再向用户呈报完整策划案（原创美术方向、基于素材提炼的色彩/材质/字体/空间感、2–3 套原创概念方向对比样帧 `output/style_preview.jpg`、剪辑节奏预设、音乐与音效规划、逐幕构图与文案安排），并**用 `ask_question` 或结束当前轮次等待用户拍板**后再动工；

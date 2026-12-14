@@ -123,7 +123,7 @@ def _build_starter_scenes_js(scenes: list[dict[str, Any]]) -> str:
             '        alignItems: "center", justifyContent: "center",',
             "        opacity: p.toFixed(3),",
             "      },",
-            '    }, KC.el("div", { className: "scene-placeholder" }, ctx.data.headline || ""));',
+            '    }, KC.el("div", { className: "scene-placeholder", style: { fontSize: "56px", fontWeight: "700", color: "#fff" } }, ctx.data.headline || (ctx.scene && ctx.scene.said) || ""));',
             "  });",
             "",
         ])

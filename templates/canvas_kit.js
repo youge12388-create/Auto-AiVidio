@@ -146,6 +146,129 @@
     return typeof easeFn === "function" ? easeFn(raw) : easeOutCubic(raw);
   }
 
+  /* ── 1b. 精工四曲线与字宽自适应（对标 FredTalk kit v4：无过冲落定、绝不乱抖）── */
+  function easeSettle(x) {
+    return cubicBezier(0.22, 1, 0.36, 1, clamp(x, 0, 1));
+  }
+  function easeWipe(x) {
+    return cubicBezier(0.65, 0, 0.2, 1, clamp(x, 0, 1));
+  }
+  function easeQuinticInOut(x) {
+    const u = clamp(x, 0, 1);
+    return u < 0.5 ? 16 * u * u * u * u * u : 1 - Math.pow(-2 * u + 2, 5) / 2;
+  }
+  function settle(t, delay, dur) {
+    const d = Number(delay || 0);
+    if (t <= d) return 0;
+    return easeSettle(clamp((t - d) / Math.max(0.001, Number(dur || 0.38)), 0, 1));
+  }
+  function glide(t, delay, dur) {
+    const d = Number(delay || 0);
+    if (t <= d) return 0;
+    const x = clamp((t - d) / Math.max(0.001, Number(dur || 0.44)), 0, 1);
+    return x * x * (3 - 2 * x);
+  }
+  function wipe(t, delay, dur) {
+    const d = Number(delay || 0);
+    if (t <= d) return 0;
+    return easeWipe(clamp((t - d) / Math.max(0.001, Number(dur || 0.50)), 0, 1));
+  }
+  function cameraEase(t, delay, dur) {
+    const d = Number(delay || 0);
+    if (t <= d) return 0;
+    return easeQuinticInOut(clamp((t - d) / Math.max(0.001, Number(dur || 0.60)), 0, 1));
+  }
+
+  function estimateTextWidthEm(text) {
+    let w = 0;
+    for (const ch of String(text || "")) {
+      if (/[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/.test(ch)) w += 1.0;
+      else if (/\s/.test(ch)) w += 0.32;
+      else if (/[A-Z]/.test(ch)) w += 0.66;
+      else w += 0.56;
+    }
+    return Math.max(0.5, w);
+  }
+
+  function fitFontSize(text, maxWidthPx, maxPx, minPx) {
+    const em = estimateTextWidthEm(text);
+    const upper = Number(maxPx || 140);
+    const lower = Number(minPx || 32);
+    const fitted = Math.floor(Number(maxWidthPx || 1400) / em);
+    return clamp(fitted, lower, upper);
+  }
+
+  const _PRESET_CONTRACTS = {
+    editorial_bw: {
+      name: "editorial_bw",
+      bg_light: "#FFFFFF",
+      bg_dark: "#141519",
+      surface: "#FFFFFF",
+      surface_dark: "#212123",
+      ink: "#19191C",
+      ink_dark: "#FFFFFF",
+      muted: "#6C6C72",
+      muted_dark: "#A3A3AB",
+      accent: "#8554E8",
+      accent_dark: "#D6BEFF",
+      danger: "#EF4444",
+      success: "#10B981",
+      radius: 24,
+      shadow: "0 18px 42px rgba(0,0,0,0.133)",
+      shadow_dark: "0 28px 72px rgba(0,0,0,0.52)",
+      fontFamily: '"KouboSans", "PingFang SC", sans-serif',
+      displayFont: '"KouboDisplay", "KouboSans", sans-serif',
+      monoFont: '"KouboMono", monospace',
+    },
+    midnight_ui: {
+      name: "midnight_ui",
+      bg_light: "#FFFFFF",
+      bg_dark: "#0B101D",
+      surface: "#FFFFFF",
+      surface_dark: "#131B2E",
+      ink: "#111827",
+      ink_dark: "#F8FAFC",
+      muted: "#64748B",
+      muted_dark: "#94A3B8",
+      accent: "#F5C451",
+      accent_dark: "#F5C451",
+      danger: "#EF4444",
+      success: "#10B981",
+      radius: 22,
+      shadow: "0 20px 50px rgba(0,0,0,0.14)",
+      shadow_dark: "0 28px 72px rgba(0,0,0,0.55)",
+      fontFamily: '"KouboSans", "PingFang SC", sans-serif',
+      displayFont: '"KouboSans", sans-serif',
+      monoFont: '"KouboMono", monospace',
+    },
+    swiss_kinetic: {
+      name: "swiss_kinetic",
+      bg_light: "#F4F3EE",
+      bg_dark: "#09090B",
+      surface: "#FFFFFF",
+      surface_dark: "#18181B",
+      ink: "#09090B",
+      ink_dark: "#FAFAFA",
+      muted: "#52525B",
+      muted_dark: "#A1A1AA",
+      accent: "#FF4D2E",
+      accent_dark: "#E5FF00",
+      danger: "#EF4444",
+      success: "#22C55E",
+      radius: 14,
+      shadow: "0 16px 36px rgba(0,0,0,0.16)",
+      shadow_dark: "0 24px 64px rgba(0,0,0,0.62)",
+      fontFamily: '"KouboSans", "PingFang SC", sans-serif',
+      displayFont: '"KouboDisplay", "KouboSans", sans-serif',
+      monoFont: '"KouboMono", monospace',
+    },
+  };
+
+  function getPresetContract(name) {
+    const key = String(name || "editorial_bw").trim().toLowerCase();
+    return Object.assign({}, _PRESET_CONTRACTS[key] || _PRESET_CONTRACTS.editorial_bw);
+  }
+
   /* ── 2. 路径、媒体框与视频抽帧辅助 ──────────────────────────────── */
   function resolveAsset(relPath) {
     const raw = String(relPath || "").trim();
@@ -397,6 +520,11 @@
   /* ── 2c. 连续镜头推进、视差层、空间重排与动态排版原语（反 PPT 核心引擎）── */
   const _EASE_BY_NAME = {
     linear: (u) => clamp(u, 0, 1),
+    settle: easeSettle,
+    glide: (u) => { const x = clamp(u, 0, 1); return x * x * (3 - 2 * x); },
+    wipe: easeWipe,
+    quintic: easeQuinticInOut,
+    camera: easeQuinticInOut,
     easeOutCubic,
     easeInCubic,
     easeInOutCubic,
@@ -1580,8 +1708,589 @@
         label(300, 299, o.intersectionLabel ?? "P(AB)", hatch, 26)));
   }
 
+  /* ── 3b. 十大对标级“注意力引擎”精工组件（100% 确定性，跨题材换皮不换工艺）── */
+
+  /**
+   * 1. DirectedCamera — 有明确观察目标的“推近→停稳阅读→横移/回全景”摄影机
+   * stops: [{ t, moveDur: 0.58, focusX, focusY, zoom, x, y, rotate }]
+   * 铁律：只在 moveDur 内用 quintic 平滑到位，停稳期 100% 纹丝不动，彻底杜绝全程慢缩放！
+   */
+  function directedCamera(stops, localT, opts) {
+    const list = Array.isArray(stops) ? stops.slice().sort((a, b) => Number(a.t || 0) - Number(b.t || 0)) : [];
+    const defaultMove = Number((opts && opts.moveDur) || 0.58);
+    if (!list.length) return evalCamera([{ t: 0, zoom: 1, x: 0, y: 0 }], localT);
+    const expanded = [];
+    let prevNorm = _normalizeCamStop(Object.assign({ t: 0, zoom: 1, x: 0, y: 0 }, list[0]));
+    expanded.push(Object.assign({}, prevNorm, { t: Number(list[0].t || 0), ease: "quintic" }));
+    for (let i = 1; i < list.length; i++) {
+      const raw = list[i];
+      const startAt = Number(raw.t || 0);
+      const md = Math.max(0.05, Number(raw.moveDur != null ? raw.moveDur : defaultMove));
+      // 移动开始前锁死上一个停稳姿态（保证阅读窗 100% 静止）
+      if (startAt > expanded[expanded.length - 1].t + 1e-4) {
+        expanded.push(Object.assign({}, prevNorm, { t: startAt, ease: "linear" }));
+      }
+      const nextNorm = _normalizeCamStop(Object.assign({}, raw, { t: startAt + md, ease: raw.ease || "quintic" }));
+      expanded.push(nextNorm);
+      prevNorm = nextNorm;
+    }
+    return evalCamera(expanded, localT);
+  }
+
+  /**
+   * 2. Spotlight — 像素级圆角挖空局部聚光压暗（FredTalk kit v3：照亮目标行/按钮，绝不整屏糊白雾）
+   * rects: [{ x, y, w, h, r: 16 }]（支持像素或 0..1 归一化坐标）
+   */
+  function spotlight(opts = {}) {
+    const amount = clamp(Number(opts.amount != null ? opts.amount : 0.62), 0, 0.92);
+    const p = clamp(Number(opts.progress != null ? opts.progress : 1), 0, 1);
+    const effAlpha = amount * p;
+    if (effAlpha <= 0.005) return null;
+    const sw = _stageW || 1920;
+    const sh = _stageH || 1080;
+    const rawRects = Array.isArray(opts.rects) ? opts.rects : (opts.rect ? [opts.rect] : []);
+    const maskId = "kb-spot-" + String(opts.id || "main").replace(/[^a-zA-Z0-9_-]/g, "");
+    const blurPx = Number(opts.feather != null ? opts.feather : 8);
+    const holes = [];
+    const rings = [];
+    for (let i = 0; i < rawRects.length; i++) {
+      const rc = rawRects[i];
+      if (!rc) continue;
+      const x = Math.abs(rc.x) <= 1.05 && Math.abs(rc.w) <= 1.05 ? rc.x * sw : Number(rc.x || 0);
+      const y = Math.abs(rc.y) <= 1.05 && Math.abs(rc.h) <= 1.05 ? rc.y * sh : Number(rc.y || 0);
+      const w = Math.abs(rc.w) <= 1.05 ? rc.w * sw : Number(rc.w || 200);
+      const h = Math.abs(rc.h) <= 1.05 ? rc.h * sh : Number(rc.h || 80);
+      const r = Number(rc.r != null ? rc.r : 18);
+      holes.push(svg("rect", { x: x.toFixed(1), y: y.toFixed(1), width: w.toFixed(1), height: h.toFixed(1), rx: r, ry: r, fill: "#000000" }));
+      if (opts.ringColor) {
+        rings.push(svg("rect", {
+          x: (x - 2).toFixed(1), y: (y - 2).toFixed(1),
+          width: (w + 4).toFixed(1), height: (h + 4).toFixed(1),
+          rx: r + 2, ry: r + 2, fill: "none",
+          stroke: opts.ringColor, "stroke-width": Number(opts.ringWidth || 3),
+          "stroke-dasharray": opts.dashed ? "12 8" : undefined,
+          opacity: p.toFixed(3),
+        }));
+      }
+    }
+    const defs = svg("defs", {},
+      blurPx > 0 ? svg("filter", { id: maskId + "-f" }, svg("feGaussianBlur", { stdDeviation: (blurPx * 0.5).toFixed(1) })) : null,
+      svg("mask", { id: maskId },
+        svg("rect", { x: 0, y: 0, width: sw, height: sh, fill: "#FFFFFF" }),
+        svg("g", blurPx > 0 ? { filter: `url(#${maskId}-f)` } : {}, ...holes),
+      ),
+    );
+    return svg("svg", {
+      viewBox: `0 0 ${sw} ${sh}`,
+      width: String(sw),
+      height: String(sh),
+      style: {
+        position: "absolute", inset: "0", pointerEvents: "none",
+        zIndex: String(opts.zIndex != null ? opts.zIndex : 45),
+      },
+    },
+      defs,
+      svg("rect", { x: 0, y: 0, width: sw, height: sh, fill: opts.veilColor || "#090B10", "fill-opacity": effAlpha.toFixed(3), mask: `url(#${maskId})` }),
+      ...rings,
+    );
+  }
+
+  /**
+   * 3. Handoff — 跨幕标准进出场容器（FredTalk kit v2：清晰建立、干净退场、绝不留残字叠字）
+   */
+  function handoff(node, localT, duration, opts = {}) {
+    const enterKind = String(opts.enter || "settle").toLowerCase();
+    const exitKind = String(opts.exit || "none").toLowerCase();
+    const enterDur = Math.max(0.04, Number(opts.enterDur != null ? opts.enterDur : 0.36));
+    const exitDur = Math.max(0.04, Number(opts.exitDur != null ? opts.exitDur : 0.28));
+    const delay = Number(opts.delay || 0);
+    const ep = enterKind === "cut" ? (localT >= delay ? 1 : 0) : settle(localT, delay, enterDur);
+    const exitStart = Math.max(delay + enterDur, Number(duration || 4) - exitDur);
+    const xp = exitKind === "none" ? 0 : glide(localT, exitStart, exitDur);
+
+    let op = 1;
+    let tx = 0;
+    let ty = 0;
+    let sc = 1;
+    let clip = "";
+
+    if (enterKind === "fade") {
+      op *= ep;
+    } else if (enterKind === "settle" || enterKind === "rise") {
+      op *= clamp(ep * 1.35, 0, 1);
+      ty += lerp(Number(opts.risePx || 28), 0, ep);
+    } else if (enterKind === "grow") {
+      op *= clamp(ep * 1.35, 0, 1);
+      sc *= lerp(0.92, 1.0, ep);
+    } else if (enterKind === "wipe_right") {
+      const wp = wipe(localT, delay, enterDur);
+      clip = `inset(0 ${((1 - wp) * 100).toFixed(2)}% 0 0)`;
+    }
+
+    if (xp > 0.001) {
+      if (exitKind === "fade") op *= (1 - xp);
+      else if (exitKind === "recede") { op *= (1 - xp); sc *= lerp(1.0, 0.94, xp); }
+      else if (exitKind === "slide_left") { op *= (1 - xp); tx -= lerp(0, Number(opts.exitPx || 120), xp); }
+      else if (exitKind === "slide_up") { op *= (1 - xp); ty -= lerp(0, Number(opts.exitPx || 80), xp); }
+    }
+
+    return el("div", {
+      className: opts.className || "kb-handoff",
+      style: Object.assign({
+        position: "absolute", inset: "0",
+        opacity: op.toFixed(3),
+        transform: `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${sc.toFixed(4)})`,
+        transformOrigin: "50% 50%",
+        clipPath: clip || undefined,
+      }, opts.style || {}),
+    }, node);
+  }
+
+  /**
+   * 4. MaterialVerdict — “材料退后 → 结论立住”（背景素材平滑失焦压暗让位，前景结论字/白卡锐利无糊边）
+   */
+  function materialVerdict(opts = {}) {
+    const p = easeSettle(clamp(Number(opts.progress != null ? opts.progress : 0), 0, 1));
+    const polarity = String(opts.polarity || "dark").toLowerCase();
+    const maxBlur = Number(opts.blurPx != null ? opts.blurPx : 14);
+    const dimMax = Number(opts.dimOpacity != null ? opts.dimOpacity : (polarity === "light" ? 0.76 : 0.68));
+    const blur = lerp(0, maxBlur, p);
+    const sc = lerp(1.0, Number(opts.recedeScale != null ? opts.recedeScale : 0.97), p);
+    const veilBg = polarity === "light"
+      ? `rgba(255, 255, 255, ${(dimMax * p).toFixed(3)})`
+      : `rgba(10, 12, 18, ${(dimMax * p).toFixed(3)})`;
+
+    return el("div", {
+      className: "kb-material-verdict",
+      style: Object.assign({ position: "absolute", inset: "0", overflow: "hidden" }, opts.style || {}),
+    },
+      el("div", {
+        style: {
+          position: "absolute", inset: "0",
+          filter: blur > 0.2 ? `blur(${blur.toFixed(1)}px)` : "none",
+          transform: `scale(${(blur > 0.2 ? Math.max(sc, 1.03) : sc).toFixed(4)})`,
+          transformOrigin: "50% 50%",
+        },
+      }, opts.material || null),
+      p > 0.01 ? el("div", { style: { position: "absolute", inset: "0", background: veilBg, pointerEvents: "none" } }) : null,
+      p > 0.01 && opts.verdict ? el("div", {
+        style: {
+          position: "absolute", inset: "0", zIndex: 20,
+          display: "flex", alignItems: "center", justifyContent: "center",
+          opacity: clamp(p * 1.25, 0, 1).toFixed(3),
+          transform: `translate3d(0, ${lerp(24, 0, p).toFixed(1)}px, 0)`,
+        },
+      }, opts.verdict) : null,
+    );
+  }
+
+  /**
+   * 5. StrikeFlip — 痛点红线一笔划穿 / 3D 双面翻牌破立
+   */
+  function strikeFlip(opts = {}) {
+    const mode = String(opts.mode || "strike").toLowerCase();
+    const p = clamp(Number(opts.progress != null ? opts.progress : 0), 0, 1);
+    if (mode === "flip3d") {
+      const k = easeSettle(p);
+      const deg = k * 180;
+      const w = px(opts.width || 720);
+      const h = px(opts.height || 440);
+      return el("div", {
+        style: Object.assign({ position: "relative", width: w, height: h, perspective: "1500px" }, opts.style || {}),
+      },
+        el("div", {
+          style: {
+            position: "relative", width: "100%", height: "100%",
+            transformStyle: "preserve-3d",
+            transform: `rotateY(${deg.toFixed(2)}deg)`,
+          },
+        },
+          el("div", {
+            className: "kb-surface",
+            style: {
+              position: "absolute", inset: "0", backfaceVisibility: "hidden",
+              background: opts.frontBg || "#19191C", color: "#FFFFFF",
+              display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: "40px",
+            },
+          }, opts.front || null),
+          el("div", {
+            className: "kb-surface",
+            style: {
+              position: "absolute", inset: "0", backfaceVisibility: "hidden",
+              transform: "rotateY(180deg)",
+              background: opts.backBg || "#FFFFFF", color: "#19191C",
+              display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: "40px",
+            },
+          }, opts.back || null),
+        ),
+      );
+    }
+    // 默认 strike 模式：锐利红线一笔划穿 + 旧项平滑退暗（直接插值终点坐标，杜绝 SVG non-scaling-stroke 虚线断节）
+    const sk = easeSettle(p);
+    const strokeCol = opts.strokeColor || "#EF4444";
+    const strokeW = Number(opts.strokeWidth || 10);
+    const dimOld = lerp(1.0, Number(opts.struckOpacity != null ? opts.struckOpacity : 0.36), sk);
+    const x2 = lerp(0, 100, sk);
+    const y2 = lerp(58, 42, sk);
+    return el("div", {
+      style: Object.assign({ position: "relative", display: "inline-flex", alignItems: "center", justifyContent: "center" }, opts.style || {}),
+    },
+      el("div", { style: { opacity: dimOld.toFixed(3) } }, opts.target || opts.label || ""),
+      sk > 0.005 ? svg("svg", {
+        viewBox: "0 0 100 100", preserveAspectRatio: "none",
+        style: { position: "absolute", inset: "-8% -4%", width: "108%", height: "116%", pointerEvents: "none", overflow: "visible" },
+      },
+        svg("line", {
+          x1: "0", y1: "58", x2: x2.toFixed(2), y2: y2.toFixed(2),
+          stroke: strokeCol, "stroke-width": String(strokeW), "stroke-linecap": "round",
+          "vector-effect": "non-scaling-stroke",
+        }),
+      ) : null,
+    );
+  }
+
+  /**
+   * 6. RealUIStage — 高保真 Mac 窗口 / 手机壳 / 真实光标点击与跨屏数据包容器（零塑料描边）
+   */
+  function realUIStage(opts = {}, ...children) {
+    const kind = String(opts.kind || "mac_dark").toLowerCase();
+    const isLight = kind === "mac_light" || kind === "phone_light";
+    const isPhone = kind.startsWith("phone");
+    const width = px(opts.width || (isPhone ? 430 : 1240));
+    const height = opts.height ? px(opts.height) : "auto";
+    const bg = opts.bg || (isLight ? "#FFFFFF" : "#212123");
+    const barBg = opts.barBg || (isLight ? "#F4F4F6" : "#161618");
+    const ink = isLight ? "#19191C" : "#F8FAFC";
+    const radius = isPhone ? 46 : 28;
+    const shadow = opts.shadow || (isLight ? "0 22px 54px rgba(0,0,0,0.14)" : "0 30px 76px rgba(0,0,0,0.52)");
+
+    const header = isPhone
+      ? el("div", {
+          style: {
+            height: "52px", display: "flex", alignItems: "center", justifyContent: "center",
+            background: barBg, position: "relative", flexShrink: "0",
+          },
+        },
+          el("div", { style: { width: "118px", height: "26px", borderRadius: "999px", background: "#0B0C0F" } }),
+        )
+      : el("div", {
+          style: {
+            height: "54px", padding: "0 24px", background: barBg,
+            display: "flex", alignItems: "center", justifyContent: "space-between", flexShrink: "0",
+          },
+        },
+          el("div", { style: { display: "flex", alignItems: "center", gap: "10px" } },
+            el("span", { style: { width: "13px", height: "13px", borderRadius: "50%", background: opts.dot1 || "#8554E8" } }),
+            el("span", { style: { width: "13px", height: "13px", borderRadius: "50%", background: opts.dot2 || "#A1A1AA" } }),
+            el("span", { style: { width: "13px", height: "13px", borderRadius: "50%", background: opts.dot3 || "#E4E4E7" } }),
+          ),
+          opts.title ? el("div", { style: { fontSize: "20px", fontWeight: "600", color: isLight ? "#52525B" : "#A1A1AA" } }, String(opts.title)) : null,
+          el("div", { style: { width: "54px" } }),
+        );
+
+    let cursorNode = null;
+    if (opts.cursor && opts.cursor.opacity > 0.01) {
+      const c = opts.cursor;
+      cursorNode = el("div", {
+        style: {
+          position: "absolute", left: `${Number(c.x || 0).toFixed(1)}px`, top: `${Number(c.y || 0).toFixed(1)}px`,
+          width: "38px", height: "38px", pointerEvents: "none", zIndex: 90,
+          opacity: clamp(Number(c.opacity), 0, 1).toFixed(3),
+          transform: `scale(${c.pressed ? 0.85 : 1})`, transformOrigin: "4px 4px",
+          filter: "drop-shadow(0 8px 16px rgba(0,0,0,0.42))",
+        },
+      },
+        svg("svg", { width: "38", height: "38", viewBox: "0 0 28 28", fill: "none" },
+          svg("path", { d: "M4 2.5L4 23.2L9.4 18.0L13.3 25.5L16.7 23.8L12.8 16.3L20.6 16.3L4 2.5Z", fill: "#FFFFFF", stroke: "#111827", "stroke-width": "2.2", "stroke-linejoin": "round" }),
+        ),
+      );
+    }
+
+    return el("div", {
+      dataset: { kouboSubject: "1" },
+      style: Object.assign({
+        position: "relative", width, height, background: bg, color: ink,
+        borderRadius: `${radius}px`, boxShadow: shadow, overflow: "hidden",
+        display: "flex", flexDirection: "column",
+        border: isPhone ? "10px solid #19191C" : "none",
+      }, opts.style || {}),
+    },
+      header,
+      el("div", { style: Object.assign({ position: "relative", flex: "1", padding: opts.padding || "32px 38px" }, opts.bodyStyle || {}) }, ...children),
+      cursorNode,
+    );
+  }
+
+  /**
+   * 7. PersistentLoopBar — 跨幕常驻未闭合悬念条（顶部累计胶囊 / 左侧实时打勾清单 / 左上角序号徽章）
+   * 自带 data-koubo-loop-bar="1"，铁闸 2 精准识别为合法叙事悬念锚点而非 PPT 装饰页眉
+   */
+  function persistentLoopBar(items, activeIndex, opts = {}) {
+    const variant = String(opts.variant || "top_rail").toLowerCase();
+    const list = Array.isArray(items) ? items : [];
+    const active = Number(activeIndex != null ? activeIndex : 0);
+    const dark = opts.polarity === "dark";
+    const accent = opts.accent || (dark ? "#D6BEFF" : "#8554E8");
+
+    if (variant === "corner_badge") {
+      const cur = list[clamp(active, 0, Math.max(0, list.length - 1))] || { num: String(active + 1), label: "" };
+      return el("div", {
+        dataset: { kouboLoopBar: "1" },
+        style: Object.assign({
+          position: "absolute", left: "56px", top: "40px", zIndex: 55,
+          display: "inline-flex", alignItems: "center", gap: "14px",
+          padding: "10px 26px 10px 12px", borderRadius: "999px",
+          background: dark ? "#FFFFFF" : "#19191C", color: dark ? "#19191C" : "#FFFFFF",
+          boxShadow: "0 12px 30px rgba(0,0,0,0.22)", fontSize: "26px", fontWeight: "800",
+        }, opts.style || {}),
+      },
+        el("span", {
+          style: {
+            width: "38px", height: "38px", borderRadius: "50%", display: "inline-flex", alignItems: "center", justifyContent: "center",
+            background: accent, color: dark ? "#19191C" : "#FFFFFF", fontWeight: "900", fontSize: "22px",
+          },
+        }, String(cur.num || (active + 1))),
+        el("span", null, String(cur.label || cur)),
+      );
+    }
+
+    if (variant === "checklist") {
+      return el("div", {
+        dataset: { kouboLoopBar: "1" },
+        style: Object.assign({
+          position: "absolute", left: "56px", top: "50%", transform: "translateY(-50%)", zIndex: 55,
+          width: px(opts.width || 360), padding: "26px 28px", borderRadius: "22px",
+          background: dark ? "rgba(18, 22, 32, 0.88)" : "rgba(255, 255, 255, 0.94)",
+          color: dark ? "#F8FAFC" : "#19191C",
+          boxShadow: "0 20px 50px rgba(0,0,0,0.28)", backdropFilter: "blur(14px)",
+          display: "flex", flexDirection: "column", gap: "16px",
+        }, opts.style || {}),
+      },
+        opts.title ? el("div", { style: { fontSize: "24px", fontWeight: "900", marginBottom: "4px" } }, String(opts.title)) : null,
+        ...list.map((it, idx) => {
+          const obj = typeof it === "object" ? it : { label: String(it) };
+          const done = idx < active || Boolean(obj.done);
+          const cur = idx === active;
+          return el("div", {
+            style: {
+              display: "flex", alignItems: "center", gap: "14px",
+              fontSize: "24px", fontWeight: cur ? "800" : "500",
+              opacity: (done || cur) ? "1" : "0.42",
+            },
+          },
+            el("span", {
+              style: {
+                width: "28px", height: "28px", borderRadius: "8px", flexShrink: "0",
+                display: "inline-flex", alignItems: "center", justifyContent: "center",
+                background: done ? "#10B981" : (cur ? accent : "transparent"),
+                border: (done || cur) ? "none" : `2px solid ${dark ? "#64748B" : "#A1A1AA"}`,
+                color: "#FFFFFF", fontSize: "18px", fontWeight: "900",
+              },
+            }, done ? "✓" : (cur ? "•" : "")),
+            el("span", null, String(obj.label || "")),
+          );
+        }),
+      );
+    }
+
+    // 默认 top_rail（V13 同款顶部累计进度胶囊）
+    const rail = progressRail(list, active, Object.assign({
+      activeBg: dark ? "#FFFFFF" : "#19191C",
+      activeColor: dark ? "#19191C" : "#FFFFFF",
+      idleBg: dark ? "rgba(255,255,255,0.10)" : "rgba(25,25,28,0.06)",
+      idleColor: dark ? "rgba(255,255,255,0.58)" : "#6C6C72",
+      accentColor: accent,
+      fontSize: "22px",
+    }, opts));
+    rail.dataset.kouboLoopBar = "1";
+    Object.assign(rail.style, { position: "absolute", left: "64px", top: "38px", zIndex: "55" }, opts.style || {});
+    return rail;
+  }
+
+  /**
+   * 8. MontageGridDive — 0.35s 蒙太奇锁中字 → 九宫格/四宫格炸开 → 镜头钻入目标格（V11 标志开场）
+   */
+  function montageGridDive(tiles, localT, opts = {}) {
+    const list = Array.isArray(tiles) ? tiles : [];
+    if (!list.length) return el("div", { style: { position: "absolute", inset: "0" } });
+    const cols = Number(opts.cols || (list.length >= 9 ? 3 : 2));
+    const rows = Math.ceil(list.length / cols);
+    const montageEnd = Number(opts.montageEnd != null ? opts.montageEnd : 1.35);
+    const gridHoldEnd = Number(opts.gridHoldEnd != null ? opts.gridHoldEnd : 2.15);
+    const diveDur = Number(opts.diveDur != null ? opts.diveDur : 0.62);
+    const targetIdx = clamp(Number(opts.targetIndex || 0), 0, list.length - 1);
+    const shotDur = Math.max(0.22, Number(opts.shotDur || 0.34));
+
+    if (localT < montageEnd) {
+      const idx = Math.floor(localT / shotDur) % list.length;
+      const tile = list[idx];
+      return el("div", { style: { position: "absolute", inset: "0", background: "#0B0C10", overflow: "hidden" } },
+        tile.render ? tile.render({ mode: "full", idx }) : (tile.src ? el("img", { src: resolveAsset(tile.src), style: { width: "100%", height: "100%", objectFit: "cover" } }) : null),
+        opts.centerText ? el("div", {
+          style: {
+            position: "absolute", inset: "0", display: "flex", alignItems: "center", justifyContent: "center",
+            background: "rgba(8,10,14,0.38)",
+          },
+        },
+          el("div", {
+            className: "kb-display",
+            style: {
+              fontSize: `${fitFontSize(opts.centerText, 1400, 148, 72)}px`,
+              color: "#FFFFFF", textShadow: "0 14px 40px rgba(0,0,0,0.6)", letterSpacing: "-0.02em",
+            },
+          }, String(opts.centerText)),
+        ) : null,
+      );
+    }
+
+    const expandP = settle(localT, montageEnd, 0.36);
+    const diveP = cameraEase(localT, gridHoldEnd, diveDur);
+    const tCol = targetIdx % cols;
+    const tRow = Math.floor(targetIdx / cols);
+    const sw = _stageW || 1920;
+    const sh = _stageH || 1080;
+    const targetCx = ((tCol + 0.5) / cols) * sw;
+    const targetCy = ((tRow + 0.5) / rows) * sh;
+    const zoom = lerp(1.0, cols, diveP);
+    const tx = lerp(0, (sw * 0.5 - targetCx) * zoom, diveP);
+    const ty = lerp(0, (sh * 0.5 - targetCy) * zoom, diveP);
+    const gap = lerp(24, 0, diveP);
+    const pad = lerp(42, 0, diveP);
+
+    return el("div", { style: { position: "absolute", inset: "0", background: opts.gridBg || "#FFFFFF", overflow: "hidden" } },
+      el("div", {
+        style: {
+          position: "absolute", inset: "0", padding: `${pad.toFixed(1)}px`,
+          display: "grid", gridTemplateColumns: `repeat(${cols}, 1fr)`, gridTemplateRows: `repeat(${rows}, 1fr)`,
+          gap: `${gap.toFixed(1)}px`,
+          transformOrigin: "50% 50%",
+          transform: `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${(lerp(0.86, 1.0, expandP) * zoom).toFixed(4)})`,
+        },
+      },
+        ...list.map((tile, i) => el("div", {
+          style: {
+            position: "relative", overflow: "hidden",
+            borderRadius: `${lerp(18, 0, diveP).toFixed(1)}px`,
+            boxShadow: diveP < 0.8 ? "0 12px 28px rgba(0,0,0,0.14)" : "none",
+            background: "#141519",
+          },
+        }, tile.render ? tile.render({ mode: "grid", idx: i, diveP }) : (tile.src ? el("img", { src: resolveAsset(tile.src), style: { width: "100%", height: "100%", objectFit: "cover" } }) : null))),
+      ),
+    );
+  }
+
+  /**
+   * 9. KineticHeadline — 100-180px 海报级超大字阶主视觉（常规稳落 / 光缝破黑 / 实心大胶囊）
+   */
+  function kineticHeadline(localT, opts = {}) {
+    const variant = String(opts.variant || "impact").toLowerCase();
+    const delay = Number(opts.delay || 0);
+    const dur = Number(opts.dur || 0.36);
+    const p = settle(localT, delay, dur);
+    const text = String(opts.text || "");
+    const accent = String(opts.accentText || "");
+    const accentColor = opts.accentColor || "#8554E8";
+    const dark = opts.polarity === "dark";
+    const color = opts.color || (dark ? "#FFFFFF" : "#19191C");
+    const fs = opts.fontSize || fitFontSize(text, Number(opts.maxWidth || 1520), Number(opts.maxFontSize || 156), 64);
+
+    function renderSpans() {
+      if (!accent || !text.includes(accent)) return [text];
+      const idx = text.indexOf(accent);
+      return [
+        text.slice(0, idx),
+        el("span", { style: { color: accentColor } }, accent),
+        text.slice(idx + accent.length),
+      ];
+    }
+
+    if (variant === "light_slit") {
+      const slitP = wipe(localT, delay, Number(opts.dur || 0.48));
+      return el("div", {
+        style: Object.assign({
+          position: "relative", display: "inline-flex", flexDirection: "column", alignItems: "center", justifyContent: "center",
+          padding: "24px 48px",
+        }, opts.style || {}),
+      },
+        el("div", { style: { width: `${(slitP * 100).toFixed(1)}%`, height: "3px", background: accentColor, marginBottom: "22px" } }),
+        el("div", {
+          className: opts.display ? "kb-display" : "",
+          style: {
+            fontSize: `${fs}px`, fontWeight: opts.display ? "400" : "900", color, lineHeight: "1.08",
+            letterSpacing: "-0.02em", clipPath: `inset(0 ${((1 - slitP) * 50).toFixed(2)}% 0 ${((1 - slitP) * 50).toFixed(2)}%)`,
+          },
+        }, ...renderSpans()),
+        el("div", { style: { width: `${(slitP * 100).toFixed(1)}%`, height: "3px", background: accentColor, marginTop: "22px" } }),
+      );
+    }
+
+    if (variant === "pill_slam") {
+      return el("div", {
+        className: "kb-pill",
+        dataset: { kouboSubject: "1" },
+        style: Object.assign({
+          padding: opts.padding || "28px 64px",
+          fontSize: `${fs}px`, lineHeight: "1.12",
+          background: opts.pillBg || "#19191C", color: "#FFFFFF",
+          opacity: clamp(p * 1.4, 0, 1).toFixed(3),
+          transform: `translate3d(0, ${lerp(24, 0, p).toFixed(1)}px, 0) scale(${lerp(0.94, 1.0, p).toFixed(4)})`,
+        }, opts.style || {}),
+      }, ...renderSpans());
+    }
+
+    return el("div", {
+      dataset: { kouboSubject: "1" },
+      className: opts.display ? "kb-display" : "",
+      style: Object.assign({
+        fontSize: `${fs}px`, fontWeight: opts.display ? "400" : "900", color,
+        lineHeight: "1.12", letterSpacing: "-0.02em", textAlign: opts.align || "center",
+        opacity: clamp(p * 1.4, 0, 1).toFixed(3),
+        transform: `translate3d(0, ${lerp(22, 0, p).toFixed(1)}px, 0)`,
+      }, opts.style || {}),
+    }, ...renderSpans());
+  }
+
+  /**
+   * 10. PullOut3D — 2D 界面破壁拉远进 3D 物理空间（V09 经典转折，可无缝衔接 vibe.py 3D 舞台）
+   */
+  function pullOut3D(content, opts = {}) {
+    const p = cameraEase(Number(opts.progress != null ? opts.progress : 0), 0, 1);
+    const sc = lerp(1.0, Number(opts.endScale != null ? opts.endScale : 0.66), p);
+    const rx = lerp(0, Number(opts.rotX != null ? opts.rotX : 12), p);
+    const ry = lerp(0, Number(opts.rotY != null ? opts.rotY : -14), p);
+    const tx = lerp(0, Number(opts.shiftX != null ? opts.shiftX : 120), p);
+    const ty = lerp(0, Number(opts.shiftY != null ? opts.shiftY : -16), p);
+    const bezel = lerp(0, 22, p);
+    const rad = lerp(0, 28, p);
+
+    return el("div", {
+      dataset: { kouboOwnsCamera: "1" },
+      style: Object.assign({
+        position: "absolute", inset: "0", overflow: "hidden",
+        background: opts.studioBg || "radial-gradient(ellipse 88% 80% at 55% 45%, #1E2436 0%, #090C14 100%)",
+        perspective: "1500px",
+      }, opts.style || {}),
+    },
+      el("div", {
+        style: {
+          position: "absolute", inset: "0", transformStyle: "preserve-3d",
+          transform: `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${sc.toFixed(4)}) rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg)`,
+          borderRadius: `${rad.toFixed(1)}px`,
+          border: bezel > 0.5 ? `${bezel.toFixed(1)}px solid #17191F` : "none",
+          boxShadow: p > 0.05 ? `0 ${(48 * p).toFixed(0)}px ${(120 * p).toFixed(0)}px rgba(0,0,0,${(0.75 * p).toFixed(3)})` : "none",
+          overflow: "hidden",
+        },
+      }, content),
+      opts.hud && p > 0.25 ? el("div", {
+        style: { position: "absolute", inset: "0", pointerEvents: "none", opacity: clamp((p - 0.25) / 0.45, 0, 1).toFixed(3) },
+      }, opts.hud) : null,
+    );
+  }
+
   const editorial = {
     sampleCameraTrack, cinemaCameraRig, flashMontage,
+    directedCamera, spotlight, handoff, materialVerdict, strikeFlip,
+    realUIStage, persistentLoopBar, montageGridDive, kineticHeadline, pullOut3D,
     probabilityMatrix, precisionRuler, distributionSliderChart, vennOverlapDiagram,
     opticalTiltStage, spotlightDeck, radialRing, metricBarCompare, odometerNumber,
     livePromptCursor, mediaHudOverlay, perspectiveFilmstrip, bentoRecapWall, editorialMark, editorialChrome,
@@ -1659,6 +2368,13 @@
     invLerp,
     remap,
     smoothstep,
+    easeSettle,
+    easeWipe,
+    easeQuinticInOut,
+    settle,
+    glide,
+    wipe,
+    cameraEase,
     easeOutCubic,
     easeInCubic,
     easeInOutCubic,
@@ -1714,6 +2430,13 @@
     getDepthPass,
     getStoryboard,
     getStyleContract,
+    getPresetContract,
+    fitFontSize,
+    estimateTextWidthEm,
+    settle,
+    glide,
+    wipe,
+    cameraEase,
     cueRaw, cueSpan, stagePhase,
     _setStoryboard,
     resolveAsset,

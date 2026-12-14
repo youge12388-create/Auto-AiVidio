@@ -8,6 +8,7 @@ from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 TEMPLATES_DIR = ROOT_DIR / "templates"
+TEMPLATES_FONTS_DIR = TEMPLATES_DIR / "fonts"
 STAGE_HTML_PATH = TEMPLATES_DIR / "canvas_stage.html"
 TOOLS_FFMPEG_DIR = ROOT_DIR / "tools" / "ffmpeg"
 ASSETS_DIR = ROOT_DIR / "assets"
@@ -60,20 +61,43 @@ def resolve_canvas_size(meta: dict | None) -> tuple[int, int, bool]:
 
 
 def _resolve_default_font_path() -> str:
-    """跨平台定位系统默认中文字体，优先粗体无衬线。"""
+    """跨平台定位高质量中文字体，优先仓内精工字体（MiSans / 得意黑），无则回退系统字体。"""
+    bundled = [
+        TEMPLATES_FONTS_DIR / "MiSans-Semibold.otf",
+        TEMPLATES_FONTS_DIR / "MiSans-Medium.otf",
+        TEMPLATES_FONTS_DIR / "MiSans-Heavy.otf",
+        TEMPLATES_FONTS_DIR / "SmileySans-Oblique.ttf",
+        ROOT_DIR / "vendor" / "FredTalk" / "library" / "fonts" / "MiSans-Semibold.otf",
+    ]
+    for p in bundled:
+        if p.is_file():
+            return str(p)
     candidates = [
-        "C:/Windows/Fonts/msyhbd.ttc",
-        "C:/Windows/Fonts/msyh.ttc",
         "/System/Library/Fonts/PingFang.ttc",
-        "/System/Library/Fonts/STHeiti Medium.ttc",
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
         "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc",
+        "C:/Windows/Fonts/msyhbd.ttc",
+        "C:/Windows/Fonts/msyh.ttc",
+        "/System/Library/Fonts/STHeiti Medium.ttc",
         "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
     ]
     for p in candidates:
         if Path(p).is_file():
             return p
     return candidates[0]
+
+
+def resolve_subtitle_font_path(style: str = "capsule_dark") -> str:
+    """按字幕风格选择精工字体：cinema/minimal_low 优先得意黑，胶囊字幕优先 MiSans Semibold。"""
+    st = str(style or "").strip().lower()
+    if st in ("cinema", "minimal_low", "editorial_oblique"):
+        for cand in (
+            TEMPLATES_FONTS_DIR / "SmileySans-Oblique.ttf",
+            TEMPLATES_FONTS_DIR / "MiSans-Semibold.otf",
+        ):
+            if cand.is_file():
+                return str(cand)
+    return _resolve_default_font_path()
 
 
 DEFAULT_FONT_PATH = _resolve_default_font_path()

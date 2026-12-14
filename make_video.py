@@ -16,6 +16,7 @@ SRC_DIR = ROOT_DIR / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from koubo.acceptance_gate import run_acceptance_gate  # noqa: E402
 from koubo.asr import import_srt_subtitles, transcribe_video  # noqa: E402
 from koubo.cloud3d import (  # noqa: E402
     Cloud3DConfig,
@@ -368,6 +369,34 @@ def cmd_render(args: argparse.Namespace) -> None:
                 file=sys.stderr,
             )
             sys.exit(2)
+    # 防劣质视频四道铁闸硬门禁（除非显式 --override-acceptance）
+    if not getattr(args, "override_acceptance", False):
+        acc_path = proj / "output" / "acceptance_audit.json"
+        acc_data: dict[str, Any] | None = None
+        if acc_path.is_file():
+            try:
+                acc_data = json.loads(acc_path.read_text(encoding="utf-8"))
+            except Exception:
+                acc_data = None
+        if acc_data is None:
+            print("[accept] 渲染前自动执行四道铁闸防劣质审核...")
+            acc_data = run_acceptance_gate(proj, require_blind_review=not getattr(args, "skip_gate", False), write=True)
+        g13_fails = sum(int((acc_data.get("gates") or {}).get(k, {}).get("fail_count", 0)) for k in ("gate1", "gate2", "gate3"))
+        g4_status = str(((acc_data.get("gates") or {}).get("gate4") or {}).get("status") or "fail")
+        if g13_fails > 0 or (not getattr(args, "skip_gate", False) and g4_status != "pass"):
+            print(
+                "[ANTI-SLOP BLOCKED] 防劣质视频四道铁闸未通过，拒绝渲染出片！\n"
+                f"  验收报告: {proj / 'output' / 'acceptance_report.md'}\n"
+                f"  阻断原因 ({len(acc_data.get('blocking_reasons') or [])} 项):",
+                file=sys.stderr,
+            )
+            for reason in (acc_data.get("blocking_reasons") or [])[:8]:
+                print(f"    ✗ {reason}", file=sys.stderr)
+            print(
+                f"  请按报告整改并完成独立盲审后重跑: python make_video.py accept {args.project} --strict",
+                file=sys.stderr,
+            )
+            sys.exit(2)
     sb_check_fp = proj / "storyboard.json"
     sb_precheck: dict[str, Any] = {}
     if sb_check_fp.is_file():
@@ -624,8 +653,51 @@ def cmd_preflight(args: argparse.Namespace) -> None:
 
     if getattr(args, "motion_at", None) is not None:
         print("局部动态抽检（原声或静音，不含最终混音）", export_motion_excerpt(proj, args.motion_at))
+
+    has_accept_err = False
+    if not getattr(args, "no_accept", False) and not getattr(args, "no_sheet", False):
+        print("[preflight 4/4 · accept(1-3)] 运行防劣质前三道铁闸（静态扫雷 + DOM 体检 + 4fps 运动法医）...")
+        acc_res = run_acceptance_gate(proj, require_blind_review=False, write=True)
+        g13_fail = sum(int(acc_res["gates"][k]["fail_count"]) for k in ("gate1", "gate2", "gate3"))
+        if g13_fail > 0:
+            has_accept_err = True
+            print(f"  ✗ [防劣质铁闸阻断] 共拦截 {g13_fail} 项劣质问题（详见 {acc_res.get('audit_md')}）:")
+            for r in acc_res["blocking_reasons"][:8]:
+                print(f"    - {r}")
+        else:
+            print(
+                f"  ✓ [防劣质前三闸全绿] 静态/DOM/运动法医均通过 | 运动曲线图: {acc_res['gates']['gate3'].get('motion_profile_png')}"
+            )
+
     has_ledger_err = ls["reuse_violation_count"] > 0 or ls["missing_count"] > 0
-    if args.strict and (has_ledger_err or has_motion_err or qa_res["status"] != "pass"):
+    if args.strict and (has_ledger_err or has_motion_err or has_accept_err or qa_res["status"] != "pass"):
+        sys.exit(2)
+
+
+def cmd_accept(args: argparse.Namespace) -> None:
+    """运行防劣质视频四道铁闸完整审核验收，输出 acceptance_audit.json / acceptance_report.md / motion_profile.png。"""
+    proj = Path(args.project).resolve()
+    vp = (proj / "output" / "final.mp4") if getattr(args, "from_final", False) else None
+    res = run_acceptance_gate(
+        proj,
+        video_path=vp,
+        require_blind_review=not getattr(args, "no_blind_review", False),
+        sample_fps=float(getattr(args, "fps", 4.0) or 4.0),
+        write=True,
+    )
+    print(
+        f"[accept] 防劣质四道铁闸结果: {res['status'].upper()} "
+        f"(阻断 {res['fail_count']} / 提醒 {res['warn_count']})\n"
+        f"  - 铁闸1(静态扫雷): {res['gates']['gate1']['status'].upper()}\n"
+        f"  - 铁闸2(DOM 体检): {res['gates']['gate2']['status'].upper()} (抽检 {res['gates']['gate2'].get('probes_checked', 0)} 帧)\n"
+        f"  - 铁闸3(运动法医): {res['gates']['gate3']['status'].upper()} (采样 {res['gates']['gate3'].get('sampled_frames', 0)} 帧 @ {res['gates']['gate3'].get('sample_fps', 0)}fps)\n"
+        f"  - 铁闸4(独立盲审): {res['gates']['gate4']['status'].upper()} (得分 {res['gates']['gate4'].get('total_score', 0)}/100)\n"
+        f"  验收报告: {res.get('audit_md')}\n"
+        f"  运动曲线: {res['gates']['gate3'].get('motion_profile_png') or '(无)'}"
+    )
+    for r in res.get("blocking_reasons") or []:
+        print(f"  ✗ {r}")
+    if getattr(args, "strict", False) and res["status"] != "pass":
         sys.exit(2)
 
 
@@ -1991,6 +2063,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_render.add_argument("--verify", action="store_true", help="渲染后额外生成基于成片的审片接触表（QA 报告始终自动刷新）")
     p_render.add_argument("--approved", action="store_true", help="确认已向用户展示方案与 contact_sheet.jpg 并获用户明确批准")
     p_render.add_argument("--skip-gate", action="store_true", help="仅当用户原话明确要求跳过确认直出时使用")
+    p_render.add_argument("--override-acceptance", action="store_true", help="仅当用户明确要求强制跳过防劣质四道铁闸时使用")
     p_render.set_defaults(func=cmd_render)
 
     p_draft = sub.add_parser("draft", help="基于现有分镜导出剪映专业版可编辑多轨草稿（含独立 B-roll 轨）")
@@ -2178,8 +2251,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_pre.add_argument("--strict", action="store_true", help="台账违规或 QA 未通过时返回非零退出码（仍可先生成接触表便于定位）")
     p_pre.add_argument("--no-sheet", action="store_true", help="仅跑台账与 QA 预检，暂不渲染接触表")
     p_pre.add_argument("--hd-sheet", action="store_true", help="接触表使用高清尺寸而非紧凑版")
+    p_pre.add_argument("--no-accept", action="store_true", help="暂不运行防劣质前三道铁闸（仅快速排查用）")
     p_pre.add_argument("--verbose", action="store_true", help="展开打印全部 QA 通过项")
     p_pre.set_defaults(func=cmd_preflight)
+
+    p_acc = sub.add_parser("accept", help="运行防劣质视频四道铁闸完整审核验收（静态扫雷 + DOM 体检 + 4fps 运动法医 + 独立盲审）")
+    p_acc.add_argument("project", help="项目目录，如 projects/my_video")
+    p_acc.add_argument("--from-final", action="store_true", help="直接对已渲染的 output/final.mp4 跑运动法医分析")
+    p_acc.add_argument("--no-blind-review", action="store_true", help="暂不强求铁闸 4 独立盲审文件（仅查前三闸）")
+    p_acc.add_argument("--fps", type=float, default=4.0, help="运动法医采样帧率（默认 4fps）")
+    p_acc.add_argument("--strict", action="store_true", help="任一铁闸阻断时返回非零退出码")
+    p_acc.set_defaults(func=cmd_accept)
 
     p_c3d = sub.add_parser("cloud3d", help="云端 GPU (Colab T4/L4/A100 或扩展 SSH) Blender 4.2 Cycles 硬件光追 3D 渲染引擎")
     c3d_sub = p_c3d.add_subparsers(dest="cloud3d_action", required=True)

@@ -1203,6 +1203,9 @@ class HybridEngineTest(unittest.TestCase):
         sb["meta"].pop("_polish_checklist", None)
         for sc in sb["scenes"]:
             sc.pop("_needs_polish", None)
+        # 去毒后已关闭无目标 auto_camera_motion，测试用占位幕显式标记留白以验证 preflight 闭环
+        for sc in sb["scenes"]:
+            sc["no_edit"] = True
         for rel in list((sb["meta"].get("visual_reviews") or {}).keys()):
             sb["meta"]["visual_reviews"][rel] = {"score": 5, "note": "已目视 assets_sheet 审片：清晰贴合"}
         sb_file.write_text(json.dumps(sb, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -1447,9 +1450,12 @@ class HybridEngineTest(unittest.TestCase):
         self.assertEqual(by_3d["person_presence"]["severity"], "pass")
         self.assertEqual(by_3d["camera_motion_coverage"]["severity"], "warn")
 
-        # 3) 补齐 >= 70% 动态运镜覆盖后，camera_motion_coverage 转 pass
+        # 3) 补齐 >= 70% 有目标动态运镜覆盖后，camera_motion_coverage 转 pass
         for i in range(8):
-            sb_3d["scenes"][i]["camera_motion"] = "push_in"
+            sb_3d["scenes"][i]["camera_motion"] = {
+                "kind": "directed",
+                "stops": [{"t": 0.0, "zoom": 1.0}, {"t": 0.5, "moveDur": 0.5, "focusX": 0.5, "focusY": 0.45, "zoom": 1.25}],
+            }
         (self.proj / "storyboard.json").write_text(json.dumps(sb_3d), encoding="utf-8")
         rep_3d_ok = qa.run_qa_audit(self.proj, mode="plan", strict=False)
         by_3d_ok = {c["id"]: c for c in rep_3d_ok["checks"]}

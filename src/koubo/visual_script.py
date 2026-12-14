@@ -523,6 +523,15 @@ def validate_visual_script(
                     errors.append(f"{sid} cue#{c_idx}: 无效黑话编号 {c_lex}")
 
         att = sh.get("attention") or {}
+        cm_raw = sh.get("camera_motion")
+        if cm_raw and cm_raw != "none":
+            cm_obj = cm_raw if isinstance(cm_raw, dict) else {"kind": str(cm_raw)}
+            cm_kind = str(cm_obj.get("kind") or "").strip().lower()
+            if cm_kind in ("dolly_drift", "settle_push") or (
+                cm_kind in ("push_in", "pull_out", "macro_focus")
+                and not (isinstance(cm_obj.get("focus"), (list, tuple)) or isinstance(cm_obj.get("target"), (list, tuple)) or isinstance(cm_obj.get("stops"), list))
+            ):
+                errors.append(f"{sid}: 禁止使用无观察目标的伪动态运镜 camera_motion={cm_kind!r}（改用 'none' 或带明确焦点的 directedCamera）")
         is_no_edit = bool(sh.get("no_edit"))
         if not is_no_edit:
             non_no_edit_count += 1

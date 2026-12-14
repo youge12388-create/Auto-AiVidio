@@ -30,6 +30,7 @@ from .config import (
     TOP_BAR_HEIGHT,
     resolve_canvas_size,
     resolve_ffmpeg_binaries,
+    resolve_subtitle_font_path,
 )
 from .camera import apply_virtual_camera, eval_camera_state, normalize_camera_track
 from .face import load_project_face
@@ -812,21 +813,23 @@ class _SubtitleRenderer:
                 )
                 bottom_margin = 310 if self.is_portrait else 42
             else:
-                pad_x = 30
-                pad_y = 15
-                sh_pad = 12
+                # 精工暗色胶囊（对齐 FredTalk 视觉规格：极净炭黑 #19191C、克制柔和投影、无粗笨边框）
+                pad_x = 32
+                pad_y = 14
+                sh_pad = 14
                 box_w = tw + pad_x * 2
                 box_h = th + pad_y * 2
                 bw = box_w + sh_pad * 2
                 bh = box_h + sh_pad * 2
+                radius = 16
 
                 sh_mask = Image.new("L", (bw, bh), 0)
                 ImageDraw.Draw(sh_mask).rounded_rectangle(
-                    [sh_pad, sh_pad + 4, sh_pad + box_w - 1, sh_pad + box_h + 3],
-                    radius=18,
-                    fill=96,
+                    [sh_pad, sh_pad + 5, sh_pad + box_w - 1, sh_pad + box_h + 4],
+                    radius=radius,
+                    fill=84,
                 )
-                sh_arr = cv2.GaussianBlur(np.array(sh_mask, dtype=np.float32), (0, 0), 5.0)
+                sh_arr = cv2.GaussianBlur(np.array(sh_mask, dtype=np.float32), (0, 0), 7.0)
                 img = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
                 img.paste(
                     Image.new("RGBA", (bw, bh), (0, 0, 0, 255)),
@@ -836,15 +839,15 @@ class _SubtitleRenderer:
                 draw = ImageDraw.Draw(img)
                 draw.rounded_rectangle(
                     [sh_pad, sh_pad, sh_pad + box_w - 1, sh_pad + box_h - 1],
-                    radius=18,
-                    fill=(10, 11, 14, 240),
+                    radius=radius,
+                    fill=(20, 21, 25, 236),
                 )
                 self._draw_styled_lines(
                     draw,
                     lines,
                     center_x=bw / 2.0,
                     top_y=float(sh_pad + pad_y),
-                    base_fill=(250, 250, 252, 255),
+                    base_fill=(252, 252, 254, 255),
                     accent_fill=acc_rgba,
                     spacing=10,
                 )
@@ -914,9 +917,12 @@ def _build_subtitle_renderer(cw: int, ch: int, meta: dict[str, Any], aesthetic: 
     raw_scale = sub_cfg.get("emphasis_scale", sub_cfg.get("accent_scale", meta.get("subtitle_emphasis_scale", 1.0)))
     accent_scale = float(raw_scale) if raw_scale is not None and str(raw_scale).strip() != "" else 1.0
     auto_numbers = bool(sub_cfg.get("auto_numbers", meta.get("subtitle_auto_numbers", False)))
+    raw_font = sub_cfg.get("font_path") or meta.get("subtitle_font_path")
+    font_path = str(raw_font) if (raw_font and Path(str(raw_font)).is_file()) else resolve_subtitle_font_path(style)
     return _SubtitleRenderer(
         cw,
         ch,
+        font_path=font_path,
         style=style,
         font_size=font_size,
         bottom_margin=bottom_margin,

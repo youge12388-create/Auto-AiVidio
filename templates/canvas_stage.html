@@ -7,13 +7,59 @@
 <style>
   @font-face {
     font-family: "KouboSans";
-    src: local("PingFang SC Semibold"), local("Microsoft YaHei Bold"), local("Noto Sans CJK SC Bold"), local("Microsoft YaHei"), url("file:///C:/Windows/Fonts/msyhbd.ttc");
-    font-weight: 700;
+    src: url("./fonts/MiSans-Regular.otf") format("opentype");
+    font-weight: 400;
+    font-style: normal;
+    font-display: block;
   }
   @font-face {
     font-family: "KouboSans";
-    src: local("PingFang SC"), local("Microsoft YaHei"), local("Noto Sans CJK SC"), url("file:///C:/Windows/Fonts/msyh.ttc");
+    src: url("./fonts/MiSans-Medium.otf") format("opentype");
+    font-weight: 500;
+    font-style: normal;
+    font-display: block;
+  }
+  @font-face {
+    font-family: "KouboSans";
+    src: url("./fonts/MiSans-Semibold.otf") format("opentype");
+    font-weight: 600 700;
+    font-style: normal;
+    font-display: block;
+  }
+  @font-face {
+    font-family: "KouboSans";
+    src: url("./fonts/MiSans-Heavy.otf") format("opentype");
+    font-weight: 800 900;
+    font-style: normal;
+    font-display: block;
+  }
+  @font-face {
+    font-family: "KouboDisplay";
+    src: url("./fonts/RuiZi.ttf") format("truetype");
+    font-weight: 400 900;
+    font-style: normal;
+    font-display: block;
+  }
+  @font-face {
+    font-family: "KouboMono";
+    src: url("./fonts/SourceCodePro-Semibold.ttf") format("truetype");
+    font-weight: 400 700;
+    font-style: normal;
+    font-display: block;
+  }
+  @font-face {
+    font-family: "KouboKai";
+    src: url("./fonts/LXGWWenKai-Regular.ttf") format("truetype");
     font-weight: 400;
+    font-style: normal;
+    font-display: block;
+  }
+  @font-face {
+    font-family: "KouboSub";
+    src: url("./fonts/SmileySans-Oblique.ttf") format("truetype");
+    font-weight: 400;
+    font-style: normal;
+    font-display: block;
   }
 
   * {
@@ -27,8 +73,46 @@
     height: 1080px;
     overflow: hidden;
     background: transparent;
-    font-family: "KouboSans", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+    font-family: "KouboSans", "PingFang SC", "Noto Sans CJK SC", -apple-system, sans-serif;
+    font-synthesis: none;
     -webkit-font-smoothing: antialiased;
+    text-rendering: geometricPrecision;
+  }
+
+  /* 精工实体基础件样式（零塑料感、无描边柔阴影，不绑定具体题材颜色） */
+  .kb-surface {
+    background: #ffffff;
+    border-radius: 24px;
+    box-shadow: 0 18px 42px rgba(0, 0, 0, 0.133);
+    overflow: hidden;
+  }
+  .kb-surface-dark-bg {
+    background: #ffffff;
+    border-radius: 24px;
+    box-shadow: 0 28px 72px rgba(0, 0, 0, 0.52);
+    overflow: hidden;
+  }
+  .kb-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: #19191c;
+    color: #ffffff;
+    border-radius: 999px;
+    box-shadow: 24px 18px 26px rgba(0, 0, 0, 0.26);
+    font-weight: 900;
+  }
+  .kb-mono {
+    font-family: "KouboMono", "JetBrains Mono", "Cascadia Mono", monospace;
+    font-variant-numeric: tabular-nums;
+  }
+  .kb-display {
+    font-family: "KouboDisplay", "KouboSans", sans-serif;
+    font-weight: 400;
+  }
+  .kb-kai {
+    font-family: "KouboKai", serif;
+    font-weight: 400;
   }
 
   #stage {
@@ -199,9 +283,21 @@
         resolveAsset: KC.resolveAsset,
         prop: KC.prop,
         camera: (stops) => KC.evalCamera(stops, localT),
+        directedCamera: (stops, opts) => KC.directedCamera(stops, localT, opts),
         cameraFrame: KC.cameraFrame,
         parallax: KC.parallaxLayer,
         reflow: KC.reflowSplit,
+        handoff: (node, opts) => KC.handoff(node, localT, duration, opts),
+        spotlight: (opts) => KC.spotlight(opts),
+        materialVerdict: (opts) => KC.materialVerdict(opts),
+        strikeFlip: (opts) => KC.strikeFlip(opts),
+        realUIStage: (opts, ...children) => KC.realUIStage(opts, ...children),
+        persistentLoopBar: (items, activeIdx, opts) => KC.persistentLoopBar(items, activeIdx, opts),
+        montageGridDive: (tiles, opts) => KC.montageGridDive(tiles, localT, opts),
+        kineticHeadline: (opts) => KC.kineticHeadline(localT, opts),
+        pullOut3D: (content, opts) => KC.pullOut3D(content, opts),
+        fitFontSize: KC.fitFontSize,
+        presetContract: KC.getPresetContract,
         stampText: (tokens, opts) => KC.stampText(tokens, localT, opts),
         rollingNumber: KC.rollingNumber,
         kineticSubtitle: (opts) => KC.kineticSubtitle({ t, localT, speech }, opts),
@@ -332,9 +428,21 @@
     const outCubic = M.easeOutCubic(u);
     const inOutCubic = M.easeInOutCubic(u);
 
-    // 1. 多关键帧自由镜头轨道（推进/平摇/页面漫游/透视偏转）
-    if (cmKind === "keyframes" && Array.isArray(cmObj.stops) && cmObj.stops.length && KC.evalCamera) {
-      const cam = KC.evalCamera(cmObj.stops, localT);
+    // 0. 彻底禁用无观察目标的伪动态（dolly_drift 正弦漂移、settle_push、无聚焦点的盲目全屏 push_in/pull_out/macro_focus）
+    const BANNED_AIMLESS = new Set(["dolly_drift", "settle_push"]);
+    if (BANNED_AIMLESS.has(cmKind)) {
+      return node;
+    }
+    const LEGACY_ZOOM_KINDS = new Set(["push_in", "pull_out", "macro_focus"]);
+    if (LEGACY_ZOOM_KINDS.has(cmKind) && !cmObj.allow_legacy && !Array.isArray(cmObj.focus) && !Array.isArray(cmObj.target)) {
+      return node;
+    }
+
+    // 1. 有目标的推进-停稳-阅读摄影机（directed / keyframes）
+    if ((cmKind === "directed" || cmKind === "keyframes") && Array.isArray(cmObj.stops) && cmObj.stops.length && KC.evalCamera) {
+      const cam = cmKind === "directed" && KC.directedCamera
+        ? KC.directedCamera(cmObj.stops, localT, cmObj)
+        : KC.evalCamera(cmObj.stops, localT);
       const camWrap = document.createElement("div");
       camWrap.className = "koubo-scene-cam koubo-cam-keyframes";
       camWrap.style.cssText = `position:absolute;inset:0;transform-origin:50% 50%;overflow:hidden;transform:${cam.transform};`;
@@ -349,26 +457,21 @@
     let tiltX = 0.0;
     let tiltY = 0.0;
 
-    if (cmKind === "push_in") {
-      const f = Number.isFinite(Number(cmObj.from)) ? Number(cmObj.from) : 0.96;
-      const to = Number.isFinite(Number(cmObj.to)) ? Number(cmObj.to) : 1.06;
+    if (cmKind === "push_in" && (cmObj.allow_legacy || Array.isArray(cmObj.focus) || Array.isArray(cmObj.target))) {
+      const f = Number.isFinite(Number(cmObj.from)) ? Number(cmObj.from) : 1.0;
+      const to = Number.isFinite(Number(cmObj.to)) ? Number(cmObj.to) : 1.18;
       camSc = M.lerp(f, to, outCubic);
-    } else if (cmKind === "pull_out") {
-      const f = Number.isFinite(Number(cmObj.from)) ? Number(cmObj.from) : 1.08;
-      const to = Number.isFinite(Number(cmObj.to)) ? Number(cmObj.to) : 0.99;
+    } else if (cmKind === "pull_out" && (cmObj.allow_legacy || Array.isArray(cmObj.focus) || Array.isArray(cmObj.target))) {
+      const f = Number.isFinite(Number(cmObj.from)) ? Number(cmObj.from) : 1.15;
+      const to = Number.isFinite(Number(cmObj.to)) ? Number(cmObj.to) : 1.0;
       camSc = M.lerp(f, to, inOutCubic);
-    } else if (cmKind === "settle_push") {
-      const uSettle = M.clamp(u / 0.24, 0, 1);
-      const drop = 1.0 + 0.10 * (1 - M.easeOutQuart(uSettle));
-      const creep = 1.0 + 0.08 * inOutCubic;
-      camSc = drop * creep;
-    } else if (cmKind === "macro_focus") {
-      const f = Number.isFinite(Number(cmObj.from)) ? Number(cmObj.from) : 0.98;
-      const to = Number.isFinite(Number(cmObj.to)) ? Number(cmObj.to) : 1.13;
+    } else if (cmKind === "macro_focus" && (cmObj.allow_legacy || Array.isArray(cmObj.focus) || Array.isArray(cmObj.target))) {
+      const f = Number.isFinite(Number(cmObj.from)) ? Number(cmObj.from) : 1.0;
+      const to = Number.isFinite(Number(cmObj.to)) ? Number(cmObj.to) : 1.16;
       camSc = M.lerp(f, to, inOutCubic);
     } else if (cmKind === "pan_push" || cmKind === "pan_zoom") {
       const f = Number.isFinite(Number(cmObj.from)) ? Number(cmObj.from) : 1.0;
-      const to = Number.isFinite(Number(cmObj.to)) ? Number(cmObj.to) : 1.12;
+      const to = Number.isFinite(Number(cmObj.to)) ? Number(cmObj.to) : 1.14;
       const fromXY = Array.isArray(cmObj.from_xy) ? cmObj.from_xy : [0, 0];
       const toXY = Array.isArray(cmObj.to_xy)
         ? cmObj.to_xy
@@ -383,11 +486,6 @@
       camSc = M.lerp(f, to, inOutCubic);
       tiltX = M.lerp(Number(cmObj.from_tilt_x || 0), Number(cmObj.tilt_x != null ? cmObj.tilt_x : 6), inOutCubic);
       tiltY = M.lerp(Number(cmObj.from_tilt_y || 0), Number(cmObj.tilt_y != null ? cmObj.tilt_y : -8), inOutCubic);
-    } else if (cmKind === "dolly_drift") {
-      const amp = Number.isFinite(Number(cmObj.amp)) ? Number(cmObj.amp) : 14;
-      camSc = M.lerp(1.01, 1.05, inOutCubic);
-      tx = Math.sin(u * Math.PI) * amp;
-      ty = Math.sin(u * Math.PI * 0.8) * (amp * 0.45);
     }
 
     const isIdentity = Math.abs(camSc - 1.0) <= 0.0005 && Math.abs(tx) <= 0.05 && Math.abs(ty) <= 0.05 && Math.abs(rot) <= 0.01 && Math.abs(tiltX) <= 0.01 && Math.abs(tiltY) <= 0.01;
@@ -468,6 +566,22 @@
 
   window.__kouboWaitReady = async function () {
     const waiters = [];
+    if (document.fonts) {
+      const preloadSpecs = [
+        "400 32px KouboSans",
+        "500 32px KouboSans",
+        "600 32px KouboSans",
+        "900 32px KouboSans",
+        "400 32px KouboDisplay",
+        "600 32px KouboMono",
+      ];
+      for (const spec of preloadSpecs) {
+        try { waiters.push(document.fonts.load(spec).catch(() => {})); } catch (_) {}
+      }
+      if (document.fonts.ready) {
+        waiters.push(document.fonts.ready.catch(() => {}));
+      }
+    }
     for (const entry of _iframeCache.values()) {
       if (entry && entry.readyPromise && !entry.loaded) {
         waiters.push(entry.readyPromise);
@@ -476,6 +590,177 @@
     if (waiters.length) {
       await Promise.all(waiters);
     }
+  };
+
+  /**
+   * 铁闸 2 · 浏览器真实渲染 DOM 体检探针（反叠字 / 反 PPT 页眉 / 反小作文 / 反空洞 / 字体与裁切核验）
+   */
+  window.__kouboInspectDom = function () {
+    const sz = KC.getStageSize();
+    const sw = sz.w || 1920;
+    const sh = sz.h || 1080;
+    const stageArea = Math.max(1, sw * sh);
+    const root = document.getElementById("scenes-layer");
+    if (!root) return { ok: true, text_count: 0 };
+
+    const loadedFonts = [];
+    if (document.fonts) {
+      try {
+        for (const f of document.fonts) {
+          if (f.status === "loaded") loadedFonts.push(String(f.family || "").replace(/["']/g, ""));
+        }
+      } catch (_) {}
+    }
+
+    const textBoxes = [];
+    const clippedTexts = [];
+    const topChromeItems = [];
+    let microTextChars = 0;
+    let totalVisibleChars = 0;
+    let minLeft = sw, minTop = sh, maxRight = 0, maxBottom = 0;
+    let visualElementCount = 0;
+
+    function isNodeVisible(el) {
+      let cur = el;
+      let effOpacity = 1.0;
+      while (cur && cur.nodeType === 1 && cur !== document.body) {
+        const cs = window.getComputedStyle(cur);
+        if (cs.display === "none" || cs.visibility === "hidden") return { vis: false, op: 0 };
+        effOpacity *= parseFloat(cs.opacity || "1");
+        if (effOpacity < 0.08) return { vis: false, op: effOpacity };
+        cur = cur.parentElement;
+      }
+      return { vis: true, op: effOpacity };
+    }
+
+    // 1. 收集所有叶级可见文字框（精确到 Text 节点 Range 矩形，排除容器误判）
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+    let tn;
+    while ((tn = walker.nextNode())) {
+      const txt = String(tn.nodeValue || "").replace(/\s+/g, " ").trim();
+      if (!txt) continue;
+      const parent = tn.parentElement;
+      if (!parent) continue;
+      if (parent.closest && parent.closest("[data-koubo-bg-deco='1']")) continue;
+      const vState = isNodeVisible(parent);
+      if (!vState.vis) continue;
+      const cs = window.getComputedStyle(parent);
+      const fs = parseFloat(cs.fontSize || "16") || 16;
+      const range = document.createRange();
+      range.selectNodeContents(tn);
+      const r = range.getBoundingClientRect();
+      if (r.width < 2 || r.height < 2) continue;
+      if (r.right < 0 || r.bottom < 0 || r.left > sw || r.top > sh) continue;
+
+      totalVisibleChars += txt.length;
+      if (fs < 24) microTextChars += txt.length;
+
+      // 检测是否被容器裁切溢出
+      if (parent.scrollWidth > parent.clientWidth + 8 && cs.overflowX !== "visible" && cs.overflow !== "visible") {
+        clippedTexts.push({ text: txt.slice(0, 28), scrollW: Math.round(parent.scrollWidth), clientW: Math.round(parent.clientWidth) });
+      }
+
+      // 顶部装饰性 PPT 页眉/英文眉题探测（排除显式跨幕未闭合进度条 data-koubo-loop-bar）
+      const inLoopBar = Boolean(parent.closest && parent.closest("[data-koubo-loop-bar='1']"));
+      if (!inLoopBar && r.top < 86 && r.bottom < 120 && fs <= 26) {
+        const isPptKicker = /^(PART|CHAPTER|STEP|SECTION|NO\.|0[1-9]\s*[\/\-·])|\b[A-Z]{3,}\s+[A-Z]{2,}\b/.test(txt);
+        if (isPptKicker || fs <= 20) {
+          topChromeItems.push({ text: txt.slice(0, 40), top: Math.round(r.top), fontSize: Math.round(fs) });
+        }
+      }
+
+      textBoxes.push({
+        text: txt.slice(0, 32),
+        x0: r.left, y0: r.top, x1: r.right, y1: r.bottom,
+        w: r.width, h: r.height,
+        fs,
+        op: vState.op,
+        family: String(cs.fontFamily || ""),
+        el: parent,
+      });
+
+      minLeft = Math.min(minLeft, Math.max(0, r.left));
+      minTop = Math.min(minTop, Math.max(0, r.top));
+      maxRight = Math.max(maxRight, Math.min(sw, r.right));
+      maxBottom = Math.max(maxBottom, Math.min(sh, r.bottom));
+    }
+
+    // 2. 同时统计可见图片/SVG/实体卡片覆盖面积（计算主体占比）
+    const mediaNodes = root.querySelectorAll("img, svg, canvas, video, .kb-surface, .kb-surface-dark-bg, .kb-pill, [data-koubo-subject='1']");
+    for (const mn of mediaNodes) {
+      if (mn.closest && mn.closest("[data-koubo-bg-deco='1']")) continue;
+      const vState = isNodeVisible(mn);
+      if (!vState.vis) continue;
+      const r = mn.getBoundingClientRect();
+      if (r.width < 12 || r.height < 12) continue;
+      // 排除满屏纯背景底图（覆盖 > 95% 画布的不算前景主体框）
+      if (r.width >= sw * 0.96 && r.height >= sh * 0.96 && mn.tagName === "IMG") continue;
+      visualElementCount++;
+      minLeft = Math.min(minLeft, Math.max(0, r.left));
+      minTop = Math.min(minTop, Math.max(0, r.top));
+      maxRight = Math.max(maxRight, Math.min(sw, r.right));
+      maxBottom = Math.max(maxBottom, Math.min(sh, r.bottom));
+    }
+
+    // 3. 精确探测“不同文本块异常重叠（叠字/旧字未退干净）”
+    const textOverlaps = [];
+    for (let i = 0; i < textBoxes.length; i++) {
+      const a = textBoxes[i];
+      if (a.op < 0.25) continue;
+      for (let j = i + 1; j < textBoxes.length; j++) {
+        const b = textBoxes[j];
+        if (b.op < 0.25) continue;
+        // 仅跳过同一元素；普通流内并排 inline span 若有显著重叠仍需检测，absolute 叠放必拦
+        if (a.el === b.el) continue;
+        const posA = window.getComputedStyle(a.el).position;
+        const posB = window.getComputedStyle(b.el).position;
+        const isFlowInline = (posA === "static" || posA === "relative") && (posB === "static" || posB === "relative") && a.el.parentElement === b.el.parentElement;
+        const ix0 = Math.max(a.x0, b.x0);
+        const iy0 = Math.max(a.y0, b.y0);
+        const ix1 = Math.min(a.x1, b.x1);
+        const iy1 = Math.min(a.y1, b.y1);
+        if (ix1 <= ix0 || iy1 <= iy0) continue;
+        const inter = (ix1 - ix0) * (iy1 - iy0);
+        const minArea = Math.max(1, Math.min(a.w * a.h, b.w * b.h));
+        const ratio = inter / minArea;
+        if (ratio >= (isFlowInline ? 0.55 : 0.24)) {
+          textOverlaps.push({
+            a: a.text,
+            b: b.text,
+            overlap_ratio: Math.round(ratio * 1000) / 1000,
+          });
+        }
+      }
+    }
+
+    const fontSizes = textBoxes.map((b) => b.fs).sort((x, y) => x - y);
+    const maxFs = fontSizes.length ? fontSizes[fontSizes.length - 1] : 0;
+    const medianFs = fontSizes.length ? fontSizes[Math.floor(fontSizes.length / 2)] : 0;
+    const minFs = fontSizes.length ? fontSizes[0] : 0;
+    const hierarchyRatio = medianFs > 0 ? Math.round((maxFs / medianFs) * 100) / 100 : 1.0;
+    const subjW = Math.max(0, maxRight - minLeft);
+    const subjH = Math.max(0, maxBottom - minTop);
+    const subjectAreaRatio = Math.round(((subjW * subjH) / stageArea) * 1000) / 1000;
+    const usingYaheiFallback = textBoxes.some((b) => /Microsoft YaHei|SimHei|SimSun/i.test(b.family) && !/KouboSans|KouboDisplay|KouboMono|KouboKai|MiSans/i.test(b.family));
+
+    return {
+      ok: true,
+      text_count: textBoxes.length,
+      visual_count: visualElementCount,
+      total_chars: totalVisibleChars,
+      micro_text_chars: microTextChars,
+      micro_text_ratio: totalVisibleChars > 0 ? Math.round((microTextChars / totalVisibleChars) * 1000) / 1000 : 0,
+      max_font_size: Math.round(maxFs),
+      median_font_size: Math.round(medianFs),
+      min_font_size: Math.round(minFs),
+      hierarchy_ratio: hierarchyRatio,
+      subject_area_ratio: subjectAreaRatio,
+      text_overlaps: textOverlaps.slice(0, 8),
+      top_chrome_items: topChromeItems.slice(0, 6),
+      clipped_texts: clippedTexts.slice(0, 6),
+      loaded_fonts: Array.from(new Set(loadedFonts)),
+      yahei_fallback: usingYaheiFallback,
+    };
   };
 
   window.renderAt = function (t) {

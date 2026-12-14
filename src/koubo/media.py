@@ -931,12 +931,12 @@ def normalize_media_clips(
             pass
         elif (
             not has_explicit_box_keys
-            and bool(meta.get("auto_camera_motion", True))
+            and bool(meta.get("auto_camera_motion", False))
             and item.get("auto_motion") is not False
             and layout not in ("full", "ambient_bg", "bg_dim", "pip_corner")
             and clip_dur >= 1.5
         ):
-            # 默认给未手写 box_keys 的画框片段施加轻度交替推近/拉远呼吸（仍受 max_upscale 清晰红线自动约束）
+            # 仅当项目显式开启 auto_camera_motion=True 时才施加画框呼吸缩放（默认关闭，杜绝无观察目标的盲目放大/缩小）
             base_area = float(solved.get("area_ratio") or req_area or 0.30)
             target_area = min(0.46, round(base_area * 1.15, 4)) if (idx % 2 == 0) else max(0.22, round(base_area * 0.87, 4))
             if abs(target_area - base_area) >= 0.018:

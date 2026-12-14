@@ -39,13 +39,23 @@ description: 为 Auto-AiVidio 口播片设计开场悬念、镜头推进与页�
   - 开场第一幕（非 `no_edit`）未填实 `attention` 或全片注意力覆盖低于 30%（≥3 幕时），`script validate` / `compile --strict` 与 `preflight --strict` 直接阻断；
   - 重复词按幕内出现顺序从 1 计数，优先唯一短语与独立 id；不要给未命中的词编秒数；
   - 纯配音片在画面稿 `meta` 标明 `no_presenter: true`；重新编译画面稿不会冲掉已精修好的画后音效。
-- **自由画布反 PPT 引擎原语（零模板、100% 确定性）**：
-  - `ctx.cue("check2")` 自动沿用画面稿 `duration`（勿硬编码秒长覆盖）；跨幕共享同一动作进度用 `ctx.beat("s02", "check2")`；跨幕共享同一透明道具在首幕登记 `data.props.lens`，接续幕写 `prop_refs: ["s01/lens"]` 并用 `ctx.prop("s01", "lens")` 取址（禁止用来伪装重复空镜）。
-  - **连续镜头推进与页面漫游**：`const cam = ctx.camera([{t:0, zoom:1, x:0, y:0}, {t:1.4, focusX:0.72, focusY:0.42, zoom:1.36}])` + `ctx.cameraFrame(cam, ...)`；或在分镜 `scene.camera_motion` 中直接配置 `pan_push`、`keyframes`、`pull_reveal`、`dolly_drift`。
-  - **多速层间视差**：`ctx.parallax(0.35, cam, ...)`（远景慢移）/ `ctx.parallax(1.0, cam, ...)`（主体）/ `ctx.parallax(1.38, cam, ...)`（前景浮标）。
-  - **舞台内空间重排**：`const { heroStyle, incomingStyle } = ctx.reflow(ctx.cue("check2"))`，主视觉平滑左移让位、右侧滑入新证据卡。
-  - **动态大字与进度悬念**：`ctx.stampText(["全是", {text:"AI", accent:true, scale:1.18}, "剪的"])`（3–4 帧盖章砸落）、`ctx.rollingNumber(0, 52666, k, {prefix:"+"})`、`ctx.kineticSubtitle({emphasisWords:["AI"]})`（随人声逐词弹出高亮）、`ctx.dialogueStream(...)`（对话上推退暗）、`ctx.progressRail(...)`（跨幕累计进度条）。
-- **克制运镜红线**：`scene.camera_motion` 仅在确实有明确观察目标（需要带观众看清某局部或拉远揭示空间）时启用；靠幕内真实交互、文字/数据演进与画面切换驱动实帧变化时，直接设 `camera_motion: "none"`，`qa.py` 会基于实帧像素变化自动认可动态覆盖，严禁为了凑运镜覆盖率硬加无意义慢缩放。
+- **自由画布反 PPT 引擎原语（零模板、100% 确定性，对齐 13 支对标片）**：
+  - **精工四曲线与字宽自适应**：默认使用无过冲平滑落定 `KC.settle(t, delay, dur)`、对象搬移 `KC.glide`、章节擦出 `KC.wipe`、镜头推拉 `KC.cameraEase`，字号用 `KC.fitFontSize(text, maxW, maxPx, minPx)` 防裁切；三套画风基础契约 `ctx.presetContract("editorial_bw" | "midnight_ui" | "swiss_kinetic")`。
+  - **十大对标级注意力组件**：
+    1. `ctx.directedCamera(stops)`（只为看清细节才推近，停稳期 100% 静止，严禁无目标慢放大）；
+    2. `ctx.spotlight({ rects, amount: 0.62 })`（像素级圆角挖空局部压暗聚光，替代模糊白雾与发光框）；
+    3. `ctx.handoff(node, { enter, exit })` + `ctx.reflow(progress)`（跨幕与舞台内空间重排，保证旧字退净零叠字）；
+    4. `ctx.materialVerdict({ material, verdict, progress })`（材料失焦退后→前景结论大字/白卡立住）；
+    5. `ctx.strikeFlip({ mode: "strike" | "flip3d", ... })`（红线一笔划穿痛点 / 3D 翻牌破立）；
+    6. `ctx.realUIStage({ kind: "mac_dark" | "mac_light" | "phone_dark", cursor, ... })`（高保真设备窗+真光标点击）；
+    7. `ctx.persistentLoopBar(items, activeIdx, { variant: "top_rail" | "checklist" | "corner_badge" })`（跨幕未闭合悬念条）；
+    8. `ctx.montageGridDive(tiles, opts)`（0.35s 蒙太奇锁中字→九宫格炸开→镜头钻入单格）；
+    9. `ctx.kineticHeadline({ variant: "impact" | "light_slit" | "pill_slam", text, accentText })`（100–180px 海报字阶与光缝破黑）；
+    10. `ctx.pullOut3D(content, { progress, hud })`（2D 界面破壁拉远进 3D 空间）。
+  - `ctx.cue("check2")` 自动沿用画面稿 `duration`（勿硬编码秒长覆盖）；跨幕共享同一动作进度用 `ctx.beat("s02", "check2")`；跨幕共享同一透明道具在首幕登记 `data.props.lens`，接续幕写 `prop_refs: ["s01/lens"]` 并用 `ctx.prop("s01", "lens")` 取址。
+- **每幕四拍结构铁律 + 防劣质四道铁闸**：
+  - 每幕必须走 **“建立 → 唯一核心变化（卡词）→ 停稳阅读窗（≥ 0.6s 纹丝不动）→ 视线交接”** 四拍；`camera_motion` 默认 `"none"`，引擎已禁用 `dolly_drift`、`settle_push` 与无目标全屏 `push_in`；
+  - `preflight --strict` 与 `make_video.py accept <proj> --strict` 自动执行**防劣质四道铁闸**（静态扫雷 + Chrome DOM 叠字/页眉/小作文体检 + 4fps OpenCV 光流运动法医 + 独立盲审官 6 维一票否决），任一铁闸未过直接阻断 `render`！
 - **动态预审与静态 PPT 拦截**：
   - `preflight` 会自动在开场与主动作的 `OPEN / BEFORE / ACTION / AFTER / HOOK` 抽帧，并在接触表每格底部直接标出实测像素变化 `d=xx.x%`（薄荷绿）或 `STATIC 0.0%!`（亮红），同时写入 `output/motion_audit.json`；若开场或主动作幕实测像素变化 `< 0.5%`，`attention_motion_alive` 硬门禁会直接阻断 `preflight --strict`！
   - 重点转折用 `make_video.py preflight projects/<name> --motion-at 3.5` 抽看至多 3 秒原声动态短片，确认无抢跑、节奏贴词后再进画后声音精修（`sound brief` / `sound polish`）。

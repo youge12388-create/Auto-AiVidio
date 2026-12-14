@@ -173,8 +173,20 @@ class AntiReuseAndCameraMotionTests(unittest.TestCase):
             root = Path(td)
             img1 = _write_img(root / "assets" / "own" / "a.jpg", (90, 90, 90))
             img2 = _write_img(root / "assets" / "own" / "b.jpg", (110, 110, 110))
-            sb = {
+            # 默认关闭无目标自动画框呼吸缩放（只有显式 auto_camera_motion=True 时才开启）
+            sb_default = {
                 "meta": {"aspect": "16:9", "width": 1920, "height": 1080, "no_presenter": True},
+                "media_clips": [
+                    {"id": "c1", "src": str(img1), "media_type": "image", "source": "own", "layout": "framed_center", "area": 0.30, "start": 0.0, "end": 3.0},
+                ],
+                "scenes": [],
+            }
+            norm_def = normalize_media_clips(root, sb_default, duration=3.0, canvas_w=1920, canvas_h=1080)
+            self.assertEqual(len(norm_def[0]["keys"]), 1)
+
+            # 显式开启 auto_camera_motion=True 时，仍支持交替推拉与 box_keys=[] 豁免
+            sb = {
+                "meta": {"aspect": "16:9", "width": 1920, "height": 1080, "no_presenter": True, "auto_camera_motion": True},
                 "media_clips": [
                     {"id": "c1", "src": str(img1), "media_type": "image", "source": "own", "layout": "framed_center", "area": 0.30, "start": 0.0, "end": 3.0},
                     {"id": "c2", "src": str(img2), "media_type": "image", "source": "own", "layout": "framed_left", "area": 0.30, "start": 3.0, "end": 6.0},
@@ -195,7 +207,7 @@ class AntiReuseAndCameraMotionTests(unittest.TestCase):
             self.assertGreater(w0_end, w0_start)
             self.assertLess(w1_end, w1_start)
 
-            # QA camera_motion_coverage warns when static, passes when camera_motion set
+            # QA camera_motion_coverage warns when static, passes when purposeful directed/keyframes camera_motion set
             proj_static = _make_minimal_project(root, "p_static", {
                 "meta": {"aspect": "16:9", "no_presenter": True},
                 "scenes": [
@@ -209,8 +221,8 @@ class AntiReuseAndCameraMotionTests(unittest.TestCase):
             proj_dyn = _make_minimal_project(root, "p_dyn", {
                 "meta": {"aspect": "16:9", "no_presenter": True},
                 "scenes": [
-                    {"start": 0.0, "end": 2.0, "theme": "dark", "template": "kinetic_hero", "camera_motion": "push_in", "data": {}},
-                    {"start": 2.0, "end": 4.0, "theme": "light", "template": "pipeline", "camera_motion": "pull_out", "data": {}},
+                    {"start": 0.0, "end": 2.0, "theme": "dark", "template": "kinetic_hero", "camera_motion": {"kind": "directed", "stops": [{"t": 0, "zoom": 1.0}, {"t": 0.5, "focusX": 0.5, "focusY": 0.45, "zoom": 1.25}]}, "data": {}},
+                    {"start": 2.0, "end": 4.0, "theme": "light", "template": "pipeline", "camera_motion": {"kind": "pull_reveal", "from": 1.12, "to": 0.96}, "data": {}},
                 ],
             })
             rep_d = run_qa_audit(proj_dyn, mode="plan", broll_ledger_path=root / "b.json", primitive_ledger_path=root / "p.json", library_dir=root / "lib")
@@ -239,8 +251,8 @@ class AntiReuseAndCameraMotionTests(unittest.TestCase):
                 sb = {
                     "meta": {"aspect": "16:9", "width": 1280, "height": 720},
                     "scenes": [
-                        {"id": "s1", "renderer": "cam_test_scene", "start": 0.0, "end": 3.0, "camera_motion": "push_in", "data": {"title": "Push"}},
-                        {"id": "s2", "renderer": "cam_test_scene", "start": 3.0, "end": 6.0, "camera_motion": "pull_out", "data": {"title": "Pull"}},
+                        {"id": "s1", "renderer": "cam_test_scene", "start": 0.0, "end": 3.0, "camera_motion": {"kind": "directed", "stops": [{"t": 0.0, "zoom": 1.0}, {"t": 0.4, "moveDur": 0.6, "focusX": 0.5, "focusY": 0.5, "zoom": 1.24}]}, "data": {"title": "Directed Push"}},
+                        {"id": "s2", "renderer": "cam_test_scene", "start": 3.0, "end": 6.0, "camera_motion": {"kind": "pull_reveal", "from": 1.18, "to": 0.94}, "data": {"title": "Pull Reveal"}},
                     ],
                 }
                 page.evaluate("sb => window.loadStoryboard(sb)", sb)

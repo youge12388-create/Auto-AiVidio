@@ -23,6 +23,7 @@ from typing import Any
 import cv2
 import numpy as np
 
+from .acceptance_gate import run_gate1_static_code_audit
 from .audio import _measure_mono_voice_stats, _read_audio_stereo_f32, build_sfx_events, resolve_bgm_plan
 from .camera import normalize_camera_track
 from .compose import (
@@ -1217,11 +1218,22 @@ def run_qa_audit(
     else:
         checks.append(_check_item("camera_flicker", "camera", "pass", "机位切换无异常闪现"))
 
-    # 镜头推进/拉远/多关键帧运镜覆盖率检测（避免全片沦为静态贴图 PPT）
+    # 镜头推进/拉远/多关键帧运镜与实测演进覆盖率检测（严禁奖励无目标的 dolly_drift / settle_push 伪动态）
     active_motion_modes = {
-        "push_in", "pull_out", "settle_push", "macro_focus",
-        "pan_push", "pan_zoom", "keyframes", "pull_reveal", "dolly_drift",
+        "directed", "pan_push", "pan_zoom", "keyframes", "pull_reveal",
     }
+    legacy_targeted_modes = {"push_in", "pull_out", "macro_focus"}
+    # 同步执行铁闸 1 代码静态扫雷，防止伪动态/飘忽特效混过 plan QA
+    gate1_res = run_gate1_static_code_audit(proj, storyboard)
+    metrics["anti_slop_gate1"] = {
+        "status": gate1_res["status"],
+        "fail_count": gate1_res["fail_count"],
+        "warn_count": gate1_res["warn_count"],
+    }
+    for g1c in gate1_res["checks"]:
+        if g1c["severity"] in ("fail", "warn"):
+            checks.append(_check_item(g1c["id"], "anti_slop", g1c["severity"], g1c["detail"], g1c.get("fix_hint", "")))
+
     motion_audit_path = proj / "output" / "motion_audit.json"
     motion_audit: dict[str, Any] | None = None
     sb_file = proj / "storyboard.json"
@@ -1257,7 +1269,15 @@ def run_qa_audit(
         s_data = sc.get("data") if isinstance(sc.get("data"), dict) else {}
         cm_raw = sc.get("camera_motion")
         cm_kind = str(cm_raw.get("kind") if isinstance(cm_raw, dict) else (cm_raw or "")).strip().lower()
-        has_cam = cm_kind in active_motion_modes or (isinstance(cm_raw, dict) and bool(cm_raw.get("stops")))
+        has_targeted_legacy = cm_kind in legacy_targeted_modes and isinstance(cm_raw, dict) and (
+            isinstance(cm_raw.get("focus"), (list, tuple)) or isinstance(cm_raw.get("target"), (list, tuple))
+        )
+        has_cam = (
+            cm_kind in active_motion_modes
+            or has_targeted_legacy
+            or (isinstance(cm_raw, dict) and bool(cm_raw.get("stops")))
+            or bool(sc.get("has_directed_camera"))
+        )
         if not has_cam and str(sc.get("id") or "") in verified_moving_ids:
             has_cam = True
         if not has_cam:
@@ -2266,14 +2286,20 @@ def generate_contact_sheet(
         cv2.putText(sheet_img, label[:max_lbl], (x0 + 4, y0 + header_h - 9), cv2.FONT_HERSHEY_SIMPLEX, font_scale, (240, 240, 240), 1, cv2.LINE_AA)
         sheet_img[y0 + header_h : y0 + header_h + tile_h, x0 : x0 + tile_w] = thumb
 
-        # B-6：每格下方标注 layout / 人物 + 实测帧间像素变化徽章（一眼分辨真动效 vs 静态 PPT）
+        # B-6：每格下方标注 layout / 人物 + 实测帧间像素变化徽章（区分“正常停稳阅读窗 HOLD”与真静止 PPT）
         media_info = slot["media_tags"][0].split(":")[0] if slot["media_tags"] else "canvas/1.00x"
         delta_tag = ""
         foot_color = (182, 194, 212)
         if change_ratio is not None:
+            sc_idx_cur = slot.get("scene_index")
+            sc_max_so_far = float((scene_motion_stats.get(sc_idx_cur) or {}).get("max_change_ratio", 0.0)) if sc_idx_cur is not None else 0.0
             if change_ratio < 0.005:
-                delta_tag = f" | STATIC {change_ratio:.1%}!"
-                foot_color = (90, 95, 255)  # BGR 亮红警示
+                if sc_max_so_far >= 0.015:
+                    delta_tag = f" | HOLD {change_ratio:.1%}"
+                    foot_color = (145, 225, 195)  # 正常停稳阅读窗，不误伤！
+                else:
+                    delta_tag = f" | STATIC {change_ratio:.1%}!"
+                    foot_color = (90, 95, 255)  # BGR 亮红警示
             else:
                 delta_tag = f" | d={change_ratio:.1%}"
                 foot_color = (150, 240, 175)  # BGR 薄荷绿通过
