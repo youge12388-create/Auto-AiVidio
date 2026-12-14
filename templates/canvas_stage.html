@@ -284,6 +284,10 @@
         prop: KC.prop,
         camera: (stops) => KC.evalCamera(stops, localT),
         directedCamera: (stops, opts) => KC.directedCamera(stops, localT, opts),
+        cursorFocusZoom: (content, opts) => KC.cursorFocusZoom(content, localT, opts),
+        uiCardPullout: (opts) => KC.uiCardPullout(opts),
+        uiCleanCloseup: (opts, ...children) => KC.uiCleanCloseup(opts, ...children),
+        uiSpotlightCrop: (opts) => KC.uiSpotlightCrop(opts),
         cameraFrame: KC.cameraFrame,
         parallax: KC.parallaxLayer,
         reflow: KC.reflowSplit,
@@ -743,6 +747,70 @@
     const subjectAreaRatio = Math.round(((subjW * subjH) / stageArea) * 1000) / 1000;
     const usingYaheiFallback = textBoxes.some((b) => /Microsoft YaHei|SimHei|SimSun/i.test(b.family) && !/KouboSans|KouboDisplay|KouboMono|KouboKai|MiSans/i.test(b.family));
 
+    // 4. 横屏界面聚焦可读性与手机缩略图体检（四招聚焦模式识别 + 拦截无聚焦缩小宽屏截图）
+    const uiFocusModes = new Set();
+    let maxFocusZoom = 1.0;
+    const focusNodes = root.querySelectorAll("[data-koubo-ui-focus], [data-koubo-cursor-zoom='1']");
+    for (const fn of focusNodes) {
+      const vs = isNodeVisible(fn);
+      if (!vs.vis) continue;
+      const mode = String(fn.dataset.kouboUiFocus || (fn.dataset.kouboCursorZoom === "1" ? "cursor_zoom" : "")).trim();
+      if (mode) uiFocusModes.add(mode);
+      const zVal = parseFloat(fn.dataset.kouboFocusZoom || fn.dataset.zoom || "1");
+      if (Number.isFinite(zVal) && zVal > maxFocusZoom) maxFocusZoom = zVal;
+    }
+
+    const rawUnfocusedUiImgs = [];
+    const uiImgNameRe = /(?:^|\/)(?:receipts\/|.*(?:ui|doc|pricing|menu|screen|dashboard|official_home|webpage|credits|panel|table|setting))/i;
+    const allImgs = root.querySelectorAll("img");
+    for (const im of allImgs) {
+      if (im.closest && (im.closest("[data-koubo-bg-deco='1']") || im.closest("[data-koubo-ui-backdrop='1']"))) continue;
+      const vs = isNodeVisible(im);
+      if (!vs.vis) continue;
+      const natW = Number(im.naturalWidth || 0);
+      const natH = Number(im.naturalHeight || 0);
+      if (natW < 420 || natH < 180) continue;
+      const srcStr = String(im.getAttribute("src") || im.currentSrc || "");
+      const isExplicitUi = im.dataset.kouboUiScreen === "1" || Boolean(im.closest && im.closest("[data-koubo-ui-screen='1']"));
+      const isUiImg = isExplicitUi || uiImgNameRe.test(srcStr);
+      if (!isUiImg) continue;
+
+      const r = im.getBoundingClientRect();
+      if (r.width < 24 || r.height < 24) continue;
+      const scaleRatio = r.width / Math.max(1, natW);
+      const focusHost = im.closest ? im.closest("[data-koubo-ui-focus], [data-koubo-cursor-zoom='1']") : null;
+      const hostMode = focusHost ? String(focusHost.dataset.kouboUiFocus || (focusHost.dataset.kouboCursorZoom === "1" ? "cursor_zoom" : "")) : "";
+      const hostZoom = focusHost ? (parseFloat(focusHost.dataset.kouboFocusZoom || focusHost.dataset.zoom || "1") || 1.0) : 1.0;
+
+      // 判定是否为“宽屏/密字界面被缩小塞在框里，且未启用四招有效聚焦”
+      let unfocused = false;
+      if (!focusHost) {
+        if (natW >= 1800 && scaleRatio < 0.85) {
+          unfocused = true;
+        } else if (natW >= 900 && scaleRatio < 0.78) {
+          unfocused = true;
+        } else if (natW >= 480 && natW < 900 && r.width < sw * 0.42) {
+          unfocused = true;
+        }
+      } else if (hostMode === "cursor_zoom" && hostZoom < 1.32 && natW >= 900 && scaleRatio < 0.78) {
+        unfocused = true;
+      }
+
+      if (unfocused) {
+        const fname = srcStr.split("/").pop().split("?")[0] || "ui_image";
+        rawUnfocusedUiImgs.push({
+          src: fname.slice(0, 48),
+          natW: Math.round(natW),
+          natH: Math.round(natH),
+          renW: Math.round(r.width),
+          renH: Math.round(r.height),
+          scaleRatio: Math.round(scaleRatio * 100) / 100,
+          hostMode: hostMode || "none",
+          hostZoom: Math.round(hostZoom * 100) / 100,
+        });
+      }
+    }
+
     return {
       ok: true,
       text_count: textBoxes.length,
@@ -760,6 +828,11 @@
       clipped_texts: clippedTexts.slice(0, 6),
       loaded_fonts: Array.from(new Set(loadedFonts)),
       yahei_fallback: usingYaheiFallback,
+      ui_focus: {
+        modes: Array.from(uiFocusModes),
+        max_zoom: Math.round(maxFocusZoom * 100) / 100,
+        raw_unfocused_ui_imgs: rawUnfocusedUiImgs.slice(0, 6),
+      },
     };
   };
 

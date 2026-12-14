@@ -461,6 +461,9 @@ def validate_visual_script(
     non_no_edit_count = 0
     filled_attention_count = 0
     schema_has_attention = any("attention" in s for s in shots)
+    valid_ui_focus = {"", "none", "cursor_zoom", "card_pullout", "clean_closeup", "spotlight_crop"}
+    ui_focus_seq: list[tuple[str, str]] = []
+    planned_real_video_shots = 0
     for idx, sh in enumerate(shots, start=1):
         sid = str(sh.get("id") or f"s{idx:02d}")
         if sid in seen_ids:
@@ -535,6 +538,18 @@ def validate_visual_script(
         is_no_edit = bool(sh.get("no_edit"))
         if not is_no_edit:
             non_no_edit_count += 1
+        # 校验单幕横屏界面聚焦招式声明与实拍规划统计
+        u_mode = str(sh.get("ui_focus_mode") or "").strip().lower()
+        if u_mode not in valid_ui_focus:
+            errors.append(f"{sid}: 无效 ui_focus_mode={u_mode!r}（仅支持 cursor_zoom / card_pullout / clean_closeup / spotlight_crop / none）")
+        elif u_mode and u_mode != "none":
+            ui_focus_seq.append((sid, u_mode))
+        for nd in (sh.get("asset_needs") or []):
+            if isinstance(nd, dict):
+                ndk = str(nd.get("kind") or "").strip().lower()
+                if ndk in ("broll_video", "real_broll", "own_video", "screen_recording", "video_broll", "broll"):
+                    planned_real_video_shots += 1
+                    break
         if att and not isinstance(att, dict):
             errors.append(f"{sid}: attention 应为对象")
         elif any(att.values()):
@@ -568,6 +583,27 @@ def validate_visual_script(
 
     if shots and total_lex_refs == 0:
         errors.append("全片未引用任何专业视觉黑话（请先用 lexicon search/suggest 挑选并填入 lexicon_refs）")
+
+    # 策划阶段即拦截连续重复 cursor_zoom（防矫枉过正）
+    consec_ui = [f"{a}→{b}" for (a, ma), (b, mb) in zip(ui_focus_seq, ui_focus_seq[1:]) if ma == "cursor_zoom" and mb == "cursor_zoom"]
+    if consec_ui:
+        errors.append(f"画面稿中相邻界面幕连续使用 cursor_zoom（{', '.join(consec_ui[:4])}），请穿插 card_pullout / clean_closeup / spotlight_crop 防止变焦疲劳")
+
+    # 策划阶段提前预警实拍空镜规划缺口（未获用户显式豁免时，绝不静默跳过实拍）
+    vs_meta = script_data.get("meta") if isinstance(script_data.get("meta"), dict) else {}
+    bw = vs_meta.get("broll_waiver") if isinstance(vs_meta.get("broll_waiver"), dict) else {}
+    has_waiver = bool(bw.get("approved_by_user") is True and len(str(bw.get("reason") or "").strip()) >= 6)
+    if duration >= 25.0 and not has_waiver:
+        min_planned_vid = 4 if duration >= 50.0 else 2
+        has_media_clips_vids = False
+        if isinstance(storyboard, dict):
+            v_clips = [c for c in (storyboard.get("media_clips") or []) if isinstance(c, dict) and str(c.get("src") or "").lower().endswith((".mp4", ".mov", ".mkv", ".webm"))]
+            if len(v_clips) >= min_planned_vid:
+                has_media_clips_vids = True
+        if planned_real_video_shots < min_planned_vid and not has_media_clips_vids:
+            warnings.append(
+                f"当前画面稿仅规划了 {planned_real_video_shots} 幕实拍视频空镜（{duration:.0f}s 建议 >= {min_planned_vid} 幕且空窗 <= 20s）；若缺贴题实拍素材请提前向用户预警，禁止借口纯 3D 跳过或塞入无关老空镜"
+            )
 
     return {
         "ok": len(errors) == 0,
@@ -966,6 +1002,8 @@ def compile_visual_script(
                 base["prop_refs"] = list(sh["prop_refs"])
             if sh.get("camera_motion"):
                 base["camera_motion"] = sh["camera_motion"]
+            if sh.get("ui_focus_mode"):
+                base["ui_focus_mode"] = str(sh["ui_focus_mode"]).strip().lower()
             if not validation["ok"]:
                 base["_needs_polish"] = True
             else:

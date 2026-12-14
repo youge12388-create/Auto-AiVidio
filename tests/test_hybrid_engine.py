@@ -1160,7 +1160,9 @@ class HybridEngineTest(unittest.TestCase):
         own_dir = self.proj / "assets" / "own"
         own_dir.mkdir(parents=True, exist_ok=True)
         own_vid = own_dir / "实机演示_01.mp4"
-        _make_test_video(own_vid, dur=8.0, w=640, h=360, with_audio=False)
+        _make_test_video(own_vid, dur=6.0, w=640, h=360, with_audio=False)
+        own_vid2 = own_dir / "实机演示_02.mp4"
+        _make_test_video(own_vid2, dur=5.5, w=640, h=360, with_audio=False)
         own_img = own_dir / "核心界面截图.jpg"
         Image.new("RGB", (1280, 720), (40, 60, 120)).save(own_img, quality=90)
 
@@ -1242,7 +1244,7 @@ class HybridEngineTest(unittest.TestCase):
         self.assertGreater(len(ver_verbose.stdout), len(pre_proc.stdout))
 
         as_res = generate_assets_sheet(self.proj)
-        self.assertEqual(as_res["count"], 2)
+        self.assertEqual(as_res["count"], 3)
 
     def test_tts_module_helpers_and_studio_clean_voice_mastering(self) -> None:
         """验证豆包 Seed Audio 配音工具函数、分镜字符级时间轴重映射与纯净干声自动免降噪路径。"""
@@ -1428,9 +1430,7 @@ class HybridEngineTest(unittest.TestCase):
         self.assertEqual(by_h["pure_code_ratio"]["severity"], "fail")
         self.assertEqual(by_h["broll_presence"]["severity"], "fail")
 
-        # 2) 切换为 cinema_3d（无任何 B-roll、100% 纯代码、且未显式声明 no_presenter）：
-        #    豁免 pure_code_ratio / real_video_broll_ratio / broll_presence / person_presence；
-        #    未配运镜时 camera_motion_coverage 仍应准确告警
+        # 2) 未获用户显式实拍豁免时，即使切换为 cinema_3d 也严禁借口零实拍绕过硬红线！
         sb_3d = {
             "meta": {"width": 1920, "height": 1080, "production_mode": "cinema_3d"},
             "person": [{"t": 0.0, "mode": "hidden"}],
@@ -1441,11 +1441,30 @@ class HybridEngineTest(unittest.TestCase):
             "media_clips": [],
         }
         (self.proj / "storyboard.json").write_text(json.dumps(sb_3d), encoding="utf-8")
+        rep_3d_blocked = qa.run_qa_audit(self.proj, mode="plan", strict=False)
+        by_3d_b = {c["id"]: c for c in rep_3d_blocked["checks"]}
+        self.assertEqual(rep_3d_blocked["metrics"]["production_mode"], "cinema_3d")
+        self.assertFalse(rep_3d_blocked["metrics"]["broll_waived"])
+        self.assertEqual(by_3d_b["pure_code_ratio"]["severity"], "fail")
+        self.assertEqual(by_3d_b["real_video_broll_ratio"]["severity"], "fail")
+        self.assertEqual(by_3d_b["broll_segment_count"]["severity"], "fail")
+        self.assertEqual(by_3d_b["broll_max_drought_gap"]["severity"], "fail")
+        self.assertEqual(by_3d_b["broll_presence"]["severity"], "fail")
+
+        # 2b) 仅当用户显式批准实拍豁免（meta.broll_waiver.approved_by_user=True + >=6字理由）时才允许零实拍，
+        #     且未配运镜时 camera_motion_coverage 仍准确告警
+        sb_3d["meta"]["broll_waiver"] = {
+            "approved_by_user": True,
+            "reason": "用户明确指定本片制作纯3D概念发布会短片",
+        }
+        (self.proj / "storyboard.json").write_text(json.dumps(sb_3d), encoding="utf-8")
         rep_3d = qa.run_qa_audit(self.proj, mode="plan", strict=False)
         by_3d = {c["id"]: c for c in rep_3d["checks"]}
-        self.assertEqual(rep_3d["metrics"]["production_mode"], "cinema_3d")
+        self.assertTrue(rep_3d["metrics"]["broll_waived"])
         self.assertEqual(by_3d["pure_code_ratio"]["severity"], "pass")
         self.assertEqual(by_3d["real_video_broll_ratio"]["severity"], "pass")
+        self.assertEqual(by_3d["broll_segment_count"]["severity"], "pass")
+        self.assertEqual(by_3d["broll_max_drought_gap"]["severity"], "pass")
         self.assertEqual(by_3d["broll_presence"]["severity"], "pass")
         self.assertEqual(by_3d["person_presence"]["severity"], "pass")
         self.assertEqual(by_3d["camera_motion_coverage"]["severity"], "warn")

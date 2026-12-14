@@ -323,6 +323,103 @@ def _person_kf_at(person_kfs: list[dict[str, Any]], t: float) -> dict[str, Any]:
     return cur
 
 
+def _resolve_broll_waiver(meta: dict[str, Any]) -> tuple[bool, str]:
+    """仅当用户显式批准实拍豁免（meta.broll_waiver.approved_by_user=True 且附 >=6 字明确理由）时允许放行零实拍。"""
+    waiver = meta.get("broll_waiver")
+    if not isinstance(waiver, dict):
+        return False, ""
+    if waiver.get("approved_by_user") is not True:
+        return False, ""
+    reason = str(waiver.get("reason") or "").strip()
+    if len(reason) < 6:
+        return False, ""
+    return True, reason
+
+
+def compute_broll_distribution_metrics(
+    norm_clips: list[dict[str, Any]],
+    person_kfs: list[dict[str, Any]],
+    *,
+    has_presenter: bool,
+    duration: float,
+) -> dict[str, Any]:
+    """统计实拍视频空镜独立段数、源视频数与最长无实拍空窗期（防止扎堆偷懒或借口零实拍）。"""
+    dur = max(0.1, float(duration or 0.0))
+    real_vid_clips = sorted(
+        [
+            c
+            for c in norm_clips
+            if c.get("actual_kind") == "video"
+            and (
+                c.get("layout") == "full"
+                or c.get("layout") in AMBIENT_LAYOUTS
+                or float(c.get("area_ratio", 0.34)) >= 0.12
+            )
+            and float(c.get("end", 0.0)) > float(c.get("start", 0.0)) + 0.15
+        ],
+        key=lambda c: (float(c["start"]), float(c["end"])),
+    )
+
+    # 合并紧邻切开的同源视频片（避免把 1 段视频硬切 4 刀刷段数）；不同源文件或间隔 > 0.35s 记为独立段
+    merged_vid_segs: list[dict[str, Any]] = []
+    for c in real_vid_clips:
+        st = max(0.0, float(c["start"]))
+        ed = min(dur, float(c["end"]))
+        src = str(c.get("src_raw") or "")
+        if (
+            merged_vid_segs
+            and merged_vid_segs[-1]["src"] == src
+            and st <= merged_vid_segs[-1]["end"] + 0.35
+        ):
+            merged_vid_segs[-1]["end"] = max(merged_vid_segs[-1]["end"], ed)
+        else:
+            merged_vid_segs.append({"start": st, "end": ed, "src": src})
+
+    unique_video_srcs = {s["src"] for s in merged_vid_segs if s["src"]}
+
+    # 合并所有“真实世界视觉存在”区间（真视频 B-roll + 真人可见片段）以测算最大实拍空窗期
+    real_intervals: list[tuple[float, float]] = [(s["start"], s["end"]) for s in merged_vid_segs]
+    if has_presenter and person_kfs:
+        for i, kf in enumerate(person_kfs):
+            if str(kf.get("mode", "full")) == "hidden":
+                continue
+            t0 = max(0.0, float(kf.get("t", 0.0)))
+            t1 = min(dur, float(person_kfs[i + 1].get("t", dur)) if i + 1 < len(person_kfs) else dur)
+            if t1 > t0 + 0.15:
+                real_intervals.append((t0, t1))
+
+    real_intervals.sort()
+    union_iv: list[list[float]] = []
+    for a, b in real_intervals:
+        if union_iv and a <= union_iv[-1][1] + 0.05:
+            union_iv[-1][1] = max(union_iv[-1][1], b)
+        else:
+            union_iv.append([a, b])
+
+    max_drought = 0.0
+    drought_span = (0.0, 0.0)
+    cursor = 0.0
+    for a, b in union_iv:
+        gap = max(0.0, a - cursor)
+        if gap > max_drought:
+            max_drought = gap
+            drought_span = (round(cursor, 2), round(a, 2))
+        cursor = max(cursor, b)
+    tail_gap = max(0.0, dur - cursor)
+    if tail_gap > max_drought:
+        max_drought = tail_gap
+        drought_span = (round(cursor, 2), round(dur, 2))
+
+    opening_real_sec = round(union_iv[0][0], 2) if union_iv else None
+    return {
+        "real_video_segment_count": len(merged_vid_segs),
+        "real_video_unique_sources": len(unique_video_srcs),
+        "max_real_drought_sec": round(max_drought, 2),
+        "max_real_drought_span": list(drought_span),
+        "opening_real_sec": opening_real_sec,
+    }
+
+
 def compute_visual_mix_metrics(
     proj: Path,
     storyboard: dict[str, Any],
@@ -601,6 +698,7 @@ def run_qa_audit(
     meta = storyboard.get("meta") or {}
     production_mode = str(meta.get("production_mode") or "hybrid_talking_head").strip().lower() or "hybrid_talking_head"
     is_pure_motion = production_mode in PURE_MOTION_PRODUCTION_MODES
+    broll_waived, broll_waiver_reason = _resolve_broll_waiver(meta)
     cw, ch, is_portrait = resolve_canvas_size(meta)
     topbar_h = int(meta.get("topbar_height", TOP_BAR_HEIGHT))
     face = load_project_face(proj, storyboard)
@@ -617,6 +715,20 @@ def run_qa_audit(
     )
     ledger = build_footage_ledger(proj, write=True)
     visual_mix = compute_visual_mix_metrics(proj, storyboard, duration, norm_clips)
+    has_presenter_top = (not bool(meta.get("no_presenter", False))) and (
+        bool(storyboard.get("person")) or (proj / "cut.mp4").is_file()
+    )
+    person_kfs_top = (
+        sorted(storyboard.get("person") or [{"t": 0.0, "mode": "full"}], key=lambda x: float(x.get("t", 0.0)))
+        if has_presenter_top
+        else [{"t": 0.0, "mode": "hidden"}]
+    )
+    broll_dist = compute_broll_distribution_metrics(
+        norm_clips,
+        person_kfs_top,
+        has_presenter=has_presenter_top,
+        duration=duration,
+    )
     video_env = has_video_sources_ready(
         exclude_project=proj.name,
         ledger_path=broll_ledger_path,
@@ -627,6 +739,9 @@ def run_qa_audit(
         "project": proj.name,
         "mode": mode,
         "production_mode": production_mode,
+        "broll_waived": broll_waived,
+        "broll_waiver_reason": broll_waiver_reason,
+        "broll_distribution": broll_dist,
         "cut_duration": round(duration, 3),
         "canvas": {"width": cw, "height": ch, "portrait": is_portrait},
         "stage_html": str(stage_html),
@@ -809,20 +924,30 @@ def run_qa_audit(
 
     if missing_broll:
         checks.append(_check_item("broll_missing", "broll", "fail", f"分镜引用的 B-roll/媒体轨文件缺失: {missing_broll[:3]}"))
-    elif is_pure_motion:
+    elif broll_waived:
         checks.append(_check_item(
             "broll_presence",
             "broll",
             "pass",
-            f"纯动效/3D 片型（{production_mode}）免除强制 B-roll 数量门槛（当前引用 {used_unique} 份素材）",
+            f"已获用户显式实拍豁免（{broll_waiver_reason}），放行当前素材数 {used_unique} 份",
         ))
-    elif duration >= 60.0 and used_unique < 2:
+    elif duration >= 50.0 and used_unique < 4:
+        waiver_tip = "（禁止借口 pure_motion/cinema_3d 跳过实拍，除非用户明确同意并写入 meta.broll_waiver）" if is_pure_motion else ""
         checks.append(_check_item(
             "broll_presence",
             "broll",
             "fail",
-            f"分镜实际仅引用 {used_unique} 份去重后的独立 B-roll 图像/视频素材（门槛 >= 2 份）",
-            "通过 stock / capture / 本地素材池引入贴合台词的独立真实素材并接入 media_clips",
+            f"分镜实际仅引用 {used_unique} 份去重独立真实素材（{duration:.0f}s 长片硬门槛 >= 4 份）{waiver_tip}",
+            "通过自有实拍、贴题高清空镜视频或 2× 真实证据补足；若缺贴题实拍请立刻向用户预警，禁止塞入无关旧素材",
+        ))
+    elif duration >= 25.0 and used_unique < 2:
+        waiver_tip = "（禁止借口 pure_motion/cinema_3d 跳过实拍，除非用户明确同意并写入 meta.broll_waiver）" if is_pure_motion else ""
+        checks.append(_check_item(
+            "broll_presence",
+            "broll",
+            "fail",
+            f"分镜实际仅引用 {used_unique} 份去重独立真实素材（{duration:.0f}s 视频硬门槛 >= 2 份）{waiver_tip}",
+            "引入贴题高清实拍空镜并接入 media_clips；素材不足时先向用户预警",
         ))
     else:
         checks.append(_check_item(
@@ -1065,35 +1190,42 @@ def run_qa_audit(
     else:
         checks.append(_check_item("broll_clip_duration", "broll", "pass", "B-roll 片段时长与高光裁切安全，无静止尾帧风险"))
 
-    # --- 3. 四类画面混合制占比门禁（按 production_mode 分级：混剪保底真实影像，纯动效/3D 允许 100% 原创代码画面） ---
+    # --- 3. 实拍空镜三道硬红线（占比 + 段数 + 最大空窗期）与四类画面混合制占比门禁 ---
+    # 严防绕过：不再允许 AI 靠切换 production_mode=cinema_3d/pure_motion 静默免除实拍空镜；
+    # 只有用户显式批准 meta.broll_waiver(approved_by_user=True, reason>=6字) 时方可豁免。
     pure_r = visual_mix["pure_code_ratio"]
     real_vid_r = visual_mix["real_video_ratio"]
     photo_r = visual_mix["photo_or_receipt_ratio"]
     person_r = visual_mix["person_talking_ratio"]
     mix_desc = f"真人 {person_r:.0%} / 真视频B-roll {real_vid_r:.0%} / 摄影与证据 {photo_r:.0%} / 纯代码 {pure_r:.0%}"
+    vid_segs = int(broll_dist["real_video_segment_count"])
+    max_drought = float(broll_dist["max_real_drought_sec"])
+    d_span = broll_dist["max_real_drought_span"]
 
-    if is_pure_motion:
+    if broll_waived:
         checks.append(_check_item(
             "pure_code_ratio",
             "visual_mix",
             "pass",
-            f"纯动效/3D 片型（{production_mode}）免除纯代码占比上限（当前纯代码 {pure_r:.0%}，转由动态实帧与运镜覆盖率门禁把关）",
+            f"已获用户显式实拍豁免（{broll_waiver_reason}），放行当前纯代码占比 {pure_r:.0%}",
         ))
     elif duration >= 60.0 and pure_r > 0.55:
+        waiver_note = "；严禁借口 pure_motion/cinema_3d 跳过实拍" if is_pure_motion else ""
         checks.append(_check_item(
             "pure_code_ratio",
             "visual_mix",
             "fail",
-            f"纯代码画面占比高达 {pure_r:.0%}（长片硬上限 55%，真实影像仅 {visual_mix['real_visual_ratio']:.0%}）；构成: {mix_desc}",
-            "按 4 类语义路由将实体与证据段落替换为真实视频 B-roll、摄影图或网页证据截图",
+            f"纯代码画面占比高达 {pure_r:.0%}（长片硬上限 55%，真实影像仅 {visual_mix['real_visual_ratio']:.0%}）；构成: {mix_desc}{waiver_note}",
+            "补入贴题真实视频 B-roll、自有实拍或聚焦版真实界面证据（仅用户明确要求纯 3D 时可设 meta.broll_waiver）",
         ))
     elif 20.0 <= duration < 60.0 and pure_r > 0.60:
+        waiver_note = "；严禁借口 pure_motion/cinema_3d 跳过实拍" if is_pure_motion else ""
         checks.append(_check_item(
             "pure_code_ratio",
             "visual_mix",
             "fail",
-            f"短片纯代码画面占比高达 {pure_r:.0%}（短片硬上限 60%，真实影像仅 {visual_mix['real_visual_ratio']:.0%}）；构成: {mix_desc}",
-            "补入真人出镜段、自有实机录屏或真实动态 B-roll，避免 30-59s 短片沦为纯代码 PPT",
+            f"短片纯代码画面占比高达 {pure_r:.0%}（短片硬上限 60%，真实影像仅 {visual_mix['real_visual_ratio']:.0%}）；构成: {mix_desc}{waiver_note}",
+            "补入真人出镜段、自有实机录屏或真实动态 B-roll，降低观众理解门槛",
         ))
     elif duration < 60.0 and pure_r > 0.55:
         checks.append(_check_item(
@@ -1106,36 +1238,112 @@ def run_qa_audit(
     else:
         checks.append(_check_item("pure_code_ratio", "visual_mix", "pass", f"画面混合比例健康（{mix_desc}）"))
 
-    proj_has_video = any(p.suffix.lower() in {".mp4", ".mov", ".mkv", ".webm"} for p in broll_disk)
-    strict_video_gate = bool(video_env["ready_for_strict_video"] or proj_has_video)
-    own_and_real_r = visual_mix["own_media_ratio"] + real_vid_r
-    if is_pure_motion:
+    # 硬红线 3a：真实实拍视频 B-roll 最低占比（无论是否配置外部 API，硬阻断不软化，杜绝零实拍借口）
+    person_active_r = visual_mix["person_presence_ratio"]
+    if broll_waived:
         checks.append(_check_item(
             "real_video_broll_ratio",
             "visual_mix",
             "pass",
-            f"纯动效/3D 片型（{production_mode}）免除强制真视频空镜比例要求（当前 {real_vid_r:.0%}）",
+            f"已获用户显式实拍豁免（{broll_waiver_reason}），放行真视频占比 {real_vid_r:.0%}",
         ))
-    elif duration >= 60.0 and real_vid_r < 0.15:
-        sev = "fail" if strict_video_gate else "warn"
+    elif duration >= 50.0:
+        min_vid_r = 0.20 if person_active_r >= 0.15 else 0.25
+        min_real_combined = 0.35
+        if real_vid_r < min_vid_r or (person_active_r >= 0.15 and (real_vid_r + person_r) < min_real_combined):
+            checks.append(_check_item(
+                "real_video_broll_ratio",
+                "visual_mix",
+                "fail",
+                f"真实动态实拍 B-roll 占比仅 {real_vid_r:.0%}（{duration:.0f}s 长片硬红线 >= {min_vid_r:.0%}；构成: {mix_desc}）",
+                "必须补入贴题真实实拍视频空镜（人物情绪、办公/使用现场、真实操作画面）；若缺贴题实拍请立刻向用户预警，禁止拿无关旧空镜凑数或借口纯 3D 跳过",
+            ))
+        else:
+            checks.append(_check_item("real_video_broll_ratio", "visual_mix", "pass", f"真实动态实拍 B-roll 占比达标（{real_vid_r:.0%} >= {min_vid_r:.0%}）"))
+    elif 25.0 <= duration < 50.0:
+        min_vid_r = 0.15 if person_active_r >= 0.15 else 0.20
+        if real_vid_r < min_vid_r:
+            checks.append(_check_item(
+                "real_video_broll_ratio",
+                "visual_mix",
+                "fail",
+                f"中短片真实动态实拍 B-roll 占比仅 {real_vid_r:.0%}（{duration:.0f}s 硬红线 >= {min_vid_r:.0%}；构成: {mix_desc}）",
+                "在开场痛点、场景代入与验证段落补入真实动态实拍空镜；若缺贴题素材请提前向用户预警",
+            ))
+        else:
+            checks.append(_check_item("real_video_broll_ratio", "visual_mix", "pass", f"中短片真实动态实拍 B-roll 占比达标（{real_vid_r:.0%} >= {min_vid_r:.0%}）"))
+    elif 18.0 <= duration < 25.0:
+        min_vid_r = 0.12 if person_active_r >= 0.15 else 0.15
+        if real_vid_r < min_vid_r:
+            checks.append(_check_item(
+                "real_video_broll_ratio",
+                "visual_mix",
+                "fail",
+                f"短视频真实动态实拍 B-roll 占比仅 {real_vid_r:.0%}（硬红线 >= {min_vid_r:.0%}）",
+                "补入至少 1-2 段贴题真实实拍空镜增强生活代入感",
+            ))
+        else:
+            checks.append(_check_item("real_video_broll_ratio", "visual_mix", "pass", f"短视频真实动态实拍 B-roll 占比达标（{real_vid_r:.0%}）"))
+    else:
+        checks.append(_check_item("real_video_broll_ratio", "visual_mix", "pass", f"超短片/微片段（{duration:.1f}s）真视频占比 {real_vid_r:.0%}"))
+
+    # 硬红线 3b：真实实拍视频独立段数下限（防止只塞 1 段超长空镜敷衍了事）
+    if broll_waived or duration < 18.0:
         checks.append(_check_item(
-            "real_video_broll_ratio",
+            "broll_segment_count",
             "visual_mix",
-            sev,
-            f"真实动态视频 B-roll 占比 {real_vid_r:.0%}（长片目标 >= 15%，当前环境视频源就绪={strict_video_gate}）",
-            "通过自有实拍录屏、本地 assets/broll_library/ 或 stock --kind video 接入真实 .mp4 片段到 media_clips",
-        ))
-    elif 25.0 <= duration < 60.0 and real_vid_r < 0.12:
-        sev = "fail" if (strict_video_gate and real_vid_r < 0.08 and own_and_real_r < 0.18) else "warn"
-        checks.append(_check_item(
-            "real_video_broll_ratio",
-            "visual_mix",
-            sev,
-            f"短片真实动态视频 B-roll 占比 {real_vid_r:.0%}（短片建议 >= 12%，自有/真视频合计 {own_and_real_r:.0%}）",
-            "在核心实证段落补入 1-2 段 3-5 秒自有实机录屏或真实动态 B-roll",
+            "pass",
+            "已获显式实拍豁免或属微型片段，跳过实拍段数校验" if broll_waived else f"微片段（{duration:.1f}s）实拍 {vid_segs} 段",
         ))
     else:
-        checks.append(_check_item("real_video_broll_ratio", "visual_mix", "pass", f"真实动态视频 B-roll 占比达标（{real_vid_r:.0%}）"))
+        min_segs = 4 if duration >= 50.0 else (3 if duration >= 35.0 else (2 if duration >= 22.0 else 1))
+        if vid_segs < min_segs:
+            checks.append(_check_item(
+                "broll_segment_count",
+                "visual_mix",
+                "fail",
+                f"真实实拍视频空镜仅 {vid_segs} 段（{duration:.0f}s 视频硬红线 >= {min_segs} 段，避免单段敷衍或纯动画干渴）",
+                "在痛点建立、反差举例、节奏换气与结果验证处穿插贴题实拍空镜；缺少贴题素材时提前向用户预警",
+            ))
+        else:
+            checks.append(_check_item(
+                "broll_segment_count",
+                "visual_mix",
+                "pass",
+                f"真实实拍视频空镜段数达标（共 {vid_segs} 段，含 {broll_dist['real_video_unique_sources']} 个独立实拍源，门槛 >= {min_segs} 段）",
+            ))
+
+    # 硬红线 3c：最大实拍空窗期限制（每隔 ~15-20s 必须让大脑回到真实世界喘口气）
+    if broll_waived or duration < 25.0:
+        checks.append(_check_item(
+            "broll_max_drought_gap",
+            "visual_mix",
+            "pass",
+            "已获显式实拍豁免或片长 < 25s，跳过实拍空窗期校验",
+        ))
+    elif max_drought > 22.0:
+        checks.append(_check_item(
+            "broll_max_drought_gap",
+            "visual_mix",
+            "fail",
+            f"检测到长达 {max_drought:.1f}s（{d_span[0]:.1f}–{d_span[1]:.1f}s）无任何真实实拍视频或真人画面（硬红线 <= 22.0s），易引发纯动画/纯字视觉疲劳",
+            "在该空窗中段插入 3–5 秒贴题实拍空镜或人物情绪切镜，替观众大脑换气",
+        ))
+    elif max_drought > 18.0:
+        checks.append(_check_item(
+            "broll_max_drought_gap",
+            "visual_mix",
+            "warn",
+            f"存在 {max_drought:.1f}s（{d_span[0]:.1f}–{d_span[1]:.1f}s）无实拍呼吸段（建议控制在 18s 以内）",
+            "建议在长逻辑段中穿插 1 段贴题实拍空镜维持低门槛观感",
+        ))
+    else:
+        checks.append(_check_item(
+            "broll_max_drought_gap",
+            "visual_mix",
+            "pass",
+            f"实拍空镜分布均衡，最长无实拍空窗仅 {max_drought:.1f}s（<= 18s 舒适呼吸带）",
+        ))
 
     no_presenter = bool(meta["no_presenter"]) if "no_presenter" in meta else is_pure_motion
     if not no_presenter and duration >= 25.0 and visual_mix["person_presence_ratio"] < 0.01:

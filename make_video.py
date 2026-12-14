@@ -397,6 +397,20 @@ def cmd_render(args: argparse.Namespace) -> None:
                 file=sys.stderr,
             )
             sys.exit(2)
+        # 同步核查实拍空镜三道硬红线（占比 + 段数 + 最大空窗期），禁止跳过 preflight 绕过实拍硬门槛
+        qa_plan = run_qa_audit(proj, mode="plan", strict=False)
+        broll_hard_ids = {"broll_presence", "real_video_broll_ratio", "broll_segment_count", "broll_max_drought_gap"}
+        broll_blocks = [c for c in (qa_plan.get("checks") or []) if c.get("id") in broll_hard_ids and c.get("severity") == "fail"]
+        if broll_blocks:
+            print(
+                "[BROLL GATE BLOCKED] 实拍空镜硬红线未达标，拒绝渲染出片！",
+                file=sys.stderr,
+            )
+            for bc in broll_blocks:
+                print(f"    ✗ [{bc['id']}] {bc['detail']}", file=sys.stderr)
+                if bc.get("fix_hint"):
+                    print(f"      → {bc['fix_hint']}", file=sys.stderr)
+            sys.exit(2)
     sb_check_fp = proj / "storyboard.json"
     sb_precheck: dict[str, Any] = {}
     if sb_check_fp.is_file():
@@ -693,6 +707,7 @@ def cmd_accept(args: argparse.Namespace) -> None:
         f"  - 铁闸3(运动法医): {res['gates']['gate3']['status'].upper()} (采样 {res['gates']['gate3'].get('sampled_frames', 0)} 帧 @ {res['gates']['gate3'].get('sample_fps', 0)}fps)\n"
         f"  - 铁闸4(独立盲审): {res['gates']['gate4']['status'].upper()} (得分 {res['gates']['gate4'].get('total_score', 0)}/100)\n"
         f"  验收报告: {res.get('audit_md')}\n"
+        f"  手机缩略: {res['gates']['gate2'].get('mobile_thumb_jpg') or '(无)'}\n"
         f"  运动曲线: {res['gates']['gate3'].get('motion_profile_png') or '(无)'}"
     )
     for r in res.get("blocking_reasons") or []:

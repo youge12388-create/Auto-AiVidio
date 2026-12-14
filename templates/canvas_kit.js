@@ -1738,6 +1738,627 @@
   }
 
   /**
+   * 1b. CursorFocusZoom — 鼠标跟拍局部微距放大容器（帮横屏观众省力气看清软件界面/表格/按钮小字）
+   * - 先给全局定位，随后真实光标提前滑向目标，镜头紧跟鼠标位置顺滑推近至 1.6x–2.6x 并自动边界防露白
+   * - 支持到达点击按压 + 涟漪脉冲 + 周围非焦点 UI 柔和压暗聚光（spotRect）
+   * - 100% 确定性纯函数：只在 moveDur 内干脆推近，到达后 100% 纹丝不动留足清晰阅读窗，零飘移
+   * stops: [{ t, moveDur, focusX, focusY, zoom, cursorX, cursorY, cursorLead, cursorDur, clickAt, spotRect, dimAmount, ringColor }]
+   */
+  function cursorFocusZoom(content, localT, opts = {}) {
+    const t = Number(localT || 0);
+    const w = Math.max(1, Number(opts.width != null ? opts.width : (_stageW || 1920)));
+    const h = Math.max(1, Number(opts.height != null ? opts.height : (_stageH || 1080)));
+    const edgeClamp = opts.edgeClamp !== false;
+    const defaultMove = Math.max(0.08, Number(opts.moveDur != null ? opts.moveDur : 0.48));
+    const defaultLead = Math.max(0.0, Number(opts.cursorLead != null ? opts.cursorLead : 0.22));
+    const defaultCursorDur = Math.max(0.08, Number(opts.cursorDur != null ? opts.cursorDur : 0.34));
+    const showCursor = opts.showCursor !== false;
+
+    const normCoord = (v, dim, fallback) => {
+      if (v == null || Number.isNaN(Number(v))) return fallback;
+      const num = Number(v);
+      return Math.abs(num) <= 1.05 ? clamp(num, 0, 1) : clamp(num / dim, 0, 1);
+    };
+
+    const rawStops = Array.isArray(opts.stops) && opts.stops.length
+      ? opts.stops.slice().sort((a, b) => Number(a.t || 0) - Number(b.t || 0))
+      : [{ t: 0, zoom: 1, focusX: 0.5, focusY: 0.5 }];
+
+    const startCursor = Array.isArray(opts.cursorFrom) && opts.cursorFrom.length >= 2
+      ? [normCoord(opts.cursorFrom[0], w, 0.36), normCoord(opts.cursorFrom[1], h, 0.72)]
+      : null;
+
+    const stops = rawStops.map((st, idx) => {
+      const fx = normCoord(st.focusX != null ? st.focusX : (Array.isArray(st.target) ? st.target[0] : null), w, 0.5);
+      const fy = normCoord(st.focusY != null ? st.focusY : (Array.isArray(st.target) ? st.target[1] : null), h, 0.5);
+      const z = Math.max(1.0, Number(st.zoom != null ? st.zoom : 1.0));
+      const cxDefault = (idx === 0 && startCursor) ? startCursor[0] : fx;
+      const cyDefault = (idx === 0 && startCursor) ? startCursor[1] : fy;
+      const cx = normCoord(st.cursorX, w, cxDefault);
+      const cy = normCoord(st.cursorY, h, cyDefault);
+      const hasExplicitOp = st.cursorOpacity != null;
+      const cOp = hasExplicitOp ? clamp(Number(st.cursorOpacity), 0, 1) : ((idx === 0 && z <= 1.02 && rawStops.length > 1) ? 0 : 1);
+      return {
+        t: Number(st.t || 0),
+        moveDur: Math.max(0.08, Number(st.moveDur != null ? st.moveDur : defaultMove)),
+        focusX: fx,
+        focusY: fy,
+        zoom: z,
+        cursorX: cx,
+        cursorY: cy,
+        cursorOpacity: cOp,
+        cursorLead: st.cursorLead != null ? Math.max(0, Number(st.cursorLead)) : defaultLead,
+        cursorDur: st.cursorDur != null ? Math.max(0.08, Number(st.cursorDur)) : defaultCursorDur,
+        clickAt: st.clickAt != null ? Number(st.clickAt) : null,
+        spotRect: st.spotRect || null,
+        dimAmount: clamp(Number(st.dimAmount != null ? st.dimAmount : (opts.dimAmount != null ? opts.dimAmount : 0.46)), 0, 0.88),
+        ringColor: st.ringColor || opts.ringColor || "",
+        ringWidth: Number(st.ringWidth != null ? st.ringWidth : (opts.ringWidth != null ? opts.ringWidth : 3)),
+        feather: Number(st.feather != null ? st.feather : (opts.feather != null ? opts.feather : 8)),
+      };
+    });
+
+    function poseForStop(st) {
+      const z = st.zoom;
+      let tx = w * (0.5 - st.focusX * z);
+      let ty = h * (0.5 - st.focusY * z);
+      if (edgeClamp && z >= 1.0) {
+        tx = clamp(tx, w * (1 - z), 0);
+        ty = clamp(ty, h * (1 - z), 0);
+      }
+      return { tx, ty, zoom: z };
+    }
+
+    // 1) 摄影机位插值（只在 [st.t, st.t + st.moveDur] 丝滑推近，停稳期 100% 静止）
+    let cam = poseForStop(stops[0]);
+    let activeSpot = stops[0].spotRect;
+    let activeSpotStop = stops[0];
+    let spotProg = stops[0].spotRect && stops[0].zoom > 1.05 ? 1 : 0;
+
+    for (let i = 1; i < stops.length; i++) {
+      const prev = stops[i - 1];
+      const cur = stops[i];
+      if (t < cur.t) break;
+      const p0 = poseForStop(prev);
+      const p1 = poseForStop(cur);
+      const u = clamp((t - cur.t) / cur.moveDur, 0, 1);
+      const k = easeQuinticInOut(u);
+      cam = {
+        tx: lerp(p0.tx, p1.tx, k),
+        ty: lerp(p0.ty, p1.ty, k),
+        zoom: lerp(p0.zoom, p1.zoom, k),
+      };
+      if (cur.spotRect) {
+        activeSpot = cur.spotRect;
+        activeSpotStop = cur;
+        spotProg = k;
+      } else if (prev.spotRect) {
+        activeSpot = prev.spotRect;
+        activeSpotStop = prev;
+        spotProg = 1 - k;
+      } else {
+        activeSpot = null;
+        spotProg = 0;
+      }
+    }
+
+    // 2) 光标轨迹插值（略提前于镜头启动，先指过去、镜头紧跟放大）
+    let curCx = stops[0].cursorX;
+    let curCy = stops[0].cursorY;
+    let curOp = stops[0].cursorOpacity;
+    for (let i = 1; i < stops.length; i++) {
+      const prev = stops[i - 1];
+      const cur = stops[i];
+      const moveStart = Math.max(0, cur.t - cur.cursorLead);
+      if (t < moveStart) break;
+      const cu = clamp((t - moveStart) / cur.cursorDur, 0, 1);
+      const ck = easeSettle(cu);
+      curCx = lerp(prev.cursorX, cur.cursorX, ck);
+      curCy = lerp(prev.cursorY, cur.cursorY, ck);
+      curOp = lerp(prev.cursorOpacity, cur.cursorOpacity, clamp(cu * 2.4, 0, 1));
+    }
+
+    // 3) 点击按压与涟漪状态
+    let pressed = false;
+    let rippleNode = null;
+    for (let i = 0; i < stops.length; i++) {
+      const ca = stops[i].clickAt;
+      if (ca == null) continue;
+      const dt = t - ca;
+      if (dt >= 0 && dt <= 0.14) pressed = true;
+      if (dt >= 0 && dt <= 0.44) {
+        const rp = easeOutCubic(clamp(dt / 0.44, 0, 1));
+        const invScale = 1 / Math.pow(Math.max(1, cam.zoom), 0.55);
+        const rPx = lerp(6, 44, rp) * invScale;
+        const rOp = (1 - rp) * 0.85;
+        const rCol = stops[i].ringColor || opts.rippleColor || "#10B981";
+        rippleNode = el("div", {
+          style: {
+            position: "absolute",
+            left: `${(curCx * w - rPx).toFixed(1)}px`,
+            top: `${(curCy * h - rPx).toFixed(1)}px`,
+            width: `${(rPx * 2).toFixed(1)}px`,
+            height: `${(rPx * 2).toFixed(1)}px`,
+            borderRadius: "50%",
+            border: `${(3 * invScale).toFixed(2)}px solid ${rCol}`,
+            opacity: rOp.toFixed(3),
+            pointerEvents: "none",
+            zIndex: "88",
+            boxSizing: "border-box",
+          },
+        });
+      }
+    }
+
+    // 4) 内容坐标系内的局部聚光遮罩（非焦点 UI 柔和压暗，目标行清晰提亮）
+    let spotOverlay = null;
+    if (activeSpot && spotProg > 0.01 && activeSpotStop.dimAmount > 0.005) {
+      const rc = activeSpot;
+      const sx = Math.abs(rc.x) <= 1.05 && Math.abs(rc.w) <= 1.05 ? rc.x * w : Number(rc.x || 0);
+      const sy = Math.abs(rc.y) <= 1.05 && Math.abs(rc.h) <= 1.05 ? rc.y * h : Number(rc.y || 0);
+      const swR = Math.abs(rc.w) <= 1.05 ? rc.w * w : Number(rc.w || 220);
+      const shR = Math.abs(rc.h) <= 1.05 ? rc.h * h : Number(rc.h || 80);
+      const sr = Number(rc.r != null ? rc.r : 12);
+      const maskId = "kb-cfz-" + String(opts.id || "m").replace(/[^a-zA-Z0-9_-]/g, "") + "-" + Math.round(sx) + "-" + Math.round(sy);
+      const feather = activeSpotStop.feather;
+      const effAlpha = activeSpotStop.dimAmount * spotProg;
+      const invStroke = 1 / Math.pow(Math.max(1, cam.zoom), 0.45);
+      spotOverlay = svg("svg", {
+        viewBox: `0 0 ${w} ${h}`,
+        width: String(w),
+        height: String(h),
+        style: { position: "absolute", inset: "0", pointerEvents: "none", zIndex: "60" },
+      },
+        svg("defs", {},
+          feather > 0 ? svg("filter", { id: maskId + "-f" }, svg("feGaussianBlur", { stdDeviation: (feather * 0.45).toFixed(1) })) : null,
+          svg("mask", { id: maskId },
+            svg("rect", { x: 0, y: 0, width: w, height: h, fill: "#FFFFFF" }),
+            svg("g", feather > 0 ? { filter: `url(#${maskId}-f)` } : {},
+              svg("rect", { x: sx.toFixed(1), y: sy.toFixed(1), width: swR.toFixed(1), height: shR.toFixed(1), rx: sr, ry: sr, fill: "#000000" }),
+            ),
+          ),
+        ),
+        svg("rect", {
+          x: 0, y: 0, width: w, height: h,
+          fill: opts.veilColor || "#090C12",
+          "fill-opacity": effAlpha.toFixed(3),
+          mask: `url(#${maskId})`,
+        }),
+        activeSpotStop.ringColor ? svg("rect", {
+          x: (sx - 1.5).toFixed(1), y: (sy - 1.5).toFixed(1),
+          width: (swR + 3).toFixed(1), height: (shR + 3).toFixed(1),
+          rx: sr + 1.5, ry: sr + 1.5,
+          fill: "none",
+          stroke: activeSpotStop.ringColor,
+          "stroke-width": (activeSpotStop.ringWidth * invStroke).toFixed(2),
+          opacity: spotProg.toFixed(3),
+        }) : null,
+      );
+    }
+
+    // 5) 矢量鼠标指针（在内容坐标系内与目标按钮 100% 像素锁定，并做倍率视觉补偿避免放大成巨型箭头）
+    let cursorNode = null;
+    if (showCursor && curOp > 0.01) {
+      const baseSz = Number(opts.cursorSize != null ? opts.cursorSize : 40);
+      const compScale = (1 / Math.pow(Math.max(1, cam.zoom), 0.55)) * (pressed ? 0.84 : 1.0);
+      cursorNode = el("div", {
+        className: "kb-focus-cursor",
+        style: {
+          position: "absolute",
+          left: `${(curCx * w).toFixed(1)}px`,
+          top: `${(curCy * h).toFixed(1)}px`,
+          width: `${baseSz}px`,
+          height: `${baseSz}px`,
+          pointerEvents: "none",
+          zIndex: "92",
+          opacity: curOp.toFixed(3),
+          transform: `translate3d(-4px, -3px, 0) scale(${compScale.toFixed(4)})`,
+          transformOrigin: "4px 3px",
+          filter: "drop-shadow(0 6px 14px rgba(0,0,0,0.42))",
+        },
+      },
+        svg("svg", { width: String(baseSz), height: String(baseSz), viewBox: "0 0 28 28", fill: "none" },
+          svg("path", {
+            d: "M4 2.5L4 23.2L9.4 18.0L13.3 25.5L16.7 23.8L12.8 16.3L20.6 16.3L4 2.5Z",
+            fill: "#FFFFFF",
+            stroke: "#0F172A",
+            "stroke-width": "2.2",
+            "stroke-linejoin": "round",
+          }),
+        ),
+      );
+    }
+
+    return el("div", {
+      className: opts.className || "kb-cursor-focus-zoom",
+      dataset: {
+        kouboCursorZoom: "1",
+        kouboUiFocus: "cursor_zoom",
+        kouboFocusZoom: cam.zoom.toFixed(3),
+        kouboFocusStops: String(stops.length),
+        kouboOwnsCamera: "1",
+        zoom: cam.zoom.toFixed(3),
+      },
+      style: Object.assign({
+        position: "relative",
+        width: `${w}px`,
+        height: `${h}px`,
+        overflow: "hidden",
+        borderRadius: opts.borderRadius != null ? px(opts.borderRadius) : undefined,
+        background: opts.background || undefined,
+        boxShadow: opts.boxShadow || undefined,
+      }, opts.style || {}),
+    },
+      el("div", {
+        className: "kb-cursor-focus-world",
+        style: {
+          position: "absolute",
+          left: "0",
+          top: "0",
+          width: `${w}px`,
+          height: `${h}px`,
+          transformOrigin: "0 0",
+          transform: `translate3d(${cam.tx.toFixed(2)}px, ${cam.ty.toFixed(2)}px, 0) scale(${cam.zoom.toFixed(5)})`,
+          willChange: "transform",
+        },
+      },
+        content,
+        spotOverlay,
+        rippleNode,
+        cursorNode,
+      ),
+    );
+  }
+
+  /**
+   * 1c. UICardPullout — 局部模块“剥离浮出”（苹果 / Linear 招牌聚焦招式）
+   * - 保留完整横屏界面在后方柔和压暗虚化（证明真实出处），把目标面板/选项行/价格卡像立体卡片般剥离放大浮到正前方
+   * - 零镜头推拉晕动感、手机小窗一眼看清、与 cursorFocusZoom 轮换避免变焦疲劳
+   */
+  function uiCardPullout(opts = {}) {
+    const sw = Math.max(1, Number(opts.width != null ? opts.width : (_stageW || 1920)));
+    const sh = Math.max(1, Number(opts.height != null ? opts.height : (_stageH || 1080)));
+    const p = easeSettle(clamp(Number(opts.progress != null ? opts.progress : 1), 0, 1));
+    const dark = String(opts.polarity || "light").toLowerCase() === "dark";
+    const maxBlur = Number(opts.blurPx != null ? opts.blurPx : 9);
+    const dimMax = clamp(Number(opts.dimOpacity != null ? opts.dimOpacity : (dark ? 0.62 : 0.46)), 0, 0.90);
+    const cardW = Number(opts.cardWidth != null ? opts.cardWidth : 1200);
+    const cardH = opts.cardHeight != null ? Number(opts.cardHeight) : null;
+    const targetX = opts.cardX != null ? Number(opts.cardX) : (sw - cardW) * 0.5;
+    const targetY = opts.cardY != null ? Number(opts.cardY) : (cardH != null ? Math.min(sh - cardH - 165, (sh - cardH) * 0.46) : 185);
+    const accent = opts.accentColor || (dark ? "#34D399" : "#00B578");
+    const radius = Number(opts.radius != null ? opts.radius : 26);
+
+    // 可选出处高亮框（标明前景卡片是从原界面哪块剥离出来的）
+    const fromRect = opts.fromRect || null;
+    let originHighlight = null;
+    let startOffsetX = 0;
+    let startOffsetY = 42;
+    let startScale = 0.84;
+    if (fromRect && typeof fromRect === "object") {
+      const fx = Math.abs(fromRect.x) <= 1.05 && Math.abs(fromRect.w) <= 1.05 ? fromRect.x * sw : Number(fromRect.x || 0);
+      const fy = Math.abs(fromRect.y) <= 1.05 && Math.abs(fromRect.h) <= 1.05 ? fromRect.y * sh : Number(fromRect.y || 0);
+      const fw = Math.abs(fromRect.w) <= 1.05 ? fromRect.w * sw : Number(fromRect.w || 260);
+      const fh = Math.abs(fromRect.h) <= 1.05 ? fromRect.h * sh : Number(fromRect.h || 120);
+      startOffsetX = (fx + fw * 0.5) - (targetX + cardW * 0.5);
+      startOffsetY = (fy + fh * 0.5) - (targetY + (cardH || 420) * 0.5);
+      startScale = clamp(fw / Math.max(1, cardW), 0.35, 0.92);
+      originHighlight = el("div", {
+        style: {
+          position: "absolute",
+          left: `${fx.toFixed(1)}px`,
+          top: `${fy.toFixed(1)}px`,
+          width: `${fw.toFixed(1)}px`,
+          height: `${fh.toFixed(1)}px`,
+          borderRadius: "14px",
+          border: `3px dashed ${accent}`,
+          background: "rgba(255,255,255,0.06)",
+          opacity: (p * 0.72).toFixed(3),
+          pointerEvents: "none",
+        },
+      });
+    }
+
+    const bgNode = typeof opts.background === "string"
+      ? el("img", {
+          src: resolveAsset(opts.background),
+          style: { width: "100%", height: "100%", objectFit: opts.backgroundFit || "cover", objectPosition: opts.backgroundPos || "center top", display: "block" },
+        })
+      : (opts.background || null);
+
+    let pulloutNode = null;
+    if (opts.pullout && typeof opts.pullout === "object" && !opts.pullout.nodeType && opts.pullout.src) {
+      pulloutNode = el("img", {
+        src: resolveAsset(opts.pullout.src),
+        style: Object.assign({ width: "100%", height: "100%", objectFit: opts.pullout.fit || "contain", display: "block" }, opts.pullout.imgStyle || {}),
+      });
+    } else {
+      pulloutNode = opts.pullout || null;
+    }
+
+    const dx = lerp(startOffsetX, 0, p);
+    const dy = lerp(startOffsetY, 0, p);
+    const sc = lerp(startScale, 1.0, p);
+    const blur = lerp(0, maxBlur, p);
+    const bgSc = lerp(1.0, 0.97, p);
+
+    return el("div", {
+      className: opts.className || "kb-ui-card-pullout",
+      dataset: {
+        kouboUiFocus: "card_pullout",
+        kouboFocusProgress: p.toFixed(3),
+      },
+      style: Object.assign({
+        position: "relative",
+        width: `${sw}px`,
+        height: `${sh}px`,
+        overflow: "hidden",
+        background: opts.bg || (dark ? "#0D1117" : "#F7FAF9"),
+      }, opts.style || {}),
+    },
+      // 后景原界面（柔和虚化退后，明确标为 backdrop 不被误判为未聚焦小字截图）
+      el("div", {
+        dataset: { kouboUiBackdrop: "1" },
+        style: {
+          position: "absolute",
+          inset: "0",
+          filter: blur > 0.2 ? `blur(${blur.toFixed(1)}px)` : "none",
+          transform: `scale(${(blur > 0.2 ? Math.max(bgSc, 1.02) : bgSc).toFixed(4)})`,
+          transformOrigin: "50% 50%",
+        },
+      }, bgNode, originHighlight),
+      p > 0.01 ? el("div", {
+        style: {
+          position: "absolute",
+          inset: "0",
+          background: dark
+            ? `rgba(8, 12, 20, ${(dimMax * p).toFixed(3)})`
+            : `rgba(15, 23, 42, ${(dimMax * p).toFixed(3)})`,
+          pointerEvents: "none",
+        },
+      }) : null,
+      // 前景剥离浮出高清大卡
+      p > 0.01 ? el("div", {
+        className: dark ? "kb-surface-dark-bg" : "kb-surface",
+        dataset: { kouboFocusBox: "1", kouboSubject: "1" },
+        style: Object.assign({
+          position: "absolute",
+          left: `${targetX.toFixed(1)}px`,
+          top: `${targetY.toFixed(1)}px`,
+          width: `${cardW}px`,
+          height: cardH != null ? `${cardH}px` : "auto",
+          borderRadius: `${radius}px`,
+          background: opts.cardBg || (dark ? "#161B26" : "#FFFFFF"),
+          color: dark ? "#F8FAFC" : "#111827",
+          boxShadow: opts.shadow || (dark
+            ? "0 38px 110px rgba(0,0,0,0.68), 0 0 0 2px rgba(255,255,255,0.12)"
+            : "0 34px 96px rgba(15,23,42,0.28), 0 0 0 2px rgba(15,23,42,0.06)"),
+          border: opts.ringColor ? `3px solid ${opts.ringColor}` : undefined,
+          padding: opts.padding != null ? px(opts.padding) : "0px",
+          opacity: clamp(p * 1.45, 0, 1).toFixed(3),
+          transform: `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(${sc.toFixed(4)})`,
+          transformOrigin: "50% 50%",
+          zIndex: "24",
+          overflow: "hidden",
+        }, opts.cardStyle || {}),
+      },
+        opts.badge ? el("div", {
+          style: {
+            position: "absolute",
+            left: "28px",
+            top: "24px",
+            zIndex: "30",
+            background: accent,
+            color: "#FFFFFF",
+            fontSize: "26px",
+            fontWeight: "900",
+            padding: "8px 22px",
+            borderRadius: "999px",
+            boxShadow: "0 10px 26px rgba(0,0,0,0.22)",
+          },
+        }, String(opts.badge)) : null,
+        pulloutNode,
+      ) : null,
+      opts.overlay || null,
+    );
+  }
+
+  /**
+   * 1d. UICleanCloseup — 去噪特写重绘容器（Vercel / Apple Keynote 招牌招式）
+   * - 砍掉杂乱浏览器边框、侧边栏与无关表格，只保留核心开关/菜单/参数行，以手机小窗一眼看清的大字阶呈现
+   */
+  function uiCleanCloseup(opts = {}, ...children) {
+    const p = easeSettle(clamp(Number(opts.progress != null ? opts.progress : 1), 0, 1));
+    const dark = String(opts.polarity || "light").toLowerCase() === "dark";
+    const width = px(opts.width != null ? opts.width : 1260);
+    const height = opts.height != null ? px(opts.height) : "auto";
+    const accent = opts.accentColor || (dark ? "#34D399" : "#00B578");
+    const bg = opts.bg || (dark ? "#131924" : "#FFFFFF");
+    const ink = dark ? "#F8FAFC" : "#111827";
+    const radius = Number(opts.radius != null ? opts.radius : 28);
+
+    const headBar = (opts.title || opts.badge) ? el("div", {
+      style: {
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "space-between",
+        padding: "24px 36px",
+        borderBottom: dark ? "1px solid rgba(255,255,255,0.08)" : "1px solid rgba(15,23,42,0.08)",
+        background: dark ? "rgba(255,255,255,0.03)" : "rgba(15,23,42,0.02)",
+      },
+    },
+      el("div", { style: { display: "flex", alignItems: "center", gap: "14px" } },
+        el("span", { style: { width: "14px", height: "14px", borderRadius: "50%", background: accent } }),
+        opts.title ? el("div", { style: { fontSize: "34px", fontWeight: "800", color: ink, letterSpacing: "-0.015em" } }, String(opts.title)) : null,
+      ),
+      opts.badge ? el("div", {
+        style: {
+          background: accent,
+          color: "#FFFFFF",
+          fontSize: "26px",
+          fontWeight: "900",
+          padding: "8px 22px",
+          borderRadius: "999px",
+        },
+      }, String(opts.badge)) : null,
+    ) : null;
+
+    let cursorNode = null;
+    if (opts.cursor && opts.cursor.opacity > 0.01) {
+      const c = opts.cursor;
+      cursorNode = el("div", {
+        style: {
+          position: "absolute",
+          left: `${Number(c.x || 0).toFixed(1)}px`,
+          top: `${Number(c.y || 0).toFixed(1)}px`,
+          width: "42px",
+          height: "42px",
+          pointerEvents: "none",
+          zIndex: "90",
+          opacity: clamp(Number(c.opacity), 0, 1).toFixed(3),
+          transform: `scale(${c.pressed ? 0.84 : 1})`,
+          transformOrigin: "4px 4px",
+          filter: "drop-shadow(0 8px 16px rgba(0,0,0,0.42))",
+        },
+      },
+        svg("svg", { width: "42", height: "42", viewBox: "0 0 28 28", fill: "none" },
+          svg("path", { d: "M4 2.5L4 23.2L9.4 18.0L13.3 25.5L16.7 23.8L12.8 16.3L20.6 16.3L4 2.5Z", fill: "#FFFFFF", stroke: "#0F172A", "stroke-width": "2.2", "stroke-linejoin": "round" }),
+        ),
+      );
+    }
+
+    return el("div", {
+      className: opts.className || "kb-ui-clean-closeup",
+      dataset: {
+        kouboUiFocus: "clean_closeup",
+        kouboFocusBox: "1",
+        kouboSubject: "1",
+      },
+      style: Object.assign({
+        position: "relative",
+        width,
+        height,
+        background: bg,
+        color: ink,
+        borderRadius: `${radius}px`,
+        boxShadow: opts.shadow || (dark ? "0 34px 96px rgba(0,0,0,0.58)" : "0 26px 76px rgba(15,23,42,0.16)"),
+        border: dark ? "1px solid rgba(255,255,255,0.10)" : "1px solid rgba(15,23,42,0.08)",
+        overflow: "hidden",
+        opacity: clamp(p * 1.4, 0, 1).toFixed(3),
+        transform: `translate3d(0, ${lerp(24, 0, p).toFixed(1)}px, 0) scale(${lerp(0.96, 1.0, p).toFixed(4)})`,
+      }, opts.style || {}),
+    },
+      headBar,
+      el("div", { style: Object.assign({ position: "relative", padding: opts.padding || "34px 40px" }, opts.bodyStyle || {}) }, ...children),
+      cursorNode,
+    );
+  }
+
+  /**
+   * 1e. UISpotlightCrop — 局部大构图 + 聚光灯压暗容器（稳如磐石零变焦，适合展示区域与整体关系）
+   * - 直接以足够清晰的大裁切倍率呈现真实界面（手机小窗清晰可读），随后平滑压暗其余 80% 区域只点亮目标区
+   */
+  function uiSpotlightCrop(opts = {}) {
+    const w = Math.max(1, Number(opts.width != null ? opts.width : (_stageW || 1920)));
+    const h = Math.max(1, Number(opts.height != null ? opts.height : (_stageH || 1080)));
+    const cropScale = Math.max(1.0, Number(opts.cropScale != null ? opts.cropScale : 1.55));
+    const fx = clamp(Number(opts.cropFocusX != null ? opts.cropFocusX : 0.5), 0, 1);
+    const fy = clamp(Number(opts.cropFocusY != null ? opts.cropFocusY : 0.5), 0, 1);
+    const p = easeSettle(clamp(Number(opts.progress != null ? opts.progress : 1), 0, 1));
+    const dimAmount = clamp(Number(opts.dimAmount != null ? opts.dimAmount : 0.58), 0, 0.90);
+    const edgeClamp = opts.edgeClamp !== false;
+
+    let tx = w * (0.5 - fx * cropScale);
+    let ty = h * (0.5 - fy * cropScale);
+    if (edgeClamp && cropScale >= 1.0) {
+      tx = clamp(tx, w * (1 - cropScale), 0);
+      ty = clamp(ty, h * (1 - cropScale), 0);
+    }
+
+    const contentNode = opts.content || (opts.src ? el("img", {
+      src: resolveAsset(opts.src),
+      style: Object.assign({ width: "100%", height: "100%", objectFit: opts.fit || "contain", background: opts.imgBg || "#FFFFFF", display: "block" }, opts.imgStyle || {}),
+    }) : null);
+
+    let spotOverlay = null;
+    if (opts.spotRect && p > 0.01 && dimAmount > 0.005) {
+      const rc = opts.spotRect;
+      const sx = Math.abs(rc.x) <= 1.05 && Math.abs(rc.w) <= 1.05 ? rc.x * w : Number(rc.x || 0);
+      const sy = Math.abs(rc.y) <= 1.05 && Math.abs(rc.h) <= 1.05 ? rc.y * h : Number(rc.y || 0);
+      const swR = Math.abs(rc.w) <= 1.05 ? rc.w * w : Number(rc.w || 260);
+      const shR = Math.abs(rc.h) <= 1.05 ? rc.h * h : Number(rc.h || 100);
+      const sr = Number(rc.r != null ? rc.r : 14);
+      const maskId = "kb-usc-" + String(opts.id || "s").replace(/[^a-zA-Z0-9_-]/g, "") + "-" + Math.round(sx) + "-" + Math.round(sy);
+      const feather = Number(opts.feather != null ? opts.feather : 6);
+      const invStroke = 1 / Math.pow(Math.max(1, cropScale), 0.45);
+      spotOverlay = svg("svg", {
+        viewBox: `0 0 ${w} ${h}`,
+        width: String(w),
+        height: String(h),
+        style: { position: "absolute", inset: "0", pointerEvents: "none", zIndex: "55" },
+      },
+        svg("defs", {},
+          feather > 0 ? svg("filter", { id: maskId + "-f" }, svg("feGaussianBlur", { stdDeviation: (feather * 0.45).toFixed(1) })) : null,
+          svg("mask", { id: maskId },
+            svg("rect", { x: 0, y: 0, width: w, height: h, fill: "#FFFFFF" }),
+            svg("g", feather > 0 ? { filter: `url(#${maskId}-f)` } : {},
+              svg("rect", { x: sx.toFixed(1), y: sy.toFixed(1), width: swR.toFixed(1), height: shR.toFixed(1), rx: sr, ry: sr, fill: "#000000" }),
+            ),
+          ),
+        ),
+        svg("rect", {
+          x: 0, y: 0, width: w, height: h,
+          fill: opts.veilColor || "#090C12",
+          "fill-opacity": (dimAmount * p).toFixed(3),
+          mask: `url(#${maskId})`,
+        }),
+        opts.ringColor ? svg("rect", {
+          x: (sx - 2).toFixed(1), y: (sy - 2).toFixed(1),
+          width: (swR + 4).toFixed(1), height: (shR + 4).toFixed(1),
+          rx: sr + 2, ry: sr + 2,
+          fill: "none",
+          stroke: opts.ringColor,
+          "stroke-width": (Number(opts.ringWidth || 3.5) * invStroke).toFixed(2),
+          opacity: p.toFixed(3),
+        }) : null,
+      );
+    }
+
+    return el("div", {
+      className: opts.className || "kb-ui-spotlight-crop",
+      dataset: {
+        kouboUiFocus: "spotlight_crop",
+        kouboFocusZoom: cropScale.toFixed(3),
+        kouboFocusBox: "1",
+        kouboSubject: "1",
+        kouboOwnsCamera: "1",
+      },
+      style: Object.assign({
+        position: "relative",
+        width: `${w}px`,
+        height: `${h}px`,
+        overflow: "hidden",
+        borderRadius: opts.borderRadius != null ? px(opts.borderRadius) : undefined,
+        background: opts.background || "#0D1117",
+        boxShadow: opts.boxShadow || undefined,
+      }, opts.style || {}),
+    },
+      el("div", {
+        style: {
+          position: "absolute",
+          left: "0",
+          top: "0",
+          width: `${w}px`,
+          height: `${h}px`,
+          transformOrigin: "0 0",
+          transform: `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${cropScale.toFixed(5)})`,
+        },
+      }, contentNode, spotOverlay),
+      opts.overlay || null,
+    );
+  }
+
+  /**
    * 2. Spotlight — 像素级圆角挖空局部聚光压暗（FredTalk kit v3：照亮目标行/按钮，绝不整屏糊白雾）
    * rects: [{ x, y, w, h, r: 16 }]（支持像素或 0..1 归一化坐标）
    */
@@ -2289,7 +2910,8 @@
 
   const editorial = {
     sampleCameraTrack, cinemaCameraRig, flashMontage,
-    directedCamera, spotlight, handoff, materialVerdict, strikeFlip,
+    directedCamera, cursorFocusZoom, uiCardPullout, uiCleanCloseup, uiSpotlightCrop,
+    spotlight, handoff, materialVerdict, strikeFlip,
     realUIStage, persistentLoopBar, montageGridDive, kineticHeadline, pullOut3D,
     probabilityMatrix, precisionRuler, distributionSliderChart, vennOverlapDiagram,
     opticalTiltStage, spotlightDeck, radialRing, metricBarCompare, odometerNumber,

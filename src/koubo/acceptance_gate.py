@@ -26,14 +26,15 @@ from .speech_sync import build_stage_speech_payload
 
 BANNED_AIMLESS_CAMERA_KINDS = frozenset({"dolly_drift", "settle_push"})
 LEGACY_ZOOM_CAMERA_KINDS = frozenset({"push_in", "pull_out", "macro_focus"})
+VALID_UI_FOCUS_MODES = frozenset({"cursor_zoom", "card_pullout", "clean_closeup", "spotlight_crop"})
 
 BLIND_REVIEW_DIMENSIONS: tuple[tuple[str, str, float], ...] = (
-    ("restraint_no_slop", "稳重与运动克制（0 瞎放大 / 0 飘忽特效）", 0.22),
-    ("focus_and_hierarchy", "注意力重心与字阶冲击（一帧一焦点 / 0 PPT 味）", 0.20),
+    ("restraint_no_slop", "稳重与运动克制（0 瞎放大 / 0 飘忽特效 / 聚焦招式不重复晕屏）", 0.22),
+    ("focus_and_hierarchy", "注意力重心与手机可读性（一帧一焦点 / 横屏界面一眼看清 / 四招轮换）", 0.20),
     ("causal_word_sync", "因果叙事与卡词精准度", 0.16),
-    ("craft_and_aesthetics", "审美与组件质感（对齐 13 支对标片）", 0.18),
-    ("hook_and_pacing", "前 3 秒抓力与防不耐烦节奏", 0.14),
-    ("cleanliness_readability", "画面洁净度（0 叠字 / 0 裁切 / 字幕克制）", 0.10),
+    ("craft_and_aesthetics", "审美质感与实拍空镜融合度（真实现场代入 / 0 塑料感）", 0.18),
+    ("hook_and_pacing", "前 3 秒抓力、实拍呼吸节奏与最低完播门槛（替观众省力气）", 0.14),
+    ("cleanliness_readability", "画面洁净度（0 叠字 / 0 裁切 / 手机小窗零眯眼）", 0.10),
 )
 
 
@@ -86,6 +87,60 @@ def _read_project_code_files(proj: Path, storyboard: dict[str, Any]) -> tuple[li
 def _strip_js_comments(src: str) -> str:
     src = re.sub(r"/\*[\s\S]*?\*/", " ", src)
     return src
+
+
+def _extract_scene_ui_focus_plan(
+    scenes: list[dict[str, Any]],
+    js_files: list[tuple[str, str]],
+) -> tuple[list[tuple[str, str]], list[str]]:
+    """从分镜配置与 scenes.js 中识别每幕使用的横屏界面聚焦招式，以及单幕连续变焦过频的幕号。"""
+    # 1. 从 JS 文件切分每个 defineScene("sid", ...) 代码块，自动识别四招调用
+    code_modes_by_sid: dict[str, set[str]] = {}
+    bounce_scenes: list[str] = []
+    def_re = re.compile(r"""(?:KC|KouboCanvas|KouboStage)\.(?:defineScene|registerRenderer)\s*\(\s*['"]([^'"]+)['"]""")
+    for _fname, raw in js_files:
+        cleaned = _strip_js_comments(raw)
+        matches = list(def_re.finditer(cleaned))
+        for i, m in enumerate(matches):
+            sid = m.group(1).strip()
+            start_pos = m.start()
+            end_pos = matches[i + 1].start() if i + 1 < len(matches) else len(cleaned)
+            body = cleaned[start_pos:end_pos]
+            modes = code_modes_by_sid.setdefault(sid, set())
+            if re.search(r"\bcursorFocusZoom\s*\(", body):
+                modes.add("cursor_zoom")
+                # 检测单幕内是否出现过多来回变焦停靠点（>=5 个 zoom 停点易引发晕动症）
+                zoom_stops = len(re.findall(r"\bzoom\s*:", body))
+                if zoom_stops >= 5:
+                    bounce_scenes.append(f"{sid}({zoom_stops}个变焦停点)")
+            if re.search(r"\buiCardPullout\s*\(", body):
+                modes.add("card_pullout")
+            if re.search(r"\buiCleanCloseup\s*\(", body):
+                modes.add("clean_closeup")
+            if re.search(r"\buiSpotlightCrop\s*\(", body):
+                modes.add("spotlight_crop")
+
+    # 2. 按时间顺序汇总全片界面聚焦序列（优先真实代码识别，补充显式 ui_focus_mode 声明）
+    ui_sequence: list[tuple[str, str]] = []
+    ordered = sorted(scenes, key=lambda s: float(s.get("start", 0.0)))
+    for idx, sc in enumerate(ordered):
+        sid = str(sc.get("id") or sc.get("renderer") or f"s{idx + 1:02d}")
+        ren = str(sc.get("renderer") or sid)
+        declared = str(sc.get("ui_focus_mode") or "").strip().lower()
+        detected = set(code_modes_by_sid.get(sid, set())) | set(code_modes_by_sid.get(ren, set()))
+        if declared in VALID_UI_FOCUS_MODES:
+            detected.add(declared)
+        if not detected:
+            continue
+        # 若单幕同时含多种招式，优先记录 cursor_zoom 以便冷却锁能准确拦截重复推拉
+        if "cursor_zoom" in detected:
+            chosen = "cursor_zoom"
+        elif declared in detected:
+            chosen = declared
+        else:
+            chosen = sorted(detected)[0]
+        ui_sequence.append((sid, chosen))
+    return ui_sequence, bounce_scenes
 
 
 # =============================================================================
@@ -238,6 +293,52 @@ def run_gate1_static_code_audit(proj: Path, storyboard: dict[str, Any]) -> dict[
         ))
     else:
         checks.append(_item("gate1_blind_timing", "gate1", "pass", f"语音锚点绑定正常（检测到 {cue_calls} 处 cue 调用）"))
+
+    # 1.4 横屏界面聚焦“防全片鼠标放大重复”冷却锁（确保四招工具箱健康轮换，绝不矫枉过正）
+    ui_seq, bounce_scenes = _extract_scene_ui_focus_plan(scenes, js_files)
+    consec_cursor_pairs: list[str] = []
+    for (s_prev, m_prev), (s_cur, m_cur) in zip(ui_seq, ui_seq[1:]):
+        if m_prev == "cursor_zoom" and m_cur == "cursor_zoom":
+            consec_cursor_pairs.append(f"{s_prev}→{s_cur}")
+    cursor_cnt = sum(1 for _, m in ui_seq if m == "cursor_zoom")
+    distinct_ui_modes = sorted({m for _, m in ui_seq})
+    over_dominant_cursor = (
+        (len(ui_seq) >= 4 and (cursor_cnt / len(ui_seq)) > 0.50 + 1e-6)
+        or (cursor_cnt >= 3 and len(distinct_ui_modes) == 1)
+    )
+
+    if consec_cursor_pairs or over_dominant_cursor:
+        reasons: list[str] = []
+        if consec_cursor_pairs:
+            reasons.append(f"相邻界面幕连续重复使用鼠标跟焦放大: {', '.join(consec_cursor_pairs[:4])}")
+        if over_dominant_cursor:
+            reasons.append(f"鼠标跟焦放大占全部界面幕 {cursor_cnt}/{len(ui_seq)}（超过 50% 疲劳上限，当前仅用 {distinct_ui_modes}）")
+        checks.append(_item(
+            "gate1_ui_focus_variety_cooldown",
+            "gate1",
+            "fail",
+            "界面聚焦招式触发防重复冷却锁 — " + "；".join(reasons),
+            "在四招工具箱之间轮换：cursorFocusZoom（鼠标跟焦推近）/ uiCardPullout（局部卡片剥离）/ uiCleanCloseup（去噪特写重绘）/ uiSpotlightCrop（局部大构图聚光），禁止连续两段界面都做鼠标缩放",
+            {"ui_sequence": ui_seq, "consecutive_cursor_zoom": consec_cursor_pairs},
+        ))
+    else:
+        seq_summary = ", ".join(f"{s}:{m}" for s, m in ui_seq[:8]) if ui_seq else "无界面聚焦幕"
+        checks.append(_item(
+            "gate1_ui_focus_variety_cooldown",
+            "gate1",
+            "pass",
+            f"界面聚焦招式轮换健康（共 {len(ui_seq)} 幕界面，使用 {len(distinct_ui_modes)} 种招式，0 连续重复鼠标缩放；{seq_summary}）",
+        ))
+
+    if bounce_scenes:
+        checks.append(_item(
+            "gate1_cursor_zoom_bounce",
+            "gate1",
+            "warn",
+            f"检测到单幕鼠标跟焦变焦停靠点过多（易引发晕动感）: {', '.join(bounce_scenes[:4])}",
+            "单幕建议只推近 1 次（至多 1 次小幅平推），避免放大→缩回→再放大的来回抖动",
+            bounce_scenes,
+        ))
 
     fails = [c for c in checks if c["severity"] == "fail"]
     return {
@@ -400,6 +501,38 @@ def _render_motion_profile_chart(
         out_path.write_bytes(buf.tobytes())
 
 
+def _render_mobile_thumb_sheet(
+    out_path: Path,
+    tiles: list[dict[str, Any]],
+) -> None:
+    """将每幕 HOLD 关键帧缩至真实手机横屏小窗宽度（360px）拼图，供审片官与用户一眼执行“手机眯眼测试”。"""
+    if not tiles:
+        return
+    tile_w, tile_h = 360, 202
+    cols = min(4, len(tiles))
+    rows = (len(tiles) + cols - 1) // cols
+    pad, head_h = 10, 28
+    gw = cols * tile_w + (cols + 1) * pad
+    gh = rows * (tile_h + head_h) + (rows + 1) * pad
+    canvas = np.full((gh, gw, 3), 18, dtype=np.uint8)
+    for idx, item in enumerate(tiles):
+        r, c = idx // cols, idx % cols
+        x0 = pad + c * (tile_w + pad)
+        y0 = pad + r * (tile_h + head_h + pad)
+        bgr = item["bgr"]
+        thumb = cv2.resize(bgr, (tile_w, tile_h), interpolation=cv2.INTER_AREA)
+        mode_lbl = item.get("focus_label") or "normal"
+        warn = bool(item.get("unfocused_warn"))
+        col = (90, 95, 255) if warn else (160, 240, 185)
+        lbl = f"{item['scene_id']} @{item['t']:.1f}s | {mode_lbl}"
+        cv2.putText(canvas, lbl[:44], (x0 + 4, y0 + 20), cv2.FONT_HERSHEY_SIMPLEX, 0.42, col, 1, cv2.LINE_AA)
+        canvas[y0 + head_h : y0 + head_h + tile_h, x0 : x0 + tile_w] = thumb
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    ok, buf = cv2.imencode(".jpg", canvas, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+    if ok:
+        out_path.write_bytes(buf.tobytes())
+
+
 def _sample_video_frames_for_forensics(video_path: Path, sample_fps: float = 4.0) -> tuple[list[float], list[np.ndarray]]:
     """直接从已渲染成片按 4fps 抽样低清帧序列（320x180），速度极快。"""
     cap = cv2.VideoCapture(str(video_path))
@@ -490,10 +623,29 @@ def run_gates_2_and_3_runtime_audit(
             page.evaluate("sb => window.loadStoryboard(sb)", payload)
             page.evaluate("() => window.__kouboWaitReady && window.__kouboWaitReady()")
 
+            mobile_tiles: list[dict[str, Any]] = []
             for pr in dom_probes:
                 page.evaluate("([t]) => window.__kouboStepAndCheck(t, false, 'all', false)", [pr["t"]])
                 metrics = page.evaluate("() => (window.__kouboInspectDom ? window.__kouboInspectDom() : { ok: false })")
                 dom_results.append({**pr, "dom": metrics or {}})
+                if pr["phase"] == "HOLD":
+                    try:
+                        raw_m = page.screenshot(type="jpeg", quality=75)
+                        bgr_m = cv2.imdecode(np.frombuffer(raw_m, dtype=np.uint8), cv2.IMREAD_COLOR)
+                        if bgr_m is not None:
+                            uf = (metrics or {}).get("ui_focus") or {}
+                            modes = uf.get("modes") or []
+                            zmax = float(uf.get("max_zoom") or 1.0)
+                            f_lbl = "+".join(modes) + (f"@{zmax:.1f}x" if zmax > 1.05 else "") if modes else "plain"
+                            mobile_tiles.append({
+                                "scene_id": pr["scene_id"],
+                                "t": pr["t"],
+                                "bgr": bgr_m,
+                                "focus_label": f_lbl,
+                                "unfocused_warn": bool(uf.get("raw_unfocused_ui_imgs")),
+                            })
+                    except Exception:
+                        pass
 
             # 若无现成 MP4，在同一浏览器页用极速 JPEG 截屏采集 4fps 连续序列供铁闸 3 分析
             if target_times:
@@ -597,6 +749,85 @@ def run_gates_2_and_3_runtime_audit(
     else:
         g2_checks.append(_item("gate2_flat_hierarchy", "gate2", "pass", "字阶反差清晰有力"))
 
+    # 2.8 横屏软件界面手机可读性硬拦截（允许 OPEN 短暂全景锚点，但 ACTION/HOLD 必须真正聚焦看清）
+    dom_by_scene: dict[int, list[dict[str, Any]]] = {}
+    for r in dom_results:
+        dom_by_scene.setdefault(int(r["scene_index"]), []).append(r)
+
+    ui_unfocused_hits: list[str] = []
+    ui_weak_zoom_hits: list[str] = []
+    dom_cursor_zoom_scenes: set[int] = set()
+    dom_ui_focus_summary: dict[str, list[str]] = {}
+
+    for sc_idx, s_probes in sorted(dom_by_scene.items()):
+        sid = s_probes[0]["scene_id"]
+        is_overview = bool(s_probes[0].get("is_real_ui_overview"))
+        is_no_edit_sc = bool(s_probes[0].get("no_edit"))
+        all_modes: set[str] = set()
+        max_z = 1.0
+        for r in s_probes:
+            uf = ((r.get("dom") or {}).get("ui_focus") or {})
+            for m in (uf.get("modes") or []):
+                all_modes.add(str(m))
+            z_cur = float(uf.get("max_zoom") or 1.0)
+            if z_cur > max_z:
+                max_z = z_cur
+        if "cursor_zoom" in all_modes:
+            dom_cursor_zoom_scenes.add(sc_idx)
+        if all_modes:
+            dom_ui_focus_summary[sid] = sorted(all_modes)
+
+        if is_overview or is_no_edit_sc:
+            continue
+
+        # 检查是否仅挂了 cursor_zoom 壳子却几乎没放大（< 1.32x）
+        if all_modes == {"cursor_zoom"} and max_z < 1.32:
+            ui_weak_zoom_hits.append(f"{sid}(cursor_zoom最大仅{max_z:.2f}x<1.32x)")
+
+        # 检查 HOLD/LATE/ACTION 是否存在未聚焦缩小宽屏界面截图
+        focus_phases = [r for r in s_probes if r["phase"] in ("ACTION", "HOLD", "LATE")]
+        achieved_focus = any(
+            any(m in ("card_pullout", "clean_closeup", "spotlight_crop") for m in (((r.get("dom") or {}).get("ui_focus") or {}).get("modes") or []))
+            or (
+                "cursor_zoom" in (((r.get("dom") or {}).get("ui_focus") or {}).get("modes") or [])
+                and float((((r.get("dom") or {}).get("ui_focus") or {}).get("max_zoom") or 1.0)) >= 1.32
+            )
+            for r in focus_phases
+        )
+        hold_unfocused: list[dict[str, Any]] = []
+        for r in focus_phases:
+            if r["phase"] in ("HOLD", "ACTION"):
+                uimgs = (((r.get("dom") or {}).get("ui_focus") or {}).get("raw_unfocused_ui_imgs") or [])
+                if uimgs:
+                    hold_unfocused.extend(uimgs)
+        if hold_unfocused and not achieved_focus:
+            u0 = hold_unfocused[0]
+            ui_unfocused_hits.append(
+                f"{sid}: 界面图 {u0.get('src')} ({u0.get('natW')}x{u0.get('natH')}) 缩在 {u0.get('renW')}x{u0.get('renH')} 框内({u0.get('scaleRatio')}x)且未启用有效聚焦"
+            )
+
+    if ui_unfocused_hits or ui_weak_zoom_hits:
+        bad_msgs = ui_unfocused_hits + ui_weak_zoom_hits
+        g2_checks.append(_item(
+            "gate2_ui_focus_readability",
+            "gate2",
+            "fail",
+            f"横屏界面手机小窗可读性拦截（{len(bad_msgs)} 幕未替观众聚焦看清小字）: {'; '.join(bad_msgs[:3])}",
+            "使用四招聚焦工具箱之一：ctx.cursorFocusZoom(>=1.5x鼠标跟焦推近) / ctx.uiCardPullout(局部卡片剥离) / ctx.uiCleanCloseup(去噪特写重绘) / ctx.uiSpotlightCrop(局部大构图聚光)",
+            bad_msgs[:6],
+        ))
+    else:
+        g2_checks.append(_item(
+            "gate2_ui_focus_readability",
+            "gate2",
+            "pass",
+            f"横屏界面手机小窗可读性通过（已检测到 {len(dom_ui_focus_summary)} 幕有效聚焦，0 缩小未聚焦宽屏截图）",
+        ))
+
+    mobile_thumb_path = proj / "output" / "mobile_thumb_check.jpg"
+    if mobile_tiles:
+        _render_mobile_thumb_sheet(mobile_thumb_path, mobile_tiles)
+
     g2_fails = [c for c in g2_checks if c["severity"] == "fail"]
     gate2_res = {
         "gate": "gate2_dom_layout",
@@ -604,6 +835,8 @@ def run_gates_2_and_3_runtime_audit(
         "fail_count": len(g2_fails),
         "warn_count": sum(1 for c in g2_checks if c["severity"] == "warn"),
         "probes_checked": len(dom_results),
+        "ui_focus_summary": dom_ui_focus_summary,
+        "mobile_thumb_jpg": str(mobile_thumb_path) if mobile_thumb_path.is_file() else "",
         "checks": g2_checks,
     }
 
@@ -648,6 +881,8 @@ def run_gates_2_and_3_runtime_audit(
             cm_kind in ("directed", "keyframes", "pull_reveal", "pan_push", "pan_zoom")
             or bool(sc.get("focus_zooms"))
             or bool(sc.get("has_directed_camera"))
+            or (idx in dom_cursor_zoom_scenes)
+            or (str(sc.get("ui_focus_mode") or "").strip().lower() == "cursor_zoom")
         )
 
         # 收集本幕内部所有相邻帧（排除跨幕硬切首帧）
@@ -914,6 +1149,8 @@ def _write_acceptance_markdown(report: dict[str, Any], md_path: Path) -> None:
             lines.append(
                 f"| {c['gate']} | `{c['id']}` | **{icon}** | {c['detail'].replace('|', '/')} | {(c.get('fix_hint') or '-').replace('|', '/')} |"
             )
+    if report["gates"]["gate2"].get("mobile_thumb_jpg"):
+        lines.extend(["", f"手机缩略图可读检查图：`{report['gates']['gate2']['mobile_thumb_jpg']}`"])
     if report["gates"]["gate3"].get("motion_profile_png"):
         lines.extend(["", f"运动法医曲线图：`{report['gates']['gate3']['motion_profile_png']}`"])
     md_path.parent.mkdir(parents=True, exist_ok=True)

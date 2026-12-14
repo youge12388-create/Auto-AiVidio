@@ -57,10 +57,14 @@ description: >-
 
 ## 2. 路线 A：口播三层混合制 × 自由画布 SOP（`make_video.py`）
 
-### 质量与工程底线
-1. **按片型分级适用画面比例护栏**：
-   - `hybrid_talking_head`（真人出镜/实拍混剪默认）：真人出镜 20%–30%（纯配音设 `meta.no_presenter: true`）+ 自有实录/高清真视频/摄影/少量网页证据 40%–50% + AI 原创动态画面 20%–30%；纯代码硬上限：长片 ≥ 60s ≤ 55%（真视频 ≥ 15%），短片 20–59s ≤ 60%（建议 ≤ 55%，真视频 ≥ 12%）；网页证据建议 ≤ 22%（硬上限 35%）；无贴题高清真视频时优先用文生图生成专属定制视觉图（配亚像素缓推）或自由原创画面/Cloud3D，严禁老空镜硬凑。
-   - `pure_motion` / `cinema_3d` / `motion_graphics`（纯动画/纯动态视觉片型，在 `script init --mode pure_motion` 或 `meta.production_mode` 声明）：**豁免纯代码占比上限、真视频空镜占比与最低 B-roll 数量要求（允许最高 100% 原创自由代码/3D 画面）**，自动等效无出镜；但严守反静态 PPT 硬门禁（实帧像素变化 `attention_motion_alive`、动态运镜覆盖率 ≥ 70%、开场钩子、9 项声学体检）。
+### 质量与工程底线（最高总原则：强抓注意力 × 最低完播门槛）
+1. **实拍空镜三道硬红线与防绕过铁律**：
+   - **默认全片型强制实拍保底（废除 `pure_motion` / `cinema_3d` 静默免死金牌）**：长片（≥50s）真实动态实拍 B-roll 硬底线 **≥ 25%**（含真人出镜时真视频 ≥ 20% 且真人+真视频 ≥ 35%）、独立实拍 **≥ 4 段**；中短片（25–49s）真视频 **≥ 20%**（含真人 ≥ 15%）、**≥ 2–3 段**；短视频（18–24s）真视频 **≥ 15%**、**≥ 1 段**；全片**最大无实拍空窗期 ≤ 22.0s**（建议 ≤ 18s）；纯代码硬上限长片 ≤ 55%、短片 ≤ 60%；网页证据建议 ≤ 22%（硬上限 35%）。
+   - **仅限用户显式豁免**：只有用户本人明确要求纯 3D/纯抽象片并在 `meta.broll_waiver` 写入 `approved_by_user: true` 与 `>=6` 字理由时方可豁免实拍红线（`vibe.py` 对配音解说长片同样校验 `brollWaiver`）。
+   - **宁缺毋滥防凑数**：若策划阶段发现缺少高度贴题的实拍空镜，必须立即向用户预警（补素材或调整讲法），严禁塞入无关的敲键盘/航拍老空镜凑数。
+2. **横屏界面四招聚焦与冷却防重红线**：
+   - 凡展示软件界面、菜单、设置项或价格表且口播点名细节，必须在 `ACTION`/`HOLD` 通过四招聚焦之一确保手机小窗一眼看清：`ctx.cursorFocusZoom`（鼠标跟焦推近 ≥1.5×）、`ctx.uiCardPullout`（局部卡片剥离浮出）、`ctx.uiCleanCloseup`（去噪特写重绘）、`ctx.uiSpotlightCrop`（局部大构图聚光）。
+   - **防机械重复冷却锁**：禁止相邻两幕界面连续使用 `cursor_zoom`，全片界面幕 ≥4 幕时 `cursor_zoom` 占比 ≤ 50%，避免满片缩放引发晕动与疲劳。
 2. **清晰度护栏 × 自由叠合**：非 `ambient_bg` 媒体放大硬上限 **`≤ 1.25×`**（低清/跨幅面/截图用 `layout: "auto"`, `frame: "auto"`，竖图进横屏路由 `device_phone`）；原生透明通道素材（Blender ProRes 4444 `.mov` / Manim `.mov` / 透明 `.png`）自动保留 Alpha；`hetongxue`/`mediastorm` 拿到原生 ≥ 1080p 实拍允许裸全屏直出（`layout: "full"`, `allow_fullbleed: true`, `frame: "none"`）；画框与字幕配色由 `meta.palette` / `meta.subtitle` / `clip.palette` 自由设定；自由画布代码可用 `ctx.mediaBox` 精确对齐实拍边框做 `layer: "media_sandwich"` / `"over_person"` / `"ar_sandwich"` 透明前景排版；需要把画面突然平移放大看清细节时，按需调用 `camera_track` / `scene.focus_zooms`。
 3. **剪辑节奏铁律（详见 `skills/editing-craft/SKILL.md`）**：先定节奏基准（`xiaolin` / `hetongxue` / `mediastorm` / `koubo_pip`）；72%–91% 的剪辑挂在具体实体词/数字/转折词上，严禁每行字幕翻页 PPT；停顿后词早 `~120ms` 切进停顿、句中词卡 Whisper 开口 `~0ms`；换镜 87%–95% 用硬切、80%–90% 低能量；字/图停留 `≥ 1.0s`，最后动作离下一刀 `≥ 0.5s`；登记 `no_edit` 留白句与每刀 `why`；粗剪接缝帧级掩盖；口播提速（1.03–1.10×）只能前置加速人声与时间轴。
 4. **声音与画后 Sound Skill 精修**：前期只定音乐骨架（17 首真实 BGM 风格、响度档位与金句留白），**不在画面未画完前盲猜零碎音效**；等全片画面定型出接触表后，独立运行画后 Sound Skill 精修（`make_video.py sound brief` → 对照接触表材质与精确毫秒动作点编排 → `make_video.py sound polish` 联动 44 槽实录 + 按需联网 Sound Skill 搜选 + 预混音 9 项体检，**切回主讲默认不加音效**，详见 `skills/sound/SKILL.md`）。

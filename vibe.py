@@ -1780,6 +1780,7 @@ def cmd_render(args: argparse.Namespace) -> None:
     out_w, out_h = args.width, args.height
     if inp.is_file():
         duration = float(probe_video(inp)["duration"])
+        pre_meta = None
     else:
         # 纯音乐无原片模式：优先从 timeline.json 或一次性探测 film.js 获取时长
         pre_meta: dict[str, Any] | None = None
@@ -1791,6 +1792,32 @@ def cmd_render(args: argparse.Namespace) -> None:
                 b.close()
             duration = _resolve_vibe_duration(proj, inp, pre_meta)
     total_frames = int(round(duration * out_fps))
+
+    # 实拍空镜防绕过门禁：禁止拿 Vibe 纯 3D 管线替口播/解说视频静默跳过实拍空镜
+    # 仅当用户显式批准纯 3D 豁免（meta.brollWaiver.approvedByUser=true + reason>=6字）或 --skip-gate 时放行
+    is_voiceover_explainer = (not inp.is_file()) and (
+        (proj / "voice_master.wav").is_file() or (proj / "subtitles.json").is_file()
+    )
+    if not is_shard and not getattr(args, "skip_gate", False) and is_voiceover_explainer and duration >= 20.0:
+        if pre_meta is None:
+            with sync_playwright() as pw:
+                b, _, _, pre_meta = _open_stage_page(pw, proj, out_w, out_h, external_sub=True, fps=int(round(out_fps)))
+                b.close()
+        fm_meta = (pre_meta or {}).get("meta") if isinstance(pre_meta, dict) else {}
+        waiver = (fm_meta or {}).get("brollWaiver") or (fm_meta or {}).get("broll_waiver") or {}
+        waiver_ok = (
+            isinstance(waiver, dict)
+            and (waiver.get("approvedByUser") is True or waiver.get("approved_by_user") is True)
+            and len(str(waiver.get("reason") or "").strip()) >= 6
+        )
+        if not waiver_ok:
+            print(
+                "[BROLL GATE BLOCKED] 检测到配音解说类长片尝试在 Vibe 纯 3D 管线零实拍出片！\n"
+                "  - 依据最高原则（强抓注意力 × 最低完播门槛），配音解说/工具科普片默认必须包含贴题实拍空镜（建议走混合制管线 make_video.py）。\n"
+                "  - 仅当用户明确要求纯 3D 概念片时，方可在 film.js 的 meta.brollWaiver 中填写 { approvedByUser: true, reason: '...' } 放行。",
+                file=sys.stderr,
+            )
+            sys.exit(2)
 
     # Worker shard mode (invoked internally by parent parallel orchestrator)
     if is_shard:
