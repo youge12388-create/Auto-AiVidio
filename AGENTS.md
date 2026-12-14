@@ -53,7 +53,7 @@
 
 - **实拍 3D 相机追踪**。先跑 `vibe.py track projects/<name> --input "<原片.mp4>"` 并检查诊断图。按原片画幅用 `VibeKit.AR.applyTrackedCamera` 直接应用 `ctx.track`，不重复翻转坐标。桌面用 `createShadowCatcher` 透明接影，固定物体用 `createDepthOccluder` 只写深度（`ar_tracked`）。通用前景物体遮罩用 `--occluder-box x,y,w,h` 生成，切到 `ar_occluded` 并明确前后层。
 
-- **创作与反过拟合纪律**：先用《美学圣经》五条底层公理与四步动态决策树为本片从零演绎物理容器与运镜语法，再改写审美决定表 `style_contract`（由 `ctx.style` 统一色彩、字体与材质）。优先调用跨题材底层物理原语（`cinemaCameraRig`、`sampleCameraTrack`、`flashMontage`、`cueRaw(..., {finishAt: true})`），绝不为凑复用率把旧题材壳子硬套到新文案上；数字只缓动一次，同一因果维度的长幕保持连续镜头演进，预审检查 25% / 60% / 88% 实帧，禁用无意义震屏、闪白、砸字轰炸。完片后仅将真正跨题材通用的底层机制通过 `hub promote` 沉淀。
+- **创作与反过拟合纪律**：先用《美学圣经》五条底层公理与四步动态决策树为本片从零演绎物理容器与运镜语法，再改写审美决定表 `style_contract`（由 `ctx.style` 统一色彩、字体与材质）。优先调用跨题材底层物理原语（`cinemaCameraRig`、`sampleCameraTrack`、`flashMontage`、`cueRaw(..., {finishAt: true})`），绝不为凑复用率把旧题材壳子硬套到新文案上；**严禁为应付静态检查叠加无观察目标的整屏慢放大、飘忽呼吸特效、暗黑网页表单小作文或 PPT 装饰页眉**，画布稳如磐石、动作服务真实因果（具象电影画面、100–160px 超大字阶、黑白极性硬切、柔焦让位、跨屏互动与红线划除），数字只缓动一次，同一因果维度的长幕保持连续镜头演进，预审检查 25% / 60% / 88% 实帧，禁用无意义震屏、闪白、砸字轰炸。完片后仅将真正跨题材通用的底层机制通过 `hub promote` 沉淀。
 
 - **读口播内容用 `make_video.py brief` 或 `subtitles.json`**，严禁整读词级 `transcript.json`；
 - **机械活交脚本、创意与审美留给 AI**：先跑 `make_video.py lookdev projects/<name>` 拿素材色温档案，`make_video.py lexicon` 查专业黑话（264 条动效/运镜/布光 + 48 套影像史流派），`make_video.py script init projects/<name>` 生成带语音锚点的《声画同步导演画面稿》并逐幕写实、`script validate/compile` 校验编译 → 原创 2–3 套概念样帧 HTML 跑 `--concepts` 给用户选方向 → 跑 `make_video.py scaffold projects/<name>` 生成纯时间轴与高清素材占位骨架 + 空白 `scenes.js/css` → **把全部精力倾注在每一幕的原创视觉设计与自由代码实现上**（幕内动画用 `ctx.cue("词")` 卡人声出口点，严禁盲猜秒数）；
