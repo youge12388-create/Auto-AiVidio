@@ -8,19 +8,24 @@
 
 ## 核心架构与特性
 
-### 1. 零模板自由画布架构（彻底去模板化）
-- **纯透明裸舞台（`templates/canvas_stage.html` + `canvas_kit.js`）**：已彻底拆除旧固定模板与主题色板限制，默认无固定背景、无预设网格、无强制 72px 顶部栏，全画幅自由构图。
-- **一幕一画，拒绝套壳卡片**：AI 先通读文案并用 `make_video.py lookdev` 提取实拍素材色温，再为每条视频确立专属美术世界观，直接在项目目录编写 `scenes.js` / `scenes.css`（`KouboCanvas.defineScene(id, ctx => ...)`）或独立单幕 HTML（`scenes/sXX.html`），自由驾驭 **HTML/CSS、精细 SVG 矢量插画、Canvas 2D、Three.js WebGL 2.0、GLSL Shader、离线 Lottie** 与外部引擎。
-- **确定性时间铁律**：所有自由动画均为 `ctx.localT` / `ctx.t` 的纯函数（内置弹簧/缓动/伪随机哈希工具，严禁 `Date.now` 或定时器），确保多进程并行抽帧 100% 确定性不抖动。
+### 1. 零模板自由画布与“注意力引擎”精工组件（彻底去模板化 & 去伪动态）
+- **纯透明裸舞台（`templates/canvas_stage.html` + `canvas_kit.js`）**：彻底拆除旧固定模板与主题色板限制，默认无固定背景、无预设网格、无强制 72px 顶部栏，全画幅自由构图；并**彻底禁用无观察目标的整屏慢放大、自动画框呼吸缩放与 `Math.sin` 飘忽晃动**。
+- **十大对标级“注意力引擎”组件与无过冲四曲线**：沉淀跨题材通用的导演级底层能力——无过冲平滑落定 `settle` / `glide` / `wipe` / `cameraEase` 与字宽自适应 `fitFontSize`，以及 `directedCamera`（定点推近停稳阅读）、`spotlight`（像素级圆角挖空局部压暗聚光）、`handoff` / `reflow`（跨幕与舞台内空间重排）、`materialVerdict`（实景柔焦退后→结论立住）、`strikeFlip`（红线一笔划穿 / 3D 翻牌破立）、`realUIStage`（高保真 Mac/手机交互窗）、`persistentLoopBar`（跨幕未闭合悬念条）、`montageGridDive`（蒙太奇→九宫格炸开→钻入单格）、`kineticHeadline`（100–180px 海报字阶与光缝破黑）与 `pullOut3D`（2D 破壁拉远进 3D 空间）。
+- **随仓精工字体栈（彻底告别微软雅黑）**：内置 `templates/fonts/` 商用开源字体栈（`MiSans` 400/500/600/900、`锐字真言`、`SourceCodePro`、`得意黑`、`霞鹜文楷`），开启 `font-synthesis: none` 并同步升级底部精工暗胶囊字幕。
+- **确定性时间铁律**：所有自由动画均为 `ctx.localT` / `ctx.t` 的纯函数（严禁 `Date.now`、`Math.random` 或定时器），确保多进程并行抽帧 100% 确定性不抖动。
 
 ### 2. 三轨协同制作引擎
 1. **口播混合制 + 自由画布引擎（`make_video.py`）**：真人出镜（YuNet 自动人脸定位与平滑缩放/Push Zoom）+ 高清实录/网页证据/亚像素推镜 + AI 原创自由动态画面 + 剪映多轨草稿导出。
 2. **Vibe Motion 3D 与音乐卡点引擎（`vibe.py` + `vibe/`）**：Three.js WebGL 2.0 60fps 锁帧自由 3D 空间、BGM 节拍网格自动分析与强拍卡点、AR 人物景深夹心合成。
 3. **云端 GPU 电影级 Blender 光追引擎（`make_video.py cloud3d`）**：通过 `google-colab-cli` 调度云端 GPU 跑无头 Blender 4.2 Cycles OptiX 路径追踪中文 3D 镜头，支持全屏 MP4 与透明底 ProRes 4444 MOV 自动归档至 `projects/<name>/assets/own/`，渲染完自动关机释放算力。
 
-### 3. 前置硬停双闸口防返工工作流
-- **闸口 1（动工前 · 概念策划与样帧拍板）**：先用 `make_video.py lookdev projects/<name> --concepts ...` 生成 2–3 套原创概念对比样帧 `output/style_preview.jpg`，连同逐幕视觉设想与配音规划一起呈报确认，拍板后再写全片代码。
-- **闸口 2（渲染前 · 接触表验收）**：通过 `make_video.py preflight projects/<name>` 串联防复用台账、渲染前校验与一屏审片接触表 `output/contact_sheet.jpg`，肉眼验收并获批准后才加 `--approved` 正式渲染。
+### 3. 前置硬停双闸口 + 防劣质视频“四道铁闸”审核验收机制
+- **动工与渲染双闸口**：先用 `make_video.py lookdev projects/<name> --concepts ...` 出 2–3 套原创概念对比样帧 `output/style_preview.jpg` 拍板方向（闸口 1）；画面完成后用 `make_video.py preflight projects/<name> --strict` 产出接触表与体检报告确认（闸口 2），获批准后才加 `--approved` 渲染。
+- **防劣质视频四道铁闸（`src/koubo/acceptance_gate.py` + `make_video.py accept <project> --strict`）**：彻底废除作者自填 5 分混过关的假机制，任一铁闸阻断即拒绝 `render`：
+  1. **铁闸 1 · 代码静态扫雷**：拦截无目标慢缩放、`dolly_drift`、`Math.sin` 飘忽特效、非确定性时间与微软雅黑硬编码；
+  2. **铁闸 2 · 浏览器真渲染 DOM 体检**：在 Chrome 舞台实测每幕关键帧，拦截真实叠字残影、PPT 装饰页眉、满屏 `<24px` 小作文、文字溢出裁切与字体回退；
+  3. **铁闸 3 · 4fps OpenCV 连续运动法医**：输出运动曲线图 `output/motion_profile.png`，精准抓出无目标全局慢放大、往复飘忽晃动、死静止 PPT、全程乱动缺少 ≥0.5s 稳态阅读窗与前 3 秒无钩子（不再误伤正常停稳阅读）；
+  4. **铁闸 4 · 独立盲审官 6 维一票否决**：由未参与编写的独立审片视角对照接触表与运动曲线图出具 `output/blind_review.json` 举证打分，任一维 `<4/5` 或总分 `<85/100` 直接一票否决退回返修，并支持 `--from-final` 对渲染后的最终 MP4 二次验尸。
 
 ### 4. 口播剪辑节奏引擎与自适应画框
 - **融合 `skJack/kelip-edit` 的口播剪辑决策（`skills/editing-craft/SKILL.md` + `make_video.py editplan`）**：整合 613 分钟 / 14,663 个头部口播剪辑统计基准（`xiaolin` / `hetongxue` / `mediastorm` / `koubo_pip`），支持录前估时（`estimate`）、挂词精确帧号解析（`resolve`）与节奏核查（`check`）。
@@ -119,12 +124,15 @@ bash ./setup.sh
 
 # 4. 在项目目录编写 scenes.js / scenes.css（或 scenes/sXX.html）并完善 storyboard.json
 
-# 5. 闸口 2：一步预检 + 生成全片接触表（支持启动本地浏览器微调工作台 studio）
+# 5. 闸口 2 + 防劣质四道铁闸：一键预检 + 独立盲审门禁 + 画后声音精修
 .venv\Scripts\python.exe make_video.py preflight projects/my_video --strict
+.venv\Scripts\python.exe make_video.py sound polish projects/my_video --strict
+.venv\Scripts\python.exe make_video.py accept projects/my_video --strict
 # .venv\Scripts\python.exe make_video.py studio projects/my_video
 
-# 6. 验收批准后渲染输出 1080p 成片 + 三路音轨 + 剪映多轨草稿 + QA 报告
+# 6. 四道铁闸全绿并获用户批准后，渲染输出 1080p 成片 + 三路音轨 + 剪映草稿 + 成片二次运动法医验尸
 .venv\Scripts\python.exe make_video.py render projects/my_video --approved --with-draft --verify
+.venv\Scripts\python.exe make_video.py accept projects/my_video --from-final --strict
 ```
 
 ---
@@ -136,6 +144,7 @@ Auto-AiVidio/
 ├── skills/
 │   ├── auto-aividio/SKILL.md      # 零模板自由画布与 Vibe 3D 双引擎端到端 SOP
 │   ├── editing-craft/SKILL.md     # 融合 kelip-edit 的口播剪辑决策与手法运用大师 Skill
+│   ├── visual-attention/SKILL.md  # 反 PPT 视觉注意力导演指南与四拍结构规范
 │   └── sound/SKILL.md             # 多源峰值对齐微音效检索与声学质检 Skill
 ├── make_video.py                  # 口播 / 自由画布 / Cloud3D 统一命令行入口
 ├── vibe.py                        # Vibe Motion 3D 与 BGM 节拍卡点引擎入口
@@ -147,8 +156,9 @@ Auto-AiVidio/
 │   ├── motion-grammar.md          # 自由画布动效物理手感、弹簧缓动与确定性规范
 │   └── director-playbook.md       # 导演编排法则与留存工程
 ├── templates/
-│   ├── canvas_stage.html          # 纯透明零约束自由画布舞台（支持 Three.js + Lottie + 单幕 HTML）
-│   ├── canvas_kit.js              # KouboCanvas.defineScene 运行时、弹簧数学库与媒体框查询
+│   ├── canvas_stage.html          # 纯透明零约束自由画布舞台（内置精工字体栈、去毒运镜与 DOM 体检探针）
+│   ├── canvas_kit.js              # KouboCanvas 十大注意力引擎组件、无过冲四曲线与语音锚点 API
+│   ├── fonts/                     # 随仓精工商用开源字体包（MiSans / 锐字真言 / SourceCodePro / 得意黑 / 霞鹜文楷）
 │   ├── lottie_plugin.js           # 离线 Lottie 确定性帧同步插件
 │   ├── studio.html                # 本地浏览器可视化微调工作台 UI
 │   └── vendor/                    # 本地离线 three.min.js / lottie.min.js
@@ -162,8 +172,8 @@ Auto-AiVidio/
 │   └── broll_library/             # 本地共享免版权空镜素材池规范
 ├── vendor/
 │   └── FredTalk/                  # Git 子模块：FredTalk Remotion 组件与参考库
-├── src/koubo/                     # 核心 Python 引擎模块（lookdev/editorial/scaffold/compose/audio/qa/cloud3d 等）
-└── tests/                         # 全链路自动化单元测试套件（110 项）
+├── src/koubo/                     # 核心 Python 引擎模块（acceptance_gate/lookdev/editorial/scaffold/compose/audio/qa/cloud3d 等）
+└── tests/                         # 全链路自动化单元测试套件（含防劣质四道铁闸与反面验毒单测）
 ```
 
 ---
