@@ -188,6 +188,7 @@
   const M = KC.math;
   const _iframeCache = new Map();
   let SB = { meta: {}, chapters: [], scenes: [] };
+  let _lastT = 0;
 
   window.__kouboErrors = [];
   function recordError(tag, err) {
@@ -288,6 +289,8 @@
         uiCardPullout: (opts) => KC.uiCardPullout(opts),
         uiCleanCloseup: (opts, ...children) => KC.uiCleanCloseup(opts, ...children),
         uiSpotlightCrop: (opts) => KC.uiSpotlightCrop(opts),
+        chartTrackTour: (opts) => KC.chartTrackTour(Object.assign({ localT }, opts || {})),
+        uiSliceRelay: (opts) => KC.uiSliceRelay(opts),
         cameraFrame: KC.cameraFrame,
         parallax: KC.parallaxLayer,
         reflow: KC.reflowSplit,
@@ -747,10 +750,12 @@
     const subjectAreaRatio = Math.round(((subjW * subjH) / stageArea) * 1000) / 1000;
     const usingYaheiFallback = textBoxes.some((b) => /Microsoft YaHei|SimHei|SimSun/i.test(b.family) && !/KouboSans|KouboDisplay|KouboMono|KouboKai|MiSans/i.test(b.family));
 
-    // 4. 横屏界面聚焦可读性与手机缩略图体检（四招聚焦模式识别 + 拦截无聚焦缩小宽屏截图）
+    // 4. 横屏界面与图表物理光学可读性体检（覆盖图片 + 录屏视频，严打 1.0x 假聚光框、双鼠标打架与底部字幕压盖）
     const uiFocusModes = new Set();
     let maxFocusZoom = 1.0;
     const focusNodes = root.querySelectorAll("[data-koubo-ui-focus], [data-koubo-cursor-zoom='1']");
+    const subtitleZoneCollisions = [];
+    const subtitleSafeY = sw > sh ? sh - 138 : sh - 290;
     for (const fn of focusNodes) {
       const vs = isNodeVisible(fn);
       if (!vs.vis) continue;
@@ -760,46 +765,82 @@
       if (Number.isFinite(zVal) && zVal > maxFocusZoom) maxFocusZoom = zVal;
     }
 
+    // 检查前景聚焦框/关键读数卡是否侵入底部字幕安全区
+    const focusBoxes = root.querySelectorAll("[data-koubo-focus-box='1']");
+    for (const fb of focusBoxes) {
+      if (fb.matches && fb.matches("[data-koubo-ui-focus]")) continue; // 外层全屏容器本身除外
+      const vs = isNodeVisible(fb);
+      if (!vs.vis) continue;
+      const fr = fb.getBoundingClientRect();
+      if (fr.width < 40 || fr.height < 24 || fr.height > sh * 0.85) continue;
+      const horizOverlap = Math.min(fr.right, sw * 0.86) - Math.max(fr.left, sw * 0.14);
+      if (fr.bottom > subtitleSafeY && horizOverlap > 60) {
+        subtitleZoneCollisions.push({
+          text: String(fb.innerText || "").replace(/\s+/g, " ").trim().slice(0, 32),
+          bottom: Math.round(fr.bottom),
+          safeY: Math.round(subtitleSafeY),
+        });
+      }
+    }
+
+    // 检查原录屏自带光标与合成假鼠标冲突（双鼠标打架拦截）
+    const hasNativeCursor = Boolean(
+      root.querySelector("[data-koubo-native-cursor='1']")
+      || (Array.isArray(SB.scenes) && SB.scenes.some((sc) => sc && Number(sc.start || 0) <= _lastT && _lastT <= Number(sc.end || 0) && Boolean(sc.has_native_cursor || (sc.data && sc.data.has_native_cursor))))
+    );
+    const syntheticCursors = Array.from(root.querySelectorAll(".kb-cursor, .kb-focus-cursor, [data-koubo-synthetic-cursor='1']")).filter((n) => isNodeVisible(n).vis);
+    const doubleCursorConflict = hasNativeCursor && syntheticCursors.length > 0;
+
     const rawUnfocusedUiImgs = [];
-    const uiImgNameRe = /(?:^|\/)(?:receipts\/|.*(?:ui|doc|pricing|menu|screen|dashboard|official_home|webpage|credits|panel|table|setting))/i;
-    const allImgs = root.querySelectorAll("img");
-    for (const im of allImgs) {
+    const uiMediaNameRe = /(?:^|\/)(?:receipts\/|.*(?:ui|doc|pricing|menu|screen|dashboard|official_home|webpage|credits|panel|table|setting|chart|bench|workbudd|柱状图|评测|模型|列表|截图|录屏))/i;
+    const allUiMedia = root.querySelectorAll("img, video");
+    for (const im of allUiMedia) {
       if (im.closest && (im.closest("[data-koubo-bg-deco='1']") || im.closest("[data-koubo-ui-backdrop='1']"))) continue;
       const vs = isNodeVisible(im);
       if (!vs.vis) continue;
-      const natW = Number(im.naturalWidth || 0);
-      const natH = Number(im.naturalHeight || 0);
+      const isVid = String(im.tagName || "").toUpperCase() === "VIDEO";
+      const natW = Number(isVid ? (im.videoWidth || im.naturalWidth || 0) : (im.naturalWidth || 0));
+      const natH = Number(isVid ? (im.videoHeight || im.naturalHeight || 0) : (im.naturalHeight || 0));
       if (natW < 420 || natH < 180) continue;
       const srcStr = String(im.getAttribute("src") || im.currentSrc || "");
       const isExplicitUi = im.dataset.kouboUiScreen === "1" || Boolean(im.closest && im.closest("[data-koubo-ui-screen='1']"));
-      const isUiImg = isExplicitUi || uiImgNameRe.test(srcStr);
+      const isUiImg = isExplicitUi || uiMediaNameRe.test(srcStr);
       if (!isUiImg) continue;
 
       const r = im.getBoundingClientRect();
       if (r.width < 24 || r.height < 24) continue;
+      // getBoundingClientRect() 已包含外层所有 CSS transform scale，可直接衡量真实光学渲染倍率
       const scaleRatio = r.width / Math.max(1, natW);
       const focusHost = im.closest ? im.closest("[data-koubo-ui-focus], [data-koubo-cursor-zoom='1']") : null;
       const hostMode = focusHost ? String(focusHost.dataset.kouboUiFocus || (focusHost.dataset.kouboCursorZoom === "1" ? "cursor_zoom" : "")) : "";
       const hostZoom = focusHost ? (parseFloat(focusHost.dataset.kouboFocusZoom || focusHost.dataset.zoom || "1") || 1.0) : 1.0;
 
-      // 判定是否为“宽屏/密字界面被缩小塞在框里，且未启用四招有效聚焦”
+      // 物理可读硬判定：彻底堵死“1.0x 聚光蓝框 / 弱放大录屏”逃避拦截
       let unfocused = false;
+      const replacesTinyUi = hostMode === "card_pullout" || hostMode === "clean_closeup" || hostMode === "slice_relay";
       if (!focusHost) {
-        if (natW >= 1800 && scaleRatio < 0.85) {
+        if (natW >= 1800 && scaleRatio < 0.88) {
           unfocused = true;
-        } else if (natW >= 900 && scaleRatio < 0.78) {
+        } else if (natW >= 900 && scaleRatio < 0.82) {
           unfocused = true;
-        } else if (natW >= 480 && natW < 900 && r.width < sw * 0.42) {
+        } else if (natW >= 480 && natW < 900 && r.width < sw * 0.46) {
           unfocused = true;
         }
-      } else if (hostMode === "cursor_zoom" && hostZoom < 1.32 && natW >= 900 && scaleRatio < 0.78) {
-        unfocused = true;
+      } else if (!replacesTinyUi) {
+        if (hostMode === "spotlight_crop" && hostZoom < 1.48 && scaleRatio < 1.18) {
+          unfocused = true;
+        } else if (hostMode === "cursor_zoom" && hostZoom < 1.50 && natW >= 900 && scaleRatio < 1.15) {
+          unfocused = true;
+        } else if (hostMode === "chart_tour" && hostZoom < 1.55 && natW >= 900 && scaleRatio < 1.18) {
+          unfocused = true;
+        }
       }
 
       if (unfocused) {
-        const fname = srcStr.split("/").pop().split("?")[0] || "ui_image";
+        const fname = srcStr.split("/").pop().split("?")[0] || (isVid ? "ui_video" : "ui_image");
         rawUnfocusedUiImgs.push({
           src: fname.slice(0, 48),
+          mediaTag: isVid ? "video" : "img",
           natW: Math.round(natW),
           natH: Math.round(natH),
           renW: Math.round(r.width),
@@ -810,6 +851,12 @@
         });
       }
     }
+
+    // 采集当前可见文字快照与疑似“未滚到位”的占位数字（供关键台词秒级实帧验货核对）
+    const visibleTextSample = textBoxes.map((b) => b.text).join(" | ").slice(0, 600);
+    const placeholderTokens = textBoxes
+      .filter((b) => /^(?:0\.0+|0%|0x|\?\?x?|\?\?%|--|--%)$/i.test(String(b.text || "").trim()) && b.fs >= 32)
+      .map((b) => ({ text: b.text, fs: Math.round(b.fs), y: Math.round(b.y) }));
 
     return {
       ok: true,
@@ -828,6 +875,10 @@
       clipped_texts: clippedTexts.slice(0, 6),
       loaded_fonts: Array.from(new Set(loadedFonts)),
       yahei_fallback: usingYaheiFallback,
+      visible_text_sample: visibleTextSample,
+      placeholder_tokens: placeholderTokens.slice(0, 6),
+      double_cursor_conflict: doubleCursorConflict,
+      subtitle_zone_collisions: subtitleZoneCollisions.slice(0, 6),
       ui_focus: {
         modes: Array.from(uiFocusModes),
         max_zoom: Math.round(maxFocusZoom * 100) / 100,
@@ -837,6 +888,7 @@
   };
 
   window.renderAt = function (t) {
+    _lastT = Number(t || 0);
     const backdropLayer = document.getElementById("backdrop-layer");
     const scenesLayer = document.getElementById("scenes-layer");
     const overlayLayer = document.getElementById("overlay-layer");

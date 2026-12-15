@@ -20,13 +20,22 @@ from typing import Any
 import cv2
 import numpy as np
 
-from .config import ROOT_DIR, STAGE_HTML_PATH, resolve_canvas_size, resolve_ffmpeg_binaries
+from PIL import Image, ImageDraw, ImageFont
+
+from .config import ROOT_DIR, STAGE_HTML_PATH, resolve_canvas_size, resolve_ffmpeg_binaries, resolve_subtitle_font_path
 from .graphics import _CHROME_ARGS, _STEP_AND_CHECK_INIT_JS, _inject_stage_plugins, resolve_stage_plugins
 from .speech_sync import build_stage_speech_payload
 
 BANNED_AIMLESS_CAMERA_KINDS = frozenset({"dolly_drift", "settle_push"})
 LEGACY_ZOOM_CAMERA_KINDS = frozenset({"push_in", "pull_out", "macro_focus"})
-VALID_UI_FOCUS_MODES = frozenset({"cursor_zoom", "card_pullout", "clean_closeup", "spotlight_crop"})
+VALID_UI_FOCUS_MODES = frozenset({
+    "cursor_zoom",
+    "card_pullout",
+    "clean_closeup",
+    "spotlight_crop",
+    "chart_tour",
+    "slice_relay",
+})
 
 BLIND_REVIEW_DIMENSIONS: tuple[tuple[str, str, float], ...] = (
     ("restraint_no_slop", "稳重与运动克制（0 瞎放大 / 0 飘忽特效 / 聚焦招式不重复晕屏）", 0.22),
@@ -119,6 +128,10 @@ def _extract_scene_ui_focus_plan(
                 modes.add("clean_closeup")
             if re.search(r"\buiSpotlightCrop\s*\(", body):
                 modes.add("spotlight_crop")
+            if re.search(r"\bchartTrackTour\s*\(", body):
+                modes.add("chart_tour")
+            if re.search(r"\buiSliceRelay\s*\(", body):
+                modes.add("slice_relay")
 
     # 2. 按时间顺序汇总全片界面聚焦序列（优先真实代码识别，补充显式 ui_focus_mode 声明）
     ui_sequence: list[tuple[str, str]] = []
@@ -336,8 +349,122 @@ def run_gate1_static_code_audit(proj: Path, storyboard: dict[str, Any]) -> dict[
             "gate1",
             "warn",
             f"检测到单幕鼠标跟焦变焦停靠点过多（易引发晕动感）: {', '.join(bounce_scenes[:4])}",
-            "单幕建议只推近 1 次（至多 1 次小幅平推），避免放大→缩回→再放大的来回抖动",
+            "单幕建议只推近 1 次（至多 1 次小幅平推），或改用 chartTrackTour（单次进局轨道漫游）/ uiSliceRelay（切片破屏接力）",
             bounce_scenes,
+        ))
+
+    # 1.5 原录屏自带鼠标与合成假光标静态冲突检查（彻底杜绝“双鼠标打架”）
+    native_cursor_scenes: set[str] = set()
+    ev_map = meta.get("material_evidence_map") if isinstance(meta.get("material_evidence_map"), list) else []
+    native_cursor_srcs = {
+        str(e.get("src") or "").replace("\\", "/").lower()
+        for e in ev_map
+        if isinstance(e, dict) and e.get("has_native_cursor") is True and str(e.get("src") or "").strip()
+    }
+    for idx, sc in enumerate(scenes):
+        sid = str(sc.get("id") or sc.get("renderer") or f"s{idx + 1:02d}")
+        sc_data = sc.get("data") if isinstance(sc.get("data"), dict) else {}
+        if sc.get("has_native_cursor") is True or sc_data.get("has_native_cursor") is True:
+            native_cursor_scenes.add(sid)
+            continue
+        if native_cursor_srcs:
+            dumped = json.dumps(sc_data, ensure_ascii=False).replace("\\", "/").lower()
+            if any(ns and Path(ns).name in dumped for ns in native_cursor_srcs):
+                native_cursor_scenes.add(sid)
+
+    double_cursor_code_hits: list[str] = []
+    if native_cursor_scenes:
+        def_re_nc = re.compile(r"""(?:KC|KouboCanvas|KouboStage)\.(?:defineScene|registerRenderer)\s*\(\s*['"]([^'"]+)['"]""")
+        for _fname, raw in js_files:
+            cleaned = _strip_js_comments(raw)
+            matches = list(def_re_nc.finditer(cleaned))
+            for i, m in enumerate(matches):
+                sid = m.group(1).strip()
+                if sid not in native_cursor_scenes:
+                    continue
+                body = cleaned[m.start() : (matches[i + 1].start() if i + 1 < len(matches) else len(cleaned))]
+                if re.search(r"\bcursorFocusZoom\s*\(", body) and not re.search(r"showCursor\s*:\s*false", body):
+                    double_cursor_code_hits.append(f"{sid}(原录屏自带鼠标却未关闭 showCursor)")
+                elif re.search(r"kb-cursor|kb-focus-cursor|kouboSyntheticCursor", body):
+                    double_cursor_code_hits.append(f"{sid}(原录屏自带鼠标却绘制了合成光标)")
+    if double_cursor_code_hits:
+        checks.append(_item(
+            "gate1_native_cursor_conflict",
+            "gate1",
+            "fail",
+            f"检测到双鼠标打架风险: {'; '.join(double_cursor_code_hits[:4])}",
+            "原录屏自带鼠标时禁止再叠加假光标，设置 showCursor: false 或改用 uiSliceRelay / 稳态大裁切聚光",
+            double_cursor_code_hits,
+        ))
+    else:
+        checks.append(_item("gate1_native_cursor_conflict", "gate1", "pass", "未发现原录屏鼠标与合成光标冲突"))
+
+    # 1.6 活水增量组件防偷懒检查（允许自由复用成熟旧组件，但真实成片必须实打实产出并上屏至少 1 个新组件/新表现）
+    duration_est = float(meta.get("duration") or 0.0)
+    if duration_est <= 0.0 and scenes:
+        duration_est = max(float(sc.get("end", 0.0)) for sc in scenes)
+    enforce_comp_inc = (
+        bool(meta.get("require_new_components"))
+        or (duration_est >= 25.0 and len(scenes) >= 4 and not bool(meta.get("skip_increment_check")))
+    )
+    declared_new_comps = meta.get("new_components") if isinstance(meta.get("new_components"), list) else []
+    all_js_blob = "\n".join(_strip_js_comments(raw) for _fn, raw in js_files)
+    verified_new_comps: list[str] = []
+    hollow_new_comps: list[str] = []
+    for item in declared_new_comps:
+        if isinstance(item, str):
+            cname = item.strip()
+            call_sym = cname
+        elif isinstance(item, dict):
+            cname = str(item.get("name") or item.get("id") or "").strip()
+            call_sym = str(item.get("symbol") or item.get("renderer") or cname).strip()
+        else:
+            continue
+        if not cname:
+            continue
+        # 核验该新组件/新机制确实在本片 JS 代码或分镜场景中被实际调用，拒绝空壳申报
+        used_in_js = bool(call_sym and re.search(re.escape(call_sym), all_js_blob))
+        used_in_sb = any(
+            call_sym in (str(sc.get("id") or ""), str(sc.get("renderer") or ""), str(sc.get("ui_focus_mode") or ""))
+            for sc in scenes
+        )
+        if used_in_js or used_in_sb:
+            verified_new_comps.append(cname)
+        else:
+            hollow_new_comps.append(cname)
+
+    if enforce_comp_inc:
+        if hollow_new_comps:
+            checks.append(_item(
+                "gate1_new_component_increment",
+                "gate1",
+                "fail",
+                f"申报的新组件未在成片代码/分镜中实际使用（禁止空壳凑数）: {', '.join(hollow_new_comps[:4])}",
+                "确保 meta.new_components 申报的新视觉组件真实调用并渲染在本片核心段落中",
+                {"verified": verified_new_comps, "hollow": hollow_new_comps},
+            ))
+        elif len(verified_new_comps) < 1:
+            checks.append(_item(
+                "gate1_new_component_increment",
+                "gate1",
+                "fail",
+                "本片未申报并实装任何新视觉组件/新镜头表现（允许自由复用旧组件，但每片必须至少产出 1 个新组件防偷懒）",
+                "为本片量身新做至少 1 个新视觉组件或交互机制（如 chartTrackTour / uiSliceRelay 或项目专属新组件），并在 meta.new_components 中登记实际调用符号",
+            ))
+        else:
+            checks.append(_item(
+                "gate1_new_component_increment",
+                "gate1",
+                "pass",
+                f"组件活水增量校验通过（旧组件自由复用 + 本片实装 {len(verified_new_comps)} 个新组件: {', '.join(verified_new_comps[:4])}）",
+                evidence={"verified_new_components": verified_new_comps},
+            ))
+    else:
+        checks.append(_item(
+            "gate1_new_component_increment",
+            "gate1",
+            "pass",
+            f"短测试片跳过组件增量门槛（已实装新组件: {', '.join(verified_new_comps) if verified_new_comps else '未申报'}）",
         ))
 
     fails = [c for c in checks if c["severity"] == "fail"]
@@ -346,6 +473,7 @@ def run_gate1_static_code_audit(proj: Path, storyboard: dict[str, Any]) -> dict[
         "status": "fail" if fails else "pass",
         "fail_count": len(fails),
         "warn_count": sum(1 for c in checks if c["severity"] == "warn"),
+        "verified_new_components": verified_new_comps,
         "checks": checks,
     }
 
@@ -501,6 +629,298 @@ def _render_motion_profile_chart(
         out_path.write_bytes(buf.tobytes())
 
 
+def _load_pil_cn_font(size: int = 16) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    try:
+        fp = resolve_subtitle_font_path("capsule_dark")
+        if fp and Path(fp).is_file():
+            return ImageFont.truetype(str(fp), size=size)
+    except Exception:
+        pass
+    return ImageFont.load_default()
+
+
+def _analyze_frame_lower_void(bgr: np.ndarray) -> dict[str, Any]:
+    """检测暗底画面下半内容区（字幕上方 y=45%..80%）是否存在大片空黑干等区。"""
+    if bgr is None or bgr.size == 0:
+        return {"is_void": False, "dark_ratio": 0.0, "std": 0.0, "upper_bright_ratio": 0.0}
+    h, w = bgr.shape[:2]
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    upper = gray[int(h * 0.08) : int(h * 0.42), int(w * 0.06) : int(w * 0.94)]
+    lower = gray[int(h * 0.46) : int(h * 0.80), int(w * 0.10) : int(w * 0.90)]
+    if upper.size == 0 or lower.size == 0:
+        return {"is_void": False, "dark_ratio": 0.0, "std": 0.0, "upper_bright_ratio": 0.0}
+    dark_ratio = float(np.mean(lower < 34))
+    low_std = float(np.std(lower))
+    upper_bright = float(np.mean(upper > 58))
+    upper_mean = float(np.mean(upper))
+    # 仅针对深色界面场景（上方已有亮字/卡片，下方几乎一整片纯黑无信息）
+    is_void = (upper_mean < 120.0) and (upper_bright >= 0.035) and (dark_ratio >= 0.90) and (low_std <= 9.5)
+    return {
+        "is_void": bool(is_void),
+        "dark_ratio": round(dark_ratio, 3),
+        "std": round(low_std, 2),
+        "upper_bright_ratio": round(upper_bright, 3),
+    }
+
+
+def _detect_unmagnified_blue_spotlight_frame(bgr: np.ndarray) -> dict[str, Any]:
+    """针对已渲染成片帧：检测是否在缩小角落或宽图小局部上套了蓝/亮色细框却未真正放大。"""
+    if bgr is None or bgr.size == 0:
+        return {"flagged": False, "reason": ""}
+    h, w = bgr.shape[:2]
+    # 定位高饱和蓝色边框像素（典型 spotlight ring: B 高、R 低、B-R 差值明显）
+    b_ch = bgr[:, :, 0].astype(np.int16)
+    g_ch = bgr[:, :, 1].astype(np.int16)
+    r_ch = bgr[:, :, 2].astype(np.int16)
+    blue_mask = ((b_ch > 145) & (b_ch - r_ch > 58) & (g_ch > 65)).astype(np.uint8) * 255
+    # 屏蔽底部字幕带
+    blue_mask[int(h * 0.83) :, :] = 0
+    cnts, _ = cv2.findContours(blue_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    for cnt in cnts:
+        x, y, bw, bh = cv2.boundingRect(cnt)
+        if bw < int(w * 0.09) or bh < int(h * 0.032):
+            continue
+        # 检验是否为空心边框（框内蓝色占比低，说明是细描边空心框而非实心蓝色色块/柱子）
+        roi_mask = blue_mask[y : y + bh, x : x + bw]
+        fill_ratio = float(np.mean(roi_mask > 0))
+        if fill_ratio > 0.36:
+            continue
+        w_ratio = bw / max(1.0, float(w))
+        h_ratio = bh / max(1.0, float(h))
+        # 情况 1：画了一个很小的细蓝框（宽度 < 26% 或高度 < 13%），说明原图根本没放大就把观众视线圈向蚂蚁小字
+        if w_ratio < 0.28 or h_ratio < 0.13:
+            return {
+                "flagged": True,
+                "reason": f"检测到极小聚光蓝框({bw}x{bh}, 仅占画幅 {w_ratio:.0%}x{h_ratio:.0%})，原图未真放大，手机端无法看清",
+                "bbox": [int(x), int(y), int(bw), int(bh)],
+            }
+        # 情况 2：半屏角落里的暗底界面框（如 00:01 右侧 30%x45% 的暗灰录屏蓝框），框内平均亮度极暗且偏居角落
+        roi_gray = cv2.cvtColor(bgr[y : y + bh, x : x + bw], cv2.COLOR_BGR2GRAY)
+        bright_text_ratio = float(np.mean(roi_gray > 140))
+        if w_ratio < 0.36 and h_ratio < 0.56 and bright_text_ratio < 0.018:
+            return {
+                "flagged": True,
+                "reason": f"检测到偏角暗底小框聚焦({bw}x{bh}, 亮字像素仅 {bright_text_ratio:.1%})，缩在半屏未放大",
+                "bbox": [int(x), int(y), int(bw), int(bh)],
+            }
+    return {"flagged": False, "reason": ""}
+
+
+_PAYOFF_TOKEN_RE = re.compile(
+    r"(?:\d+(?:\.\d+)?\s*(?:倍|%|分|回|次|点|万|亿|x|×)"
+    r"|(?:二十|十五|十二|十|三|四|两|一)[倍回档项]"
+    r"|(?:DeepSeek|Kimi|GLM|MiniMax|Opus|GPT|WorkBuddy)[A-Za-z0-9\.\-\s]{0,14}"
+    r"|全场第一|高倍率|地板档|消耗列表)",
+    re.IGNORECASE,
+)
+
+
+def _extract_expected_numeric_tokens(text: str) -> list[str]:
+    """从口播台词中抽取明确的非零阿拉伯数字（用于核查是否滞后停留在 0.0 / ??）。"""
+    out: list[str] = []
+    for m in re.finditer(r"(?<![A-Za-z0-9\.])(\d+(?:\.\d+)?)(?:\s*(?:%|倍|x|×|分|回|点))?", str(text or "")):
+        raw = m.group(1)
+        try:
+            if float(raw) > 0.0:
+                out.append(raw)
+        except Exception:
+            pass
+    return out
+
+
+def _build_payoff_probe_points(
+    proj: Path,
+    storyboard: dict[str, Any],
+    duration: float,
+) -> list[dict[str, Any]]:
+    """生成全片《关键台词秒级验货点》：优先读取 payoff_manifest，并自动补充字幕中所有关键数字/名词/对比句。"""
+    meta = storyboard.get("meta") if isinstance(storyboard.get("meta"), dict) else {}
+    manifest = storyboard.get("payoff_manifest") or meta.get("payoff_manifest") or []
+    points: list[dict[str, Any]] = []
+    used_times: list[float] = []
+
+    def _add_point(pt: dict[str, Any]) -> None:
+        t_val = float(pt.get("t", -1.0))
+        if t_val < 0.0 or t_val > max(0.2, duration):
+            return
+        if any(abs(t_val - ut) < 0.75 for ut in used_times):
+            return
+        used_times.append(t_val)
+        points.append(pt)
+
+    for idx, item in enumerate(manifest):
+        if not isinstance(item, dict):
+            continue
+        t_raw = item.get("at_sec") if item.get("at_sec") is not None else item.get("t")
+        if t_raw is None:
+            continue
+        txt = str(item.get("spoken") or item.get("at_word") or item.get("label") or f"关键点#{idx + 1}").strip()
+        exp_toks = [str(x).strip() for x in (item.get("expected_tokens") or []) if str(x).strip()]
+        _add_point({
+            "t": round(float(t_raw), 2),
+            "label": str(item.get("label") or item.get("at_word") or txt[:18]).strip(),
+            "spoken": txt,
+            "expected_tokens": exp_toks,
+            "check_void": bool(item.get("check_void")) or any(k in txt for k in ("回", "次", "对比", "二十倍", "20倍")),
+            "source": "manifest",
+        })
+
+    # 自动从 subtitles.json 补全所有含关键数字/模型名/对比结论的台词落点（取句中偏后 72% 时刻，即关键数字应已落稳）
+    sub_path = proj / "subtitles.json"
+    if sub_path.is_file():
+        try:
+            subs = json.loads(sub_path.read_text(encoding="utf-8"))
+        except Exception:
+            subs = []
+        if isinstance(subs, list):
+            for ln in subs:
+                if not isinstance(ln, dict):
+                    continue
+                txt = str(ln.get("text") or "").strip()
+                if not txt:
+                    continue
+                m = _PAYOFF_TOKEN_RE.search(txt)
+                if not m:
+                    continue
+                st = float(ln.get("start", 0.0))
+                ed = float(ln.get("end", st + 1.2))
+                t_probe = round(min(max(0.15, st + (ed - st) * 0.72), max(0.2, duration - 0.05)), 2)
+                nums = _extract_expected_numeric_tokens(txt)
+                _add_point({
+                    "t": t_probe,
+                    "label": m.group(0).strip()[:18],
+                    "spoken": txt,
+                    "expected_tokens": nums[:2],
+                    "check_void": any(k in txt for k in ("二十回", "十五回", "20回", "15回", "对比", "差了二十倍")),
+                    "source": "auto_subtitle",
+                })
+
+    points.sort(key=lambda p: p["t"])
+    return points[:24]
+
+
+def _render_payoff_audit_sheet(
+    out_path: Path,
+    tiles: list[dict[str, Any]],
+    *,
+    title: str = "关键台词秒级实帧验货单（真实 360px 手机竖屏观看宽度）",
+) -> None:
+    """将全片关键台词精确秒数的真实画面缩至 360px 手机宽度，带清晰中文字体标注拼图。"""
+    if not tiles:
+        return
+    tile_w, tile_h = 360, 202
+    cols = min(4, len(tiles))
+    rows = (len(tiles) + cols - 1) // cols
+    pad, head_h, top_bar = 12, 46, 44
+    gw = cols * tile_w + (cols + 1) * pad
+    gh = top_bar + rows * (tile_h + head_h) + (rows + 1) * pad
+    img_pil = Image.new("RGB", (gw, gh), (15, 19, 28))
+    draw = ImageDraw.Draw(img_pil)
+    f_title = _load_pil_cn_font(20)
+    f_head = _load_pil_cn_font(14)
+    f_sub = _load_pil_cn_font(12)
+
+    fail_cnt = sum(1 for t in tiles if t.get("status") == "fail")
+    title_col = (248, 113, 113) if fail_cnt > 0 else (110, 231, 183)
+    draw.text((pad, 10), f"{title}  |  共 {len(tiles)} 处关键点 · 阻断 {fail_cnt} 处", fill=title_col, font=f_title)
+
+    for idx, item in enumerate(tiles):
+        r, c = idx // cols, idx % cols
+        x0 = pad + c * (tile_w + pad)
+        y0 = top_bar + pad + r * (tile_h + head_h + pad)
+        status = str(item.get("status") or "pass")
+        border_col = (239, 68, 68) if status == "fail" else ((251, 191, 36) if status == "warn" else (52, 211, 153))
+        bg_hdr = (69, 20, 28) if status == "fail" else ((55, 42, 16) if status == "warn" else (18, 42, 34))
+        draw.rectangle([x0, y0, x0 + tile_w, y0 + head_h], fill=bg_hdr)
+        t_sec = float(item.get("t", 0.0))
+        mm, ss = int(t_sec // 60), t_sec % 60
+        tag = "拦截" if status == "fail" else ("注意" if status == "warn" else "通过")
+        spoken_short = str(item.get("spoken") or item.get("label") or "").strip()[:20]
+        note_short = str(item.get("note") or "画面已准时清晰兑现").strip()[:26]
+        draw.text((x0 + 6, y0 + 4), f"[{mm:02d}:{ss:04.1f}] {tag} · {spoken_short}", fill=border_col, font=f_head)
+        draw.text((x0 + 6, y0 + 25), note_short, fill=(226, 232, 240), font=f_sub)
+
+        bgr = item["bgr"]
+        thumb_rgb = cv2.cvtColor(cv2.resize(bgr, (tile_w, tile_h), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2RGB)
+        img_pil.paste(Image.fromarray(thumb_rgb), (x0, y0 + head_h))
+        draw.rectangle([x0, y0, x0 + tile_w - 1, y0 + head_h + tile_h - 1], outline=border_col, width=2)
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    img_pil.save(str(out_path), quality=88)
+
+
+def audit_rendered_video_payoff(
+    video_path: str | Path,
+    *,
+    payoff_points: list[dict[str, Any]],
+    out_sheet_path: str | Path | None = None,
+    title: str = "成片关键台词秒级实帧验货单（360px 手机竖屏实测）",
+) -> dict[str, Any]:
+    """对任意已渲染 MP4 执行关键台词秒级实帧验货，检出空黑干等、未放大细蓝框并产出手机宽度验货拼图。"""
+    vp = Path(video_path).resolve()
+    cap = cv2.VideoCapture(str(vp))
+    if not cap.isOpened():
+        raise FileNotFoundError(f"无法打开待验视频: {vp}")
+    fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    dur = total_frames / max(1.0, fps)
+
+    tiles: list[dict[str, Any]] = []
+    findings: list[dict[str, Any]] = []
+    try:
+        for pt in payoff_points:
+            t_sec = max(0.0, min(dur - 0.05, float(pt.get("t", 0.0))))
+            cap.set(cv2.CAP_PROP_POS_MSEC, t_sec * 1000.0)
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                continue
+            reasons: list[str] = []
+            void_info = _analyze_frame_lower_void(frame)
+            if bool(pt.get("check_void", True)) and void_info["is_void"]:
+                reasons.append(f"下半屏空黑干等(黑区{void_info['dark_ratio']:.0%})")
+            blue_info = _detect_unmagnified_blue_spotlight_frame(frame)
+            if blue_info["flagged"]:
+                reasons.append(blue_info["reason"])
+            manual_flag = str(pt.get("known_issue") or "").strip()
+            if manual_flag:
+                reasons.append(manual_flag)
+            status = "fail" if reasons else "pass"
+            note = "；".join(reasons) if reasons else "画面饱满清晰，无空黑或未放大细框"
+            tiles.append({
+                "t": t_sec,
+                "label": str(pt.get("label") or ""),
+                "spoken": str(pt.get("spoken") or pt.get("label") or ""),
+                "status": status,
+                "note": note,
+                "bgr": frame,
+            })
+            findings.append({
+                "t": round(t_sec, 2),
+                "spoken": str(pt.get("spoken") or ""),
+                "status": status,
+                "reasons": reasons,
+                "void_info": void_info,
+                "blue_box_info": blue_info,
+            })
+    finally:
+        cap.release()
+
+    sheet_out = Path(out_sheet_path).resolve() if out_sheet_path else None
+    if sheet_out and tiles:
+        _render_payoff_audit_sheet(sheet_out, tiles, title=title)
+
+    fail_items = [f for f in findings if f["status"] == "fail"]
+    return {
+        "video": str(vp),
+        "duration": round(dur, 2),
+        "checked_points": len(findings),
+        "fail_count": len(fail_items),
+        "status": "fail" if fail_items else "pass",
+        "sheet_path": str(sheet_out) if (sheet_out and sheet_out.is_file()) else "",
+        "findings": findings,
+    }
+
+
 def _render_mobile_thumb_sheet(
     out_path: Path,
     tiles: list[dict[str, Any]],
@@ -647,6 +1067,56 @@ def run_gates_2_and_3_runtime_audit(
                     except Exception:
                         pass
 
+            payoff_probes = _build_payoff_probe_points(proj, storyboard, duration)
+            payoff_tiles: list[dict[str, Any]] = []
+            payoff_fail_hits: list[str] = []
+            for pp in payoff_probes:
+                pt_sec = float(pp["t"])
+                page.evaluate("([t]) => window.__kouboStepAndCheck(t, false, 'all', false)", [pt_sec])
+                p_dom = page.evaluate("() => (window.__kouboInspectDom ? window.__kouboInspectDom() : { ok: false })") or {}
+                raw_p = page.screenshot(type="jpeg", quality=78)
+                bgr_p = cv2.imdecode(np.frombuffer(raw_p, dtype=np.uint8), cv2.IMREAD_COLOR)
+                if bgr_p is None:
+                    continue
+                p_reasons: list[str] = []
+                # 检查 1：嘴里报出了非零关键数字，但此刻舞台仍挂着醒目的 0.0 / ?? 占位符
+                vis_sample = str(p_dom.get("visible_text_sample") or "")
+                placeholders = p_dom.get("placeholder_tokens") or []
+                exp_toks = [str(x).strip() for x in (pp.get("expected_tokens") or []) if str(x).strip()]
+                if placeholders and exp_toks:
+                    missing_exp = [tok for tok in exp_toks if tok not in vis_sample]
+                    if missing_exp:
+                        ph_txt = ",".join(str(ph.get("text")) for ph in placeholders[:2])
+                        p_reasons.append(f"数字滞后未落稳(仍显示 {ph_txt}，应出现 {missing_exp[0]})")
+                elif exp_toks and pp.get("source") == "manifest":
+                    if not any(tok in vis_sample for tok in exp_toks):
+                        p_reasons.append(f"关键信息未准时兑现(缺 {exp_toks[0]})")
+                # 检查 2：对比/倍率关键帧是否存在下半屏大片空黑干等
+                if bool(pp.get("check_void")):
+                    v_info = _analyze_frame_lower_void(bgr_p)
+                    if v_info["is_void"]:
+                        p_reasons.append(f"下半屏大片空黑干等({v_info['dark_ratio']:.0%})")
+                # 检查 3：此关键时刻是否仍挂着未放大的界面图/录屏或双鼠标/字幕遮挡
+                u_imgs = ((p_dom.get("ui_focus") or {}).get("raw_unfocused_ui_imgs") or [])
+                if u_imgs:
+                    p_reasons.append(f"界面未真放大({u_imgs[0].get('src')})")
+                if p_dom.get("double_cursor_conflict"):
+                    p_reasons.append("双鼠标冲突")
+                if p_dom.get("subtitle_zone_collisions"):
+                    p_reasons.append("聚焦内容压入底部字幕区")
+
+                p_status = "fail" if p_reasons else "pass"
+                if p_reasons:
+                    payoff_fail_hits.append(f"@{pt_sec:.1f}s「{pp['label']}」: {'；'.join(p_reasons)}")
+                payoff_tiles.append({
+                    "t": pt_sec,
+                    "label": pp["label"],
+                    "spoken": pp["spoken"],
+                    "status": p_status,
+                    "note": "；".join(p_reasons) if p_reasons else "准时落稳 · 手机直读",
+                    "bgr": bgr_p,
+                })
+
             # 若无现成 MP4，在同一浏览器页用极速 JPEG 截屏采集 4fps 连续序列供铁闸 3 分析
             if target_times:
                 for t in target_times:
@@ -780,30 +1250,27 @@ def run_gates_2_and_3_runtime_audit(
         if is_overview or is_no_edit_sc:
             continue
 
-        # 检查是否仅挂了 cursor_zoom 壳子却几乎没放大（< 1.32x）
-        if all_modes == {"cursor_zoom"} and max_z < 1.32:
-            ui_weak_zoom_hits.append(f"{sid}(cursor_zoom最大仅{max_z:.2f}x<1.32x)")
+        # 检查是否仅挂了 cursor_zoom / spotlight_crop / chart_tour 壳子却几乎没真放大
+        if all_modes == {"cursor_zoom"} and max_z < 1.50:
+            ui_weak_zoom_hits.append(f"{sid}(cursor_zoom最大仅{max_z:.2f}x<1.50x)")
+        elif all_modes == {"spotlight_crop"} and max_z < 1.48:
+            ui_weak_zoom_hits.append(f"{sid}(spotlight_crop仅{max_z:.2f}x<1.48x，只套框未真放大)")
+        elif all_modes == {"chart_tour"} and max_z < 1.55:
+            ui_weak_zoom_hits.append(f"{sid}(chart_tour最大仅{max_z:.2f}x<1.55x)")
 
-        # 检查 HOLD/LATE/ACTION 是否存在未聚焦缩小宽屏界面截图
+        # 检查 HOLD/ACTION 是否存在未真正放大的宽屏界面图/录屏视频（不再允许 1.0x spotlight_crop 掩盖放行！）
         focus_phases = [r for r in s_probes if r["phase"] in ("ACTION", "HOLD", "LATE")]
-        achieved_focus = any(
-            any(m in ("card_pullout", "clean_closeup", "spotlight_crop") for m in (((r.get("dom") or {}).get("ui_focus") or {}).get("modes") or []))
-            or (
-                "cursor_zoom" in (((r.get("dom") or {}).get("ui_focus") or {}).get("modes") or [])
-                and float((((r.get("dom") or {}).get("ui_focus") or {}).get("max_zoom") or 1.0)) >= 1.32
-            )
-            for r in focus_phases
-        )
         hold_unfocused: list[dict[str, Any]] = []
         for r in focus_phases:
             if r["phase"] in ("HOLD", "ACTION"):
                 uimgs = (((r.get("dom") or {}).get("ui_focus") or {}).get("raw_unfocused_ui_imgs") or [])
                 if uimgs:
                     hold_unfocused.extend(uimgs)
-        if hold_unfocused and not achieved_focus:
+        if hold_unfocused:
             u0 = hold_unfocused[0]
+            mtag = "录屏视频" if u0.get("mediaTag") == "video" else "界面图"
             ui_unfocused_hits.append(
-                f"{sid}: 界面图 {u0.get('src')} ({u0.get('natW')}x{u0.get('natH')}) 缩在 {u0.get('renW')}x{u0.get('renH')} 框内({u0.get('scaleRatio')}x)且未启用有效聚焦"
+                f"{sid}: {mtag} {u0.get('src')} ({u0.get('natW')}x{u0.get('natH')}) 渲染仅 {u0.get('renW')}x{u0.get('renH')} (倍率{u0.get('scaleRatio')}x, 模式={u0.get('hostMode')}@{u0.get('hostZoom')}x)，手机端看不清"
             )
 
     if ui_unfocused_hits or ui_weak_zoom_hits:
@@ -812,8 +1279,8 @@ def run_gates_2_and_3_runtime_audit(
             "gate2_ui_focus_readability",
             "gate2",
             "fail",
-            f"横屏界面手机小窗可读性拦截（{len(bad_msgs)} 幕未替观众聚焦看清小字）: {'; '.join(bad_msgs[:3])}",
-            "使用四招聚焦工具箱之一：ctx.cursorFocusZoom(>=1.5x鼠标跟焦推近) / ctx.uiCardPullout(局部卡片剥离) / ctx.uiCleanCloseup(去噪特写重绘) / ctx.uiSpotlightCrop(局部大构图聚光)",
+            f"横屏界面/图表手机小窗可读性拦截（{len(bad_msgs)} 幕未真放大看清）: {'; '.join(bad_msgs[:3])}",
+            "改用有效高清兑现方式：ctx.chartTrackTour(>=1.8x单次进局漫游) / ctx.uiSliceRelay(真界面底证破屏放大接力) / ctx.uiCardPullout / ctx.uiCleanCloseup / ctx.uiSpotlightCrop(>=1.55x大裁切) / ctx.cursorFocusZoom(>=1.6x)",
             bad_msgs[:6],
         ))
     else:
@@ -821,7 +1288,53 @@ def run_gates_2_and_3_runtime_audit(
             "gate2_ui_focus_readability",
             "gate2",
             "pass",
-            f"横屏界面手机小窗可读性通过（已检测到 {len(dom_ui_focus_summary)} 幕有效聚焦，0 缩小未聚焦宽屏截图）",
+            f"横屏界面与图表物理可读性通过（已检测到 {len(dom_ui_focus_summary)} 幕有效聚焦，0 假聚光框/缩小界面）",
+        ))
+
+    # 2.9 双鼠标打架 & 底部字幕区压盖硬拦截
+    double_cursor_hits: list[str] = []
+    sub_collision_hits: list[str] = []
+    for r in dom_results:
+        d = r.get("dom") or {}
+        tag = f"{r['scene_id']}@{r['t']:.2f}s({r['phase']})"
+        if d.get("double_cursor_conflict"):
+            double_cursor_hits.append(f"{tag}: 原录屏鼠标与后期合成假光标同时出现")
+        for sc_col in (d.get("subtitle_zone_collisions") or []):
+            sub_collision_hits.append(
+                f"{tag}: 聚焦框底部 y={sc_col.get('bottom')}px 侵入字幕安全线({sc_col.get('safeY')}px)「{sc_col.get('text', '')}」"
+            )
+    if double_cursor_hits or sub_collision_hits:
+        comb = double_cursor_hits + sub_collision_hits
+        g2_checks.append(_item(
+            "gate2_double_cursor_and_subtitle_safe",
+            "gate2",
+            "fail",
+            f"画面交互穿帮拦截（{len(comb)} 处）: {'; '.join(comb[:3])}",
+            "原录屏带鼠标时禁叠假光标；聚焦框与读数卡全部抬高至底部字幕安全区（y <= 940px）以上",
+            comb[:6],
+        ))
+    else:
+        g2_checks.append(_item("gate2_double_cursor_and_subtitle_safe", "gate2", "pass", "0 双鼠标打架，0 聚焦内容压盖底部字幕区"))
+
+    # 2.10 关键台词秒级实帧视觉兑现验货（产出 output/payoff_audit_sheet.jpg）
+    payoff_sheet_path = proj / "output" / "payoff_audit_sheet.jpg"
+    if payoff_tiles:
+        _render_payoff_audit_sheet(payoff_sheet_path, payoff_tiles)
+    if payoff_fail_hits:
+        g2_checks.append(_item(
+            "gate2_key_payoff_delivery",
+            "gate2",
+            "fail",
+            f"关键台词秒级视觉兑现拦截（{len(payoff_fail_hits)}/{len(payoff_tiles)} 处未准时或未清晰兑现）: {'; '.join(payoff_fail_hits[:3])}",
+            "确保数字与对比动画提前起跑、在口播吐词毫秒精准落稳（cueRaw finishAt:true），禁止半屏空黑干等与未放大细框",
+            payoff_fail_hits[:8],
+        ))
+    else:
+        g2_checks.append(_item(
+            "gate2_key_payoff_delivery",
+            "gate2",
+            "pass",
+            f"关键台词秒级实帧兑现验货通过（实检 {len(payoff_tiles)} 处关键点，0 滞后 0.0 / 0 空黑干等 / 0 假聚焦）",
         ))
 
     mobile_thumb_path = proj / "output" / "mobile_thumb_check.jpg"
@@ -835,8 +1348,10 @@ def run_gates_2_and_3_runtime_audit(
         "fail_count": len(g2_fails),
         "warn_count": sum(1 for c in g2_checks if c["severity"] == "warn"),
         "probes_checked": len(dom_results),
+        "payoff_probes_checked": len(payoff_tiles),
         "ui_focus_summary": dom_ui_focus_summary,
         "mobile_thumb_jpg": str(mobile_thumb_path) if mobile_thumb_path.is_file() else "",
+        "payoff_audit_sheet_jpg": str(payoff_sheet_path) if payoff_sheet_path.is_file() else "",
         "checks": g2_checks,
     }
 
@@ -1151,6 +1666,8 @@ def _write_acceptance_markdown(report: dict[str, Any], md_path: Path) -> None:
             )
     if report["gates"]["gate2"].get("mobile_thumb_jpg"):
         lines.extend(["", f"手机缩略图可读检查图：`{report['gates']['gate2']['mobile_thumb_jpg']}`"])
+    if report["gates"]["gate2"].get("payoff_audit_sheet_jpg"):
+        lines.extend(["", f"关键台词秒级实帧验货单：`{report['gates']['gate2']['payoff_audit_sheet_jpg']}`"])
     if report["gates"]["gate3"].get("motion_profile_png"):
         lines.extend(["", f"运动法医曲线图：`{report['gates']['gate3']['motion_profile_png']}`"])
     md_path.parent.mkdir(parents=True, exist_ok=True)

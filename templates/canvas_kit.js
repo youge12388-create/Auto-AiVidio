@@ -1943,6 +1943,7 @@
       const compScale = (1 / Math.pow(Math.max(1, cam.zoom), 0.55)) * (pressed ? 0.84 : 1.0);
       cursorNode = el("div", {
         className: "kb-focus-cursor",
+        dataset: { kouboSyntheticCursor: "1" },
         style: {
           position: "absolute",
           left: `${(curCx * w).toFixed(1)}px`,
@@ -2354,6 +2355,545 @@
           transform: `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${cropScale.toFixed(5)})`,
         },
       }, contentNode, spotOverlay),
+      opts.overlay || null,
+    );
+  }
+
+  /**
+   * 1f. ChartTrackTour — 单次进局 · 轨道平移高亮漫游（横屏多组柱状图/长表格防晕神技）
+   * - 仅在开局做 1 次干脆推近至手机一眼直读的大倍率（默认 2.25x），随后放大倍率 100% 锁死不动；
+   * - 随口播各数据节点，镜头沿轨道平稳横移/竖移滑过每个 stop（提前 panDur 起跑，刚好在 stop.at 毫秒稳停落位）；
+   * - 同步将像素级圆角聚光孔平滑过渡到当前柱组，并在安全高对比视区弹出大号落稳读数标签（绝不压底部字幕）。
+   */
+  function chartTrackTour(opts = {}) {
+    const w = Math.max(1, Number(opts.width != null ? opts.width : (_stageW || 1920)));
+    const h = Math.max(1, Number(opts.height != null ? opts.height : (_stageH || 1080)));
+    const localT = Number(opts.localT != null ? opts.localT : 0);
+    const overviewDur = Math.max(0, Number(opts.overviewDur != null ? opts.overviewDur : 0.45));
+    const enterDur = Math.max(0.18, Number(opts.enterDur != null ? opts.enterDur : 0.42));
+    const panDur = Math.max(0.16, Number(opts.panDur != null ? opts.panDur : 0.36));
+    const targetZoom = Math.max(1.65, Number(opts.zoom != null ? opts.zoom : 2.25));
+    const edgeClamp = opts.edgeClamp !== false;
+    const stops = Array.isArray(opts.stops) && opts.stops.length
+      ? opts.stops
+      : [{ id: "s0", at: overviewDur + enterDur, focusX: 0.5, focusY: 0.5, spotRect: { x: 0.25, y: 0.2, w: 0.5, h: 0.6, r: 16 } }];
+
+    const s0 = stops[0];
+    const enterEnd = overviewDur + enterDur;
+    let curZoom = 1.0;
+    let curFx = 0.5;
+    let curFy = 0.5;
+    let curSpot = null;
+    let spotAlpha = 0.0;
+    let activeIdx = -1;
+    let activeArriveP = 0.0;
+
+    if (localT < overviewDur) {
+      curZoom = 1.0;
+      curFx = 0.5;
+      curFy = 0.5;
+      spotAlpha = 0.0;
+      activeIdx = -1;
+    } else if (localT < enterEnd) {
+      const ep = cameraEase(localT, overviewDur, enterDur);
+      curZoom = lerp(1.0, targetZoom, ep);
+      curFx = lerp(0.5, clamp(Number(s0.focusX != null ? s0.focusX : 0.5), 0.05, 0.95), ep);
+      curFy = lerp(0.5, clamp(Number(s0.focusY != null ? s0.focusY : 0.5), 0.05, 0.95), ep);
+      curSpot = s0.spotRect || null;
+      spotAlpha = clamp((ep - 0.15) / 0.85, 0, 1);
+      activeIdx = 0;
+      activeArriveP = ep;
+    } else {
+      // 倍率完全锁死，仅做平稳轨道平移，零来回缩放晕动
+      curZoom = targetZoom;
+      activeIdx = 0;
+      let prev = s0;
+      let next = s0;
+      let segP = 1.0;
+
+      for (let i = 1; i < stops.length; i++) {
+        const stStop = stops[i];
+        const landAt = Number(stStop.at != null ? stStop.at : (enterEnd + i * 2.2));
+        const dur = Math.max(0.14, Number(stStop.panDur != null ? stStop.panDur : panDur));
+        const startPan = Math.max(enterEnd, landAt - dur);
+        if (localT >= landAt) {
+          prev = stStop;
+          next = stStop;
+          segP = 1.0;
+          activeIdx = i;
+        } else if (localT > startPan) {
+          prev = stops[i - 1];
+          next = stStop;
+          segP = easeSettle(clamp((localT - startPan) / Math.max(0.001, landAt - startPan), 0, 1));
+          activeIdx = segP >= 0.45 ? i : i - 1;
+          break;
+        } else {
+          break;
+        }
+      }
+
+      curFx = lerp(
+        clamp(Number(prev.focusX != null ? prev.focusX : 0.5), 0.05, 0.95),
+        clamp(Number(next.focusX != null ? next.focusX : 0.5), 0.05, 0.95),
+        segP,
+      );
+      curFy = lerp(
+        clamp(Number(prev.focusY != null ? prev.focusY : 0.5), 0.05, 0.95),
+        clamp(Number(next.focusY != null ? next.focusY : 0.5), 0.05, 0.95),
+        segP,
+      );
+      if (prev.spotRect && next.spotRect) {
+        curSpot = {
+          x: lerp(Number(prev.spotRect.x || 0), Number(next.spotRect.x || 0), segP),
+          y: lerp(Number(prev.spotRect.y || 0), Number(next.spotRect.y || 0), segP),
+          w: lerp(Number(prev.spotRect.w || 0.2), Number(next.spotRect.w || 0.2), segP),
+          h: lerp(Number(prev.spotRect.h || 0.5), Number(next.spotRect.h || 0.5), segP),
+          r: lerp(Number(prev.spotRect.r != null ? prev.spotRect.r : 16), Number(next.spotRect.r != null ? next.spotRect.r : 16), segP),
+        };
+      } else {
+        curSpot = next.spotRect || prev.spotRect || null;
+      }
+      spotAlpha = 1.0;
+      activeArriveP = segP;
+    }
+
+    // 预留底部字幕安全区（将焦平面视觉中心轻微上提，保证图表横轴标签远离底部字幕）
+    const safeCenterY = Number(opts.safeCenterY != null ? opts.safeCenterY : 0.44);
+    let tx = w * (0.5 - curFx * curZoom);
+    let ty = h * (safeCenterY - curFy * curZoom);
+    if (edgeClamp && curZoom >= 1.0) {
+      tx = clamp(tx, w * (1 - curZoom), 0);
+      ty = clamp(ty, h * (1 - curZoom), 0);
+    }
+
+    const activeStop = activeIdx >= 0 ? stops[activeIdx] : null;
+    const dimAmt = clamp(Number((activeStop && activeStop.dimAmount != null) ? activeStop.dimAmount : (opts.dimAmount != null ? opts.dimAmount : 0.56)), 0, 0.88);
+    const ringColor = (activeStop && activeStop.ringColor) || opts.ringColor || "#2563EB";
+    const veilColor = opts.veilColor || "#0B1120";
+
+    const contentNode = opts.content || (opts.src ? el("img", {
+      src: resolveAsset(opts.src),
+      dataset: { kouboUiScreen: "1" },
+      style: Object.assign({
+        width: "100%",
+        height: "100%",
+        objectFit: opts.fit || "contain",
+        background: opts.imgBg || "#FFFFFF",
+        display: "block",
+      }, opts.imgStyle || {}),
+    }) : null);
+
+    let spotOverlay = null;
+    if (curSpot && spotAlpha > 0.01 && dimAmt > 0.005) {
+      const sx = Math.abs(curSpot.x) <= 1.05 && Math.abs(curSpot.w) <= 1.05 ? curSpot.x * w : Number(curSpot.x || 0);
+      const sy = Math.abs(curSpot.y) <= 1.05 && Math.abs(curSpot.h) <= 1.05 ? curSpot.y * h : Number(curSpot.y || 0);
+      const swR = Math.abs(curSpot.w) <= 1.05 ? curSpot.w * w : Number(curSpot.w || 260);
+      const shR = Math.abs(curSpot.h) <= 1.05 ? curSpot.h * h : Number(curSpot.h || 180);
+      const sr = Number(curSpot.r != null ? curSpot.r : 14);
+      const maskId = "kb-ctt-" + String(opts.id || "tour").replace(/[^a-zA-Z0-9_-]/g, "") + "-" + Math.round(sx) + "-" + Math.round(sy);
+      const invStroke = 1 / Math.pow(Math.max(1, curZoom), 0.55);
+      spotOverlay = svg("svg", {
+        viewBox: `0 0 ${w} ${h}`,
+        width: String(w),
+        height: String(h),
+        style: { position: "absolute", inset: "0", pointerEvents: "none", zIndex: "55" },
+      },
+        svg("defs", {},
+          svg("mask", { id: maskId },
+            svg("rect", { x: 0, y: 0, width: w, height: h, fill: "#FFFFFF" }),
+            svg("rect", { x: sx.toFixed(1), y: sy.toFixed(1), width: swR.toFixed(1), height: shR.toFixed(1), rx: sr, ry: sr, fill: "#000000" }),
+          ),
+        ),
+        svg("rect", {
+          x: 0, y: 0, width: w, height: h,
+          fill: veilColor,
+          "fill-opacity": (dimAmt * spotAlpha).toFixed(3),
+          mask: `url(#${maskId})`,
+        }),
+        ringColor ? svg("rect", {
+          x: (sx - 2).toFixed(1), y: (sy - 2).toFixed(1),
+          width: (swR + 4).toFixed(1), height: (shR + 4).toFixed(1),
+          rx: sr + 2, ry: sr + 2,
+          fill: "none",
+          stroke: ringColor,
+          "stroke-width": (Number(opts.ringWidth || 4.0) * invStroke).toFixed(2),
+          opacity: spotAlpha.toFixed(3),
+        }) : null,
+      );
+    }
+
+    // 高清破屏读数卡（自动避开当前柱组与底部字幕，落稳即读）
+    let calloutNode = null;
+    if (activeStop && activeStop.callout && activeArriveP > 0.15) {
+      const co = activeStop.callout;
+      const coP = easeSettle(clamp((activeArriveP - 0.15) / 0.85, 0, 1));
+      const accent = co.accent || ringColor || "#2563EB";
+      const isDark = opts.theme === "dark";
+      const side = (co.side && co.side !== "auto") ? co.side : (curFx <= 0.5 ? "right" : "left");
+      const cardBg = isDark ? "rgba(15, 23, 42, 0.94)" : "rgba(255, 255, 255, 0.96)";
+      const titleCol = isDark ? "#F8FAFC" : "#0F172A";
+      const subCol = isDark ? "#94A3B8" : "#475569";
+
+      // 若指定 numValue 则支持“提前起跑、开口落稳”滚数，确保到达 stop.at 时 100% 定格终值
+      let displayVal = String(co.value != null ? co.value : "");
+      if (co.numValue != null && Number.isFinite(Number(co.numValue))) {
+        const dec = Number(co.decimals != null ? co.decimals : 1);
+        const curNum = Number(co.numValue) * coP;
+        displayVal = `${co.prefix || ""}${curNum.toFixed(dec)}${co.suffix || ""}`;
+      }
+
+      calloutNode = el("div", {
+        dataset: { kouboFocusBox: "1", kouboSubject: "1" },
+        style: Object.assign({
+          position: "absolute",
+          top: "52px",
+          left: side === "left" ? "58px" : "auto",
+          right: side === "left" ? "auto" : "58px",
+          minWidth: "340px",
+          maxWidth: "520px",
+          padding: "24px 30px",
+          borderRadius: "20px",
+          background: cardBg,
+          border: `1.5px solid ${isDark ? "rgba(148,163,184,0.24)" : "rgba(15,23,42,0.10)"}`,
+          borderLeft: `7px solid ${accent}`,
+          boxShadow: isDark ? "0 24px 60px rgba(0,0,0,0.55)" : "0 24px 60px rgba(15,23,42,0.18)",
+          opacity: coP.toFixed(3),
+          transform: `translate3d(0, ${lerp(18, 0, coP).toFixed(1)}px, 0)`,
+          zIndex: "70",
+          fontFamily: "var(--kb-font-sans)",
+        }, co.style || {}),
+      },
+        co.eyebrow ? el("div", {
+          style: { fontSize: "24px", fontWeight: "700", color: subCol, letterSpacing: "0.02em", marginBottom: "8px" },
+        }, co.eyebrow) : null,
+        el("div", {
+          style: {
+            display: "flex",
+            alignItems: "baseline",
+            gap: "16px",
+            flexWrap: "wrap",
+          },
+        },
+          displayVal ? el("div", {
+            style: {
+              fontSize: `${Number(co.valueSize || 84)}px`,
+              fontWeight: "900",
+              lineHeight: "1.02",
+              color: accent,
+              fontVariantNumeric: "tabular-nums",
+            },
+          }, displayVal) : null,
+          co.unit ? el("div", {
+            style: { fontSize: "28px", fontWeight: "700", color: titleCol },
+          }, co.unit) : null,
+        ),
+        co.delta ? el("div", {
+          style: {
+            marginTop: "12px",
+            display: "inline-block",
+            padding: "6px 14px",
+            borderRadius: "999px",
+            background: isDark ? "rgba(37,99,235,0.22)" : "rgba(37,99,235,0.10)",
+            color: accent,
+            fontSize: "24px",
+            fontWeight: "800",
+          },
+        }, co.delta) : null,
+      );
+    }
+
+    // 顶部进度指示胶囊（无侵入交代 1/4 -> 4/4 当前漫游进度）
+    let railNode = null;
+    if (opts.showStopRail !== false && stops.length > 1 && activeIdx >= 0) {
+      const isDark = opts.theme === "dark";
+      railNode = el("div", {
+        style: {
+          position: "absolute",
+          top: "52px",
+          left: (activeStop && activeStop.callout && ((activeStop.callout.side === "left") || (activeStop.callout.side !== "right" && curFx > 0.5))) ? "auto" : "58px",
+          right: (activeStop && activeStop.callout && ((activeStop.callout.side === "left") || (activeStop.callout.side !== "right" && curFx > 0.5))) ? "58px" : "auto",
+          display: "flex",
+          alignItems: "center",
+          gap: "10px",
+          padding: "10px 18px",
+          borderRadius: "999px",
+          background: isDark ? "rgba(15,23,42,0.86)" : "rgba(255,255,255,0.92)",
+          border: `1px solid ${isDark ? "rgba(255,255,255,0.14)" : "rgba(15,23,42,0.10)"}`,
+          boxShadow: "0 10px 28px rgba(0,0,0,0.14)",
+          zIndex: "68",
+          fontFamily: "var(--kb-font-sans)",
+        },
+      }, ...stops.map((stItem, idx) => {
+        const isAct = idx === activeIdx;
+        const isDone = idx < activeIdx;
+        const lbl = stItem.shortLabel || stItem.id || `${idx + 1}`;
+        return el("div", {
+          style: {
+            padding: isAct ? "5px 14px" : "4px 10px",
+            borderRadius: "999px",
+            fontSize: "22px",
+            fontWeight: isAct ? "800" : "600",
+            background: isAct ? ringColor : (isDone ? (isDark ? "rgba(148,163,184,0.22)" : "rgba(15,23,42,0.08)") : "transparent"),
+            color: isAct ? "#FFFFFF" : (isDone ? (isDark ? "#E2E8F0" : "#334155") : (isDark ? "#64748B" : "#94A3B8")),
+          },
+        }, lbl);
+      }));
+    }
+
+    return el("div", {
+      className: opts.className || "kb-chart-track-tour",
+      dataset: {
+        kouboUiFocus: "chart_tour",
+        kouboFocusZoom: curZoom.toFixed(3),
+        kouboZoomTransitions: "1",
+        kouboActiveStop: activeStop ? String(activeStop.id || activeIdx) : "overview",
+        kouboFocusBox: "1",
+        kouboSubject: "1",
+        kouboOwnsCamera: "1",
+      },
+      style: Object.assign({
+        position: "relative",
+        width: `${w}px`,
+        height: `${h}px`,
+        overflow: "hidden",
+        background: opts.background || "#FFFFFF",
+      }, opts.style || {}),
+    },
+      el("div", {
+        style: {
+          position: "absolute",
+          left: "0",
+          top: "0",
+          width: `${w}px`,
+          height: `${h}px`,
+          transformOrigin: "0 0",
+          transform: `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${curZoom.toFixed(5)})`,
+        },
+      }, contentNode, spotOverlay),
+      railNode,
+      calloutNode,
+      opts.overlay || null,
+    );
+  }
+
+  /**
+   * 1g. UISliceRelay — 真界面底证 · 核心行破屏放大接力切片（0 缩放晕眩 × 100% 手机大字直读）
+   * - 真实软件界面/录屏帧柔化压暗作底层出处证明（绝不让芝麻小字与主视觉抢焦点）；
+   * - 嘴里说到哪个模型/参数/选项，对应行直接以 64-92px 高对比大字切片落位到画面黄金视觉走廊；
+   * - 支持连续多行平滑接力（已讲行退暗收拢参考，当前行高亮放大立住）及下方对比扩展区平滑让位，彻底杜绝黑屏空洞干等。
+   */
+  function uiSliceRelay(opts = {}) {
+    const w = Math.max(1, Number(opts.width != null ? opts.width : (_stageW || 1920)));
+    const h = Math.max(1, Number(opts.height != null ? opts.height : (_stageH || 1080)));
+    const isLight = opts.theme === "light";
+    const bgSrc = opts.bgSrc || opts.src || "";
+    const bgBlur = Number(opts.bgBlur != null ? opts.bgBlur : 6);
+    const bgOpacity = clamp(Number(opts.bgOpacity != null ? opts.bgOpacity : 0.28), 0, 0.85);
+    const bgScale = Number(opts.bgScale != null ? opts.bgScale : 1.06);
+    const slices = Array.isArray(opts.slices) ? opts.slices : [];
+    const footerNode = opts.footer || null;
+    const footerProgress = clamp(Number(opts.footerProgress != null ? opts.footerProgress : (footerNode ? 1 : 0)), 0, 1);
+    const corridorWidth = Math.min(w - 140, Number(opts.corridorWidth || 1380));
+
+    // 底证层（显式标注 data-koubo-ui-backdrop='1'，提供真实软件环境感而不与前景大字切片竞争）
+    const backdropEl = opts.bgNode || (bgSrc ? el("img", {
+      src: resolveAsset(bgSrc),
+      style: {
+        width: "100%",
+        height: "100%",
+        objectFit: "cover",
+        filter: `blur(${bgBlur.toFixed(1)}px) brightness(${(isLight ? 0.92 : 0.55).toFixed(2)})`,
+        transform: `scale(${bgScale.toFixed(3)})`,
+        opacity: bgOpacity.toFixed(3),
+        display: "block",
+      },
+    }) : null);
+
+    const visibleSlices = slices.filter((sl) => sl && Number(sl.progress != null ? sl.progress : 1) > 0.01);
+    const sliceEls = visibleSlices.map((sl) => {
+      const p = easeSettle(clamp(Number(sl.progress != null ? sl.progress : 1), 0, 1));
+      const isAct = sl.active !== false;
+      const accent = sl.accent || "#38BDF8";
+      const bgCard = isLight
+        ? (isAct ? "#FFFFFF" : "rgba(255,255,255,0.72)")
+        : (isAct ? "rgba(17, 24, 39, 0.96)" : "rgba(17, 24, 39, 0.58)");
+      const borderCol = isAct
+        ? accent
+        : (isLight ? "rgba(15,23,42,0.12)" : "rgba(148,163,184,0.18)");
+      const titleCol = isLight ? "#0F172A" : "#F8FAFC";
+      const subCol = isLight ? "#475569" : "#94A3B8";
+      const rowScale = isAct ? lerp(0.94, 1.0, p) : 0.96;
+      const rowOpacity = (isAct ? 1.0 : Number(sl.dimOpacity != null ? sl.dimOpacity : 0.44)) * p;
+
+      return el("div", {
+        dataset: isAct ? { kouboFocusBox: "1", kouboSubject: "1" } : undefined,
+        style: {
+          width: "100%",
+          padding: isAct ? "28px 40px" : "18px 34px",
+          borderRadius: "22px",
+          background: bgCard,
+          border: `${isAct ? 2.5 : 1}px solid ${borderCol}`,
+          borderLeft: `${isAct ? 9 : 4}px solid ${accent}`,
+          boxShadow: isAct
+            ? (isLight ? "0 24px 64px rgba(15,23,42,0.16)" : "0 28px 72px rgba(0,0,0,0.58)")
+            : "none",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: "28px",
+          opacity: rowOpacity.toFixed(3),
+          transform: `translate3d(0, ${lerp(22, 0, p).toFixed(1)}px, 0) scale(${rowScale.toFixed(4)})`,
+          fontFamily: "var(--kb-font-sans)",
+        },
+      },
+        el("div", { style: { display: "flex", flexDirection: "column", gap: "8px", minWidth: "0" } },
+          el("div", { style: { display: "flex", alignItems: "center", gap: "16px", flexWrap: "wrap" } },
+            el("div", {
+              style: {
+                fontSize: `${isAct ? Number(sl.titleSize || 50) : 34}px`,
+                fontWeight: "900",
+                color: titleCol,
+                lineHeight: "1.12",
+                letterSpacing: "-0.01em",
+              },
+            }, String(sl.title || "")),
+            sl.badge ? el("span", {
+              style: {
+                padding: "6px 16px",
+                borderRadius: "999px",
+                background: isAct ? accent : (isLight ? "rgba(15,23,42,0.08)" : "rgba(148,163,184,0.18)"),
+                color: isAct ? (sl.badgeTextColor || "#0B1120") : subCol,
+                fontSize: isAct ? "22px" : "19px",
+                fontWeight: "800",
+              },
+            }, String(sl.badge)) : null,
+          ),
+          sl.subtitle ? el("div", {
+            style: {
+              fontSize: isAct ? "26px" : "22px",
+              fontWeight: "600",
+              color: subCol,
+              lineHeight: "1.25",
+            },
+          }, String(sl.subtitle)) : null,
+        ),
+        sl.value != null ? el("div", {
+          style: {
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "flex-end",
+            flexShrink: "0",
+          },
+        },
+          el("div", {
+            style: {
+              fontSize: `${isAct ? Number(sl.valueSize || 74) : 44}px`,
+              fontWeight: "900",
+              color: isAct ? accent : subCol,
+              lineHeight: "1.0",
+              fontVariantNumeric: "tabular-nums",
+            },
+          }, String(sl.value)),
+          sl.valueNote ? el("div", {
+            style: {
+              marginTop: "6px",
+              fontSize: "22px",
+              fontWeight: "700",
+              color: subCol,
+            },
+          }, String(sl.valueNote)) : null,
+        ) : null,
+      );
+    });
+
+    // 黄金视觉走廊（严格停留在字幕上方安全区域，当下方出现对比扩展区时平滑上移让位，永不留大片黑洞）
+    const shiftUp = footerNode ? lerp(0, Number(opts.footerLiftPx || 44), easeSettle(footerProgress)) : 0;
+
+    return el("div", {
+      className: opts.className || "kb-ui-slice-relay",
+      dataset: {
+        kouboUiFocus: "slice_relay",
+        kouboFocusZoom: "2.400",
+        kouboZoomTransitions: "0",
+        kouboFocusBox: "1",
+        kouboSubject: "1",
+        kouboOwnsCamera: "1",
+      },
+      style: Object.assign({
+        position: "relative",
+        width: `${w}px`,
+        height: `${h}px`,
+        overflow: "hidden",
+        background: opts.background || (isLight ? "#F8FAFC" : "#0B1120"),
+        fontFamily: "var(--kb-font-sans)",
+      }, opts.style || {}),
+    },
+      backdropEl ? el("div", {
+        dataset: { kouboUiBackdrop: "1", kouboBgDeco: "1" },
+        style: { position: "absolute", inset: "0", pointerEvents: "none", zIndex: "1" },
+      }, backdropEl) : null,
+      el("div", {
+        style: {
+          position: "absolute",
+          inset: "0",
+          background: isLight
+            ? "radial-gradient(ellipse 90% 85% at 50% 44%, rgba(248,250,252,0.58) 0%, rgba(241,245,249,0.88) 100%)"
+            : "radial-gradient(ellipse 90% 85% at 50% 44%, rgba(11,17,32,0.45) 0%, rgba(7,11,20,0.84) 100%)",
+          pointerEvents: "none",
+          zIndex: "2",
+        },
+      }),
+      el("div", {
+        style: {
+          position: "absolute",
+          left: "50%",
+          top: "0",
+          bottom: `${Number(opts.subtitleSafeBottom || 156)}px`,
+          width: `${corridorWidth}px`,
+          transform: `translate3d(-50%, ${(-shiftUp).toFixed(1)}px, 0)`,
+          display: "flex",
+          flexDirection: "column",
+          justifyContent: "center",
+          gap: "20px",
+          zIndex: "10",
+        },
+      },
+        opts.header ? el("div", {
+          style: {
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            marginBottom: "4px",
+          },
+        },
+          el("div", {
+            style: {
+              fontSize: "30px",
+              fontWeight: "800",
+              color: isLight ? "#334155" : "#CBD5E1",
+              letterSpacing: "0.02em",
+            },
+          }, String(opts.header)),
+          opts.provenance ? el("div", {
+            style: {
+              padding: "6px 16px",
+              borderRadius: "999px",
+              background: isLight ? "rgba(15,23,42,0.08)" : "rgba(148,163,184,0.16)",
+              color: isLight ? "#475569" : "#CBD5E1",
+              fontSize: "21px",
+              fontWeight: "700",
+            },
+          }, String(opts.provenance)) : null,
+        ) : null,
+        ...sliceEls,
+        footerNode && footerProgress > 0.02 ? el("div", {
+          style: {
+            marginTop: "8px",
+            opacity: easeSettle(footerProgress).toFixed(3),
+            transform: `translate3d(0, ${lerp(24, 0, easeSettle(footerProgress)).toFixed(1)}px, 0)`,
+          },
+        }, footerNode) : null,
+      ),
       opts.overlay || null,
     );
   }
@@ -2910,7 +3450,7 @@
 
   const editorial = {
     sampleCameraTrack, cinemaCameraRig, flashMontage,
-    directedCamera, cursorFocusZoom, uiCardPullout, uiCleanCloseup, uiSpotlightCrop,
+    directedCamera, cursorFocusZoom, uiCardPullout, uiCleanCloseup, uiSpotlightCrop, chartTrackTour, uiSliceRelay,
     spotlight, handoff, materialVerdict, strikeFlip,
     realUIStage, persistentLoopBar, montageGridDive, kineticHeadline, pullOut3D,
     probabilityMatrix, precisionRuler, distributionSliderChart, vennOverlapDiagram,

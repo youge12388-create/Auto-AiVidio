@@ -23,6 +23,8 @@ from typing import Any
 import cv2
 import numpy as np
 
+from PIL import Image, ImageDraw, ImageFont
+
 from .acceptance_gate import run_gate1_static_code_audit
 from .audio import _measure_mono_voice_stats, _read_audio_stereo_f32, build_sfx_events, resolve_bgm_plan
 from .camera import normalize_camera_track
@@ -40,6 +42,7 @@ from .config import (
     TOP_BAR_HEIGHT,
     resolve_canvas_size,
     resolve_ffmpeg_binaries,
+    resolve_subtitle_font_path,
 )
 from .face import load_project_face
 from .graphics import resolve_stage_plugins
@@ -1125,6 +1128,140 @@ def run_qa_audit(
             "broll",
             "pass",
             f"跨片素材防复用校验通过（零停用素材、零伪装复用，且近 {DEFAULT_BROLL_COOLDOWN_PROJECTS} 片非自有素材零重复）",
+        ))
+
+    # 活水增量防偷懒检查（老素材允许合理搭配，但严禁 100% 吃老本，必须确有历史零使用记录的新找/新造素材真剪进成片）
+    all_prior_broll = get_recent_broll_usage(
+        recent_n=9999,
+        ledger_path=broll_ledger_path,
+        exclude_project=proj.name,
+    )
+    fresh_external_assets: list[dict[str, Any]] = []
+    reused_external_assets: list[dict[str, Any]] = []
+    seen_inc_hash: set[str] = set()
+    for tgt in check_targets:
+        resolved_fp = resolve_media_path(proj, tgt["raw_src"])
+        if resolved_fp is None or not resolved_fp.is_file():
+            continue
+        try:
+            digest = _sha256_path(resolved_fp).lower()
+        except Exception:
+            continue
+        if digest in seen_inc_hash:
+            continue
+        seen_inc_hash.add(digest)
+        raw_low = tgt["raw_src"].lower()
+        is_external_dir = any(seg in raw_low for seg in ("assets/stock/", "assets/generated/", "assets/web/", "assets/broll_library/"))
+        is_true_own = bool(tgt["is_own"]) and (digest not in library_hashes) and not is_external_dir
+        if is_true_own:
+            continue
+        prior_projs = all_prior_broll.get(digest) or []
+        entry = {
+            "name": resolved_fp.name,
+            "path": str(resolved_fp),
+            "src": tgt["raw_src"],
+            "prior_projects": prior_projs,
+            "prior_count": len(prior_projs),
+            "is_fresh": (len(prior_projs) == 0) and (digest not in library_hashes),
+        }
+        if entry["is_fresh"]:
+            fresh_external_assets.append(entry)
+        else:
+            reused_external_assets.append(entry)
+
+    total_ext_cnt = len(fresh_external_assets) + len(reused_external_assets)
+    min_fresh_required = int(meta.get("min_fresh_materials") or (2 if duration >= 40.0 else 1))
+    metrics["fresh_external_materials"] = [a["name"] for a in fresh_external_assets]
+    metrics["reused_external_materials"] = [a["name"] for a in reused_external_assets]
+
+    # 产出《本片新增素材实帧验货图》output/fresh_assets_audit.jpg（有图有真相，新找的与老库搭配一目了然）
+    fresh_sheet_path = proj / "output" / "fresh_assets_audit.jpg"
+    audit_pool = fresh_external_assets + reused_external_assets
+    if audit_pool and not meta.get("skip_fresh_sheet"):
+        try:
+            tile_w, tile_h = 360, 202
+            cols = min(3, len(audit_pool))
+            rows = (len(audit_pool) + cols - 1) // cols
+            pad, head_h, top_bar = 12, 44, 42
+            gw = cols * tile_w + (cols + 1) * pad
+            gh = top_bar + rows * (tile_h + head_h) + (rows + 1) * pad
+            sheet_im = Image.new("RGB", (gw, gh), (15, 19, 28))
+            draw = ImageDraw.Draw(sheet_im)
+            try:
+                f_fp = resolve_subtitle_font_path("capsule_dark")
+                f_t = ImageFont.truetype(str(f_fp), 19)
+                f_h = ImageFont.truetype(str(f_fp), 13)
+                f_s = ImageFont.truetype(str(f_fp), 12)
+            except Exception:
+                f_t = f_h = f_s = ImageFont.load_default()
+            draw.text(
+                (pad, 10),
+                f"本片素材活水增量验货图 | 全新网搜/新造 {len(fresh_external_assets)} 份 · 老库搭配 {len(reused_external_assets)} 份",
+                fill=(110, 231, 183) if len(fresh_external_assets) >= min_fresh_required else (251, 191, 36),
+                font=f_t,
+            )
+            for idx_a, a_info in enumerate(audit_pool):
+                rr, cc = idx_a // cols, idx_a % cols
+                x0 = pad + cc * (tile_w + pad)
+                y0 = top_bar + pad + rr * (tile_h + head_h + pad)
+                is_f = bool(a_info["is_fresh"])
+                b_col = (52, 211, 153) if is_f else (251, 191, 36)
+                h_bg = (18, 42, 34) if is_f else (55, 42, 16)
+                draw.rectangle([x0, y0, x0 + tile_w, y0 + head_h], fill=h_bg)
+                badge_txt = "全新获取 · 历史 0 次" if is_f else f"老库搭配 · 历史 {a_info['prior_count']} 次"
+                draw.text((x0 + 6, y0 + 4), badge_txt, fill=b_col, font=f_h)
+                draw.text((x0 + 6, y0 + 24), a_info["name"][:34], fill=(226, 232, 240), font=f_s)
+                fp_a = Path(a_info["path"])
+                frame_rgb = None
+                if fp_a.suffix.lower() in {".mp4", ".mov", ".mkv", ".webm"}:
+                    cap_a = cv2.VideoCapture(str(fp_a))
+                    if cap_a.isOpened():
+                        fc = int(cap_a.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+                        if fc > 10:
+                            cap_a.set(cv2.CAP_PROP_POS_FRAMES, int(fc * 0.35))
+                        ok_a, bgr_a = cap_a.read()
+                        cap_a.release()
+                        if ok_a and bgr_a is not None:
+                            frame_rgb = cv2.cvtColor(cv2.resize(bgr_a, (tile_w, tile_h), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2RGB)
+                else:
+                    bgr_a = cv2.imread(str(fp_a))
+                    if bgr_a is not None:
+                        frame_rgb = cv2.cvtColor(cv2.resize(bgr_a, (tile_w, tile_h), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2RGB)
+                if frame_rgb is not None:
+                    sheet_im.paste(Image.fromarray(frame_rgb), (x0, y0 + head_h))
+                draw.rectangle([x0, y0, x0 + tile_w - 1, y0 + head_h + tile_h - 1], outline=b_col, width=2)
+            fresh_sheet_path.parent.mkdir(parents=True, exist_ok=True)
+            sheet_im.save(str(fresh_sheet_path), quality=88)
+            metrics["fresh_assets_audit_jpg"] = str(fresh_sheet_path)
+        except Exception:
+            pass
+
+    enforce_fresh = (
+        bool(meta.get("require_fresh_materials"))
+        or (duration >= 25.0 and total_ext_cnt > 0 and not broll_waived)
+    )
+    if enforce_fresh and len(reused_external_assets) > 0 and len(fresh_external_assets) == 0:
+        checks.append(_check_item(
+            "fresh_material_increment",
+            "broll",
+            "fail",
+            f"防偷懒拦截：本片 {len(reused_external_assets)} 份外部素材全部复用老库存（0 份全新网搜/新造素材），禁止 100% 吃老本",
+            f"老素材允许合理搭配，但本片必须至少真去网上新找或新造 {min_fresh_required} 份历史使用 0 次的高清贴题新素材剪进成片",
+        ))
+    elif enforce_fresh and len(fresh_external_assets) < min_fresh_required:
+        checks.append(_check_item(
+            "fresh_material_increment",
+            "broll",
+            "fail",
+            f"防偷懒拦截：本片仅含 {len(fresh_external_assets)} 份全新外部素材（低于活水底线 {min_fresh_required} 份）",
+            f"补充至少 {min_fresh_required - len(fresh_external_assets)} 份全新联网搜集或定制生成的高清贴题素材并剪进成片",
+        ))
+    else:
+        checks.append(_check_item(
+            "fresh_material_increment",
+            "broll",
+            "pass",
+            f"素材活水增量通过（全新获取/新造 {len(fresh_external_assets)} 份 + 合理搭配老库 {len(reused_external_assets)} 份）",
         ))
 
     # 亚像素静图推镜速度硬上限 (<= 2.0%/s)

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import copy
 import difflib
+import http.client
 import json
 import re
 import shutil
@@ -219,7 +220,14 @@ def _urlopen_with_retry(req: urllib.request.Request, *, timeout: int = 120, retr
                 time.sleep(1.5 * (attempt + 1))
                 continue
             raise
-        except (urllib.error.URLError, ssl.SSLError, TimeoutError, ConnectionError) as exc:
+        except (
+            urllib.error.URLError,
+            ssl.SSLError,
+            TimeoutError,
+            ConnectionError,
+            http.client.HTTPException,
+            OSError,
+        ) as exc:
             last_err = exc
             if attempt < retries - 1:
                 time.sleep(1.5 * (attempt + 1))
@@ -230,8 +238,46 @@ def _urlopen_with_retry(req: urllib.request.Request, *, timeout: int = 120, retr
 
 
 def _download_bytes(url: str, timeout: int = 120) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": "KouboTTS/1.0"}, method="GET")
-    return _urlopen_with_retry(req, timeout=timeout, retries=3)
+    """支持断点续传与分块读取的健壮下载，避免 Volcengine TOS 大体积 WAV 偶发 IncompleteRead。"""
+    buf = bytearray()
+    total_expected: int | None = None
+    last_err: Exception | None = None
+    for attempt in range(6):
+        headers = {"User-Agent": "KouboTTS/1.0"}
+        if len(buf) > 0:
+            headers["Range"] = f"bytes={len(buf)}-"
+        req = urllib.request.Request(url, headers=headers, method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                status = getattr(resp, "status", 200)
+                if len(buf) > 0 and status == 200:
+                    # 远端不支持 Range，重头接收
+                    buf.clear()
+                cl = resp.headers.get("Content-Length")
+                if cl and cl.isdigit():
+                    expected_here = int(cl)
+                    total_expected = (len(buf) + expected_here) if status == 206 else expected_here
+                while True:
+                    chunk = resp.read(256 * 1024)
+                    if not chunk:
+                        break
+                    buf.extend(chunk)
+            if total_expected is None or len(buf) >= total_expected:
+                return bytes(buf)
+            last_err = http.client.IncompleteRead(bytes(buf[:64]), total_expected - len(buf))
+        except (
+            urllib.error.URLError,
+            ssl.SSLError,
+            TimeoutError,
+            ConnectionError,
+            http.client.HTTPException,
+            OSError,
+        ) as exc:
+            last_err = exc
+        time.sleep(min(4.0, 1.0 + attempt * 0.8))
+    if last_err is not None:
+        raise last_err
+    return bytes(buf)
 
 
 def _trim_leading_silence_wav(

@@ -461,7 +461,7 @@ def validate_visual_script(
     non_no_edit_count = 0
     filled_attention_count = 0
     schema_has_attention = any("attention" in s for s in shots)
-    valid_ui_focus = {"", "none", "cursor_zoom", "card_pullout", "clean_closeup", "spotlight_crop"}
+    valid_ui_focus = {"", "none", "cursor_zoom", "card_pullout", "clean_closeup", "spotlight_crop", "chart_tour", "slice_relay"}
     ui_focus_seq: list[tuple[str, str]] = []
     planned_real_video_shots = 0
     for idx, sh in enumerate(shots, start=1):
@@ -541,7 +541,7 @@ def validate_visual_script(
         # 校验单幕横屏界面聚焦招式声明与实拍规划统计
         u_mode = str(sh.get("ui_focus_mode") or "").strip().lower()
         if u_mode not in valid_ui_focus:
-            errors.append(f"{sid}: 无效 ui_focus_mode={u_mode!r}（仅支持 cursor_zoom / card_pullout / clean_closeup / spotlight_crop / none）")
+            errors.append(f"{sid}: 无效 ui_focus_mode={u_mode!r}（支持 cursor_zoom / card_pullout / clean_closeup / spotlight_crop / chart_tour / slice_relay / none）")
         elif u_mode and u_mode != "none":
             ui_focus_seq.append((sid, u_mode))
         for nd in (sh.get("asset_needs") or []):

@@ -15,14 +15,16 @@ description: 为 Auto-AiVidio 口播片设计开场悬念、镜头推进与页�
 2. **用强因果互动、具象画面与黑白极性切换代替翻页（严禁伪动态）**：名词决定拍什么，动词决定同一对象发生什么，转折决定何时改变观众的判断。不要一页一页硬切居中卡片，也**严禁为了应付静态检测而给整屏叠加无观察目标的慢放大（如全场 `dolly_drift` / `scale 1→1.07`）、`Math.sin` 飘忽晃动或斜角悬浮特效**！画布平时稳如磐石、落定后给足稳定阅读窗；真正锁死注意力靠的是：**定制具象视觉画面（替代暗黑后台网页小作文与装饰页眉）、100–160px 级超大字阶焦点、黑白极性硬切、背景柔焦让位（材料退后→实体白卡立住）、以及强因果视觉演进**（红线一笔划穿痛点、真实光标点击、气泡跨屏弧线飞入设备、数字与柱图实时算完直传结果）。只有缓慢居中缩放或变色时，必须重写这一拍的结果。
 3. **跨幕视线连续与未闭合悬念锚点**：比较时固定尺度与端点，操作时保留被操作对象，从上个镜头的终点接下一镜。长逻辑/多步拆解时，用顶部累计进度胶囊或左侧实时打勾清单（`progressRail`）持续制造“最终结果是多少”的未闭合悬念。允许在观众计算、辨认、消化反转时主动留白（标 `no_edit: true` 并写理由）。
 4. **双层字幕与极大字阶反差**：底部口播字幕保持稳定居底（遇到关键数字或重音词时，可开启 `meta.subtitle.emphasis_scale` 如 `1.16–1.22` + `auto_numbers: true` 或 `**重点词**` 温和提亮放大，绝不跳行晃动）；画内主视觉大字（占画高 12%–22%，与说明正文拉开 2.8×–4.5× 字阶）只在信息落点用**3–4 帧盖章砸落弹簧**（`stampText`）、**声画联动高亮**（`kineticSubtitle`）或**滚停数字**（`rollingNumber`）砸出。场景内数字或界面已讲清结果时，撤掉重复大标题。
-5. **横屏软件界面“四招聚焦工具箱 + 防重复冷却锁”（严禁把宽屏截图缩小只亮细红框）**：
-   - **结果硬标准（手机小窗眯眼测试）**：凡口播点名提及界面上的选项、按钮、菜单或价格，画面最终呈现必须大到手机小窗一眼看清（`gate2_ui_focus_readability` 硬拦截），落定后稳停 **≥ 0.8–1.2s**。
-   - **四招轮换（按语义择优，拒绝审美疲劳）**：
-     - 招式 A `ctx.cursorFocusZoom`（`ui_focus_mode: "cursor_zoom"`）：先露 0.3–0.5s 全景定位，再真实光标滑向目标同步推近 1.6–2.4× 并点击稳停（适合演示“去哪点、怎么选”）；
-     - 招式 B `ctx.uiCardPullout`（`ui_focus_mode: "card_pullout"`）：完整界面虚化压暗留作真实背景出处，核心面板/价格行立体剥离放大浮到前景（零变焦晕动，适合看清数据/设置/参数）；
-     - 招式 C `ctx.uiCleanCloseup`（`ui_focus_mode: "clean_closeup"`）：砍掉杂乱浏览器边框与侧边栏，把核心交互模块以超大字阶高对比清爽重绘特写（适合原界面过乱或选项对比）；
-     - 招式 D `ctx.uiSpotlightCrop`（`ui_focus_mode: "spotlight_crop"`）：直接用大裁切倍率构图 + 像素级圆角挖空聚光压暗其余 80%（适合交代位置关系且画布纹丝不动）。
-   - **冷却防重红线**：**禁止相邻两幕界面连续使用 `cursor_zoom`**；全片界面幕 ≥4 幕时 `cursor_zoom` 占比 **≤ 50%**；单幕避免反复放大缩回。
+5. **横屏界面与图表“100% 关键点全兑现 × 零晕眩”六招聚焦工具箱 + 活水增量防偷懒**：
+   - **结果硬标准（手机竖屏直读 + 关键台词秒级验货）**：横屏教程中每一个关键名词、数字、对比与界面位置都必须准时、足够大地落位黄金视线走廊（提前起跑、吐词毫秒定格），绝不允许 1.0× 套蓝框假聚焦、数字滞后停 `0.0`、下半屏空黑干等、双鼠标打架或聚焦框压字幕（`gate2_ui_focus_readability`、`gate2_double_cursor_and_subtitle_safe` 与 `gate2_key_payoff_delivery` 联合拦截，产出 360px `output/mobile_thumb_check.jpg` 与 `output/payoff_audit_sheet.jpg`）。
+   - **六招轮换（高兑现但不靠来回推拉镜头晕屏）**：
+     - 招式 A `ctx.chartTrackTour`（`ui_focus_mode: "chart_tour"`）：多组柱状图/长表格开局仅推近 1 次至 `≥2.0×` 大特写，随后锁死倍率平稳横扫逐组高亮 + 破屏大数标签；
+     - 招式 B `ctx.uiSliceRelay`（`ui_focus_mode: "slice_relay"`）：真实界面柔化压暗作底证，嘴里说到哪一行直接破屏放大落位视野黄金走廊，0 次镜头缩放；
+     - 招式 C `ctx.cursorFocusZoom`（`ui_focus_mode: "cursor_zoom"`）：仅限首次指位置（原录屏自带鼠标时必须关闭假光标）；
+     - 招式 D `ctx.uiCardPullout`（`ui_focus_mode: "card_pullout"`）：保留虚化原界面出处，核心卡片立体剥离放大；
+     - 招式 E `ctx.uiCleanCloseup`（`ui_focus_mode: "clean_closeup"`）：去噪大字阶清爽重绘特写；
+     - 招式 F `ctx.uiSpotlightCrop`（`ui_focus_mode: "spotlight_crop"`）：必须带真实大裁切倍率（`≥1.48×`）+ 像素级圆角挖空聚光。
+   - **防重冷却 + 活水增量**：禁止相邻幕连续 `cursor_zoom`（占比 ≤ 50%）；允许自由搭配好用的老素材与成熟旧组件，但每片必须实打实带入全新网搜/新造素材（`fresh_material_increment` + `output/fresh_assets_audit.jpg`）并实装 ≥1 个新组件（`gate1_new_component_increment`）。
 6. **画后 Sound Skill 统一精修（画前不盲猜音效）**：写画面稿时把 `speech_cues[].sfx` 留空，只在 `audio_skeleton` 定好 BGM 曲风、响度档位与金句留白区；等全片画面定型出接触表后，再运行画后声音精修（`sound brief` → 对照预览图材质与精确毫秒动作锚点编排 → `sound polish --strict`），切回主讲与需要听清的句尾默认留白。
 
 ## 在画面稿与自由画布里落实

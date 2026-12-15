@@ -983,6 +983,94 @@ def _fetch_kenney_sfx(
     return entries
 
 
+def _fetch_mixkit_video(
+    query: str,
+    count: int,
+    out_dir: Path,
+    min_width: int = _MIN_WIDTH,
+    raw_dir: Path | None = None,
+) -> list[dict[str, Any]]:
+    """免 Key 检索 Mixkit 免费商用高清实拍视频库（自动优先 1080p 横屏 MP4，静音标准化转码）。"""
+    slug_main = _slug(query)
+    words = [w for w in re.findall(r"[a-z0-9]+", query.lower()) if len(w) >= 3]
+    slug_cands: list[str] = [slug_main]
+    for w in words:
+        if w not in slug_cands:
+            slug_cands.append(w)
+
+    video_ids: list[str] = []
+    seen_ids: set[str] = set()
+    id_titles: dict[str, str] = {}
+
+    for sl in slug_cands[:3]:
+        if len(video_ids) >= max(count * 3, 12):
+            break
+        url = f"https://mixkit.co/free-stock-video/discover/{urllib.parse.quote(sl)}/"
+        try:
+            req = urllib.request.Request(url, headers=_UA)
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                body = resp.read().decode("utf-8", "ignore")
+        except Exception:
+            continue
+        for m in re.finditer(r"https://assets\.mixkit\.co/videos/(\d+)/\1-(?:1080|720|360)\.mp4", body):
+            vid_id = m.group(1)
+            if vid_id not in seen_ids:
+                seen_ids.add(vid_id)
+                video_ids.append(vid_id)
+                # 尝试提取附近英文标题
+                win = body[max(0, m.start() - 320) : min(len(body), m.end() + 320)]
+                tm = re.search(r'alt="([^"]{4,80})"', win) or re.search(r'title="([^"]{4,80})"', win)
+                id_titles[vid_id] = tm.group(1).strip() if tm else f"Mixkit {sl} #{vid_id}"
+
+    cache_raw = raw_dir or (out_dir / "_raw")
+    cache_raw.mkdir(parents=True, exist_ok=True)
+    entries: list[dict[str, Any]] = []
+    for vid_id in video_ids:
+        if len(entries) >= count:
+            break
+        dl_raw: Path | None = None
+        picked_url = ""
+        for res_tag in ("1080", "720"):
+            cand_url = f"https://assets.mixkit.co/videos/{vid_id}/{vid_id}-{res_tag}.mp4"
+            dl_raw = _download(cand_url, cache_raw, f"mixkit_{vid_id}_{res_tag}", default_ext=".mp4", timeout=_TIMEOUT_VIDEO)
+            if dl_raw is not None:
+                picked_url = cand_url
+                break
+        if dl_raw is None:
+            continue
+        try:
+            info = probe_video(dl_raw)
+        except Exception:
+            dl_raw.unlink(missing_ok=True)
+            continue
+        vw, vh = int(info.get("width") or 0), int(info.get("height") or 0)
+        if vw < max(_FRAMED_MIN_WIDTH, min(min_width, _MIN_WIDTH)) or vw < vh:
+            dl_raw.unlink(missing_ok=True)
+            continue
+        out_mp4 = out_dir / f"mixkit_vid_{vid_id}.mp4"
+        std = _transcode_video_to_standard_mp4(dl_raw, out_mp4, max_sec=16.0)
+        if std is None:
+            continue
+        try:
+            std_info = probe_video(std)
+        except Exception:
+            std_info = info
+        entries.append({
+            "file": str(std),
+            "provider": "mixkit",
+            "license": "Mixkit Stock Video Free License",
+            "creator": "Mixkit",
+            "source": picked_url,
+            "name": id_titles.get(vid_id, f"Mixkit #{vid_id}"),
+            "width": int(std_info.get("width") or vw),
+            "height": int(std_info.get("height") or vh),
+            "duration_sec": round(float(std_info.get("duration") or info.get("duration") or 0.0), 2),
+            "framed_only": int(std_info.get("width") or vw) < _MIN_WIDTH,
+            "attribution_required": False,
+        })
+    return entries
+
+
 def _fetch_mixkit_sfx(
     query: str,
     kind: str,
@@ -992,6 +1080,8 @@ def _fetch_mixkit_sfx(
     min_width: int = _MIN_WIDTH,
     raw_dir: Path | None = None,
 ) -> list[dict[str, Any]]:
+    if kind == "video":
+        return _fetch_mixkit_video(query, count, out_dir, min_width=min_width, raw_dir=raw_dir)
     if kind != "sfx":
         return []
     from .sfx import fetch_sfx_keys, save_sfx_index, search_mixkit
@@ -1417,12 +1507,12 @@ def available_providers(
         local_fallback = ["local"] if include_local else []
         order = {
             "image": ["pexels", "pixabay"] + local_fresh + ["openverse", "wikimedia", "nasa"] + local_fallback,
-            "video": ["pexels", "pixabay"] + local_fresh + ["wikimedia", "nasa", "archive"] + local_fallback,
+            "video": ["pexels", "pixabay", "mixkit"] + local_fresh + ["wikimedia", "nasa", "archive"] + local_fallback,
         }.get(kind, [])
     else:
         order = {
             "image": (["local"] if include_local else []) + ["pexels", "pixabay", "openverse", "wikimedia", "nasa"],
-            "video": (["local"] if include_local else []) + ["pexels", "pixabay", "wikimedia", "nasa", "archive"],
+            "video": (["local"] if include_local else []) + ["pexels", "pixabay", "mixkit", "wikimedia", "nasa", "archive"],
             "sfx": (["local"] if include_local else []) + (sfx_priority or ["kenney", "freesound", "mixkit"]),
         }.get(kind, [])
     if forced:
