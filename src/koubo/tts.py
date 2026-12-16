@@ -31,7 +31,7 @@ from typing import Any
 import numpy as np
 
 from .asr import import_srt_subtitles, parse_srt_text
-from .config import DEFAULT_FPS, resolve_canvas_size, resolve_ffmpeg_binaries
+from .config import DEFAULT_FPS, ROOT_DIR, resolve_canvas_size, resolve_ffmpeg_binaries
 from .probe import probe_video
 from .stock import get_secret
 
@@ -368,6 +368,39 @@ def get_wav_duration(wav_path: Path) -> float:
         return round(n / float(sr), 4) if sr > 0 else 0.0
 
 
+_ARK_FALLBACK_HTTP_CODES = {401, 402, 403, 429}
+
+
+def _resolve_ark_api_keys() -> list[str]:
+    """按优先级收集火山方舟 API Key：ARK_API_KEY -> ARK_API_KEYS -> secrets/ark_api_keys.txt。"""
+    candidates: list[str] = []
+    for env_name in ("ARK_API_KEY", "ARK_API_KEYS"):
+        raw = get_secret(env_name)
+        if raw:
+            for part in re.split(r"[\s,;]+", raw):
+                tok = part.strip().strip('"').strip("'")
+                if tok:
+                    candidates.append(tok)
+
+    secrets_file = ROOT_DIR / "secrets" / "ark_api_keys.txt"
+    if secrets_file.exists():
+        for raw_line in secrets_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            tok = line.strip('"').strip("'")
+            if tok:
+                candidates.append(tok)
+
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for key in candidates:
+        if key not in seen:
+            seen.add(key)
+            ordered.append(key)
+    return ordered
+
+
 def synthesize_ark_seed_audio(
     spoken_text: str,
     out_wav_path: str | Path,
@@ -384,11 +417,11 @@ def synthesize_ark_seed_audio(
     trim_lead_silence: bool = True,
     timeout: int = 300,
 ) -> dict[str, Any]:
-    """调用火山方舟 Doubao Seed Audio 1.5 生成整段纯人声 WAV（可选原生 SRT）。"""
-    api_key = get_secret("ARK_API_KEY")
-    if not api_key:
+    """调用火山方舟 Doubao Seed Audio 1.5 生成整段纯人声 WAV（可选原生 SRT），支持多 Key 额度耗尽自动切换。"""
+    api_keys = _resolve_ark_api_keys()
+    if not api_keys:
         raise RuntimeError(
-            "未检测到 ARK_API_KEY；请在环境变量或项目根目录 .env 中配置 ARK_API_KEY 后重试。"
+            "未检测到 ARK_API_KEY；请在环境变量、项目根目录 .env 或 secrets/ark_api_keys.txt 中配置后重试。"
         )
     base_url = (get_secret("ARK_BASE_URL") or DEFAULT_ARK_BASE_URL).rstrip("/")
     model = get_secret("ARK_AUDIO_MODEL") or DEFAULT_ARK_AUDIO_MODEL
@@ -422,22 +455,30 @@ def synthesize_ark_seed_audio(
         payload["include"] = ["subtitles.srt"]
 
     endpoint = f"{base_url}/contents/generations"
-    req = urllib.request.Request(
-        endpoint,
-        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}",
-        },
-        method="POST",
-    )
-
-    try:
-        raw_body = _urlopen_with_retry(req, timeout=timeout, retries=3)
-        resp_obj = json.loads(raw_body.decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        err_msg = exc.read().decode("utf-8", errors="replace")[:600]
-        raise RuntimeError(f"火山方舟 Seed Audio 请求失败 (HTTP {exc.code}): {err_msg}") from exc
+    payload_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    resp_obj: dict[str, Any] | None = None
+    for idx, api_key in enumerate(api_keys):
+        req = urllib.request.Request(
+            endpoint,
+            data=payload_bytes,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {api_key}",
+            },
+            method="POST",
+        )
+        try:
+            raw_body = _urlopen_with_retry(req, timeout=timeout, retries=3)
+            resp_obj = json.loads(raw_body.decode("utf-8"))
+            break
+        except urllib.error.HTTPError as exc:
+            err_msg = exc.read().decode("utf-8", errors="replace")[:600]
+            if exc.code in _ARK_FALLBACK_HTTP_CODES and idx + 1 < len(api_keys):
+                masked = f"...{api_key[-5:]}" if len(api_key) > 5 else "***"
+                print(f"[tts] 密钥 {masked} 返回 HTTP {exc.code}，自动切换备用密钥 ({idx + 2}/{len(api_keys)})")
+                continue
+            raise RuntimeError(f"火山方舟 Seed Audio 请求失败 (HTTP {exc.code}): {err_msg}") from exc
+    assert resp_obj is not None
 
     content_out = resp_obj.get("content") or {}
     audios = content_out.get("audios") or []
