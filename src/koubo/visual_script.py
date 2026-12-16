@@ -26,6 +26,7 @@ from .config import resolve_canvas_size
 from .lexicon import resolve_lexicon_refs, suggest_for_speech
 from .matcher import analyze_content_slots
 from .speech_sync import build_speech_skeleton, locate_phrase_time
+from .tts import parse_director_script
 
 _PLACEHOLDER_HINTS = (
     "待 AI",
@@ -122,6 +123,66 @@ def _merge_style(defaults: dict, overrides: dict) -> dict:
     return result
 
 
+def _norm_cn_alnum(text: str) -> str:
+    return re.sub(r"[^\u4e00-\u9fff0-9a-zA-Z]", "", str(text or "")).lower()
+
+
+def _load_project_director_notes(proj: Path) -> tuple[str, list[dict[str, Any]]]:
+    """若项目存在带括号画面注记的 script.md / director_script.md，返回 (文件名, entries)。"""
+    for name in ("script.md", "director_script.md"):
+        fp = proj / name
+        if not fp.is_file():
+            continue
+        try:
+            parsed = parse_director_script(fp.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if parsed.get("has_director_notes") and parsed.get("entries"):
+            return name, list(parsed["entries"])
+    return "", []
+
+
+def _match_director_notes_for_slot(
+    said: str,
+    entries: list[dict[str, Any]],
+) -> tuple[str, list[str]]:
+    """按字符重叠将括号导演脚本中与当前幕台词匹配的画面/行话注记提取出来。"""
+    slot_norm = _norm_cn_alnum(said)
+    if not slot_norm or not entries:
+        return "", []
+
+    matched_notes: list[str] = []
+    matched_lex: list[str] = []
+    for ent in entries:
+        notes = [str(n).strip() for n in (ent.get("visual_notes") or []) if str(n).strip()]
+        if not notes:
+            continue
+        ent_norm = _norm_cn_alnum(ent.get("spoken") or "")
+        if not ent_norm:
+            continue
+        hit = False
+        if ent_norm in slot_norm or slot_norm in ent_norm:
+            hit = True
+        else:
+            # 计算较短串在较长串中的字符命中率（兼容语音识别同音/拆句微小差异）
+            shorter, longer = (ent_norm, slot_norm) if len(ent_norm) <= len(slot_norm) else (slot_norm, ent_norm)
+            if len(shorter) >= 4:
+                # 滑动窗口 2-gram 重叠
+                grams = {shorter[i:i + 2] for i in range(len(shorter) - 1)}
+                if grams:
+                    overlap = sum(1 for g in grams if g in longer) / len(grams)
+                    if overlap >= 0.45:
+                        hit = True
+        if hit:
+            for n in notes:
+                if n not in matched_notes:
+                    matched_notes.append(n)
+            for lid in (ent.get("lexicon_ids") or []):
+                if lid not in matched_lex:
+                    matched_lex.append(lid)
+    return "；".join(matched_notes), matched_lex
+
+
 def init_visual_script(
     project_dir: str | Path,
     *,
@@ -207,6 +268,8 @@ def init_visual_script(
 
     full_text = " ".join(ln["text"] for ln in lines)
     global_hints = suggest_for_speech(full_text, limit=5)
+    director_script_source, director_entries = _load_project_director_notes(proj)
+    director_notes_matched = 0
 
     shots: list[dict[str, Any]] = []
     for idx, sl in enumerate(slots, start=1):
@@ -216,7 +279,15 @@ def init_visual_script(
         said = sl["text"] or " ".join(x["text"] for x in lns_here)
         has_emp = any(bool(x.get("emphasis")) for x in lns_here)
         has_pause = bool(lns_here and float(lns_here[0].get("pause_before") or 0.0) >= 0.25)
-        hints = suggest_for_speech(said, has_emphasis=has_emp, has_pause_before=has_pause, limit=3)
+        dir_note, dir_lex = _match_director_notes_for_slot(said, director_entries)
+        if dir_note:
+            director_notes_matched += 1
+        hints = suggest_for_speech(
+            f"{said} {dir_note}".strip(),
+            has_emphasis=has_emp,
+            has_pause_before=has_pause,
+            limit=3,
+        )
         cue_cands = _extract_candidate_cue_words(lns_here)
 
         # 默认把每幕重音/实体词作为起手 speech_cues 占位，方便 AI 直接填上精确画面动作
@@ -239,7 +310,8 @@ def init_visual_script(
                 "sfx": "",  # 留待画面定型后，在画后 Sound Skill 阶段对照预览图与精确动作时间点统一精修
             })
 
-        shots.append({
+        lex_refs = list(dict.fromkeys([x for x in dir_lex if x.startswith("#")] + [m["id"] for m in hints["motions"][:2]]))
+        shot_obj: dict[str, Any] = {
             "id": f"s{idx:02d}",
             "start": round(st, 3),
             "end": round(ed, 3),
@@ -251,8 +323,8 @@ def init_visual_script(
                 "pause_after": round(float(lns_here[-1]["pause_after"]), 3) if lns_here else 0.0,
                 "emphasis_words": [e["word"] for x in lns_here for e in (x.get("emphasis") or [])],
             },
-            "visual_vision": "待 AI 结合本幕语音与文案写出心目中的完整画面（Z0底面/Z1信息层/Z2主体/Z3前景与情绪）",
-            "lexicon_refs": [m["id"] for m in hints["motions"][:2]],
+            "visual_vision": dir_note or "待 AI 结合本幕语音与文案写出心目中的完整画面（Z0底面/Z1信息层/Z2主体/Z3前景与情绪）",
+            "lexicon_refs": lex_refs,
             "suggested_lexicon": [f"{m['id']} {m['name_zh']} ({m['name_en']})" for m in hints["motions"]],
             "camera_and_lighting": "待 AI 用专业镜头/布光黑话描写（如推镜/变焦/轮廓光/景深层次）",
             "attention": {"expect": "", "focus": "", "before": "", "after": "", "handoff": "", "cue": ""},
@@ -266,7 +338,10 @@ def init_visual_script(
                 }
             ],
             "why": sl.get("why") or "待 AI 写明此刀剪辑与画面语义依据",
-        })
+        }
+        if dir_note:
+            shot_obj["director_note"] = dir_note
+        shots.append(shot_obj)
 
     plan = recommend_hub_for_shots(shots)
     for shot, result in zip(shots, plan["shots"]):
@@ -310,6 +385,8 @@ def init_visual_script(
             "pacing": pacing,
             "word_timing_source": skeleton.get("word_timing_source", ""),
             "material_context": material_mood,
+            "director_script_source": director_script_source,
+            "director_notes_matched": director_notes_matched,
         },
         "art_direction": {
             "concept": "待 AI 结合全片语音情绪与素材色温确立独一无二的美术世界观",
@@ -656,6 +733,11 @@ def render_visual_script_markdown(
             said = f"**[挂词: {_esc_md(anchor)}]**<br>{said}"
 
         vision = _esc_md(sh.get("visual_vision") or "")
+        dir_note = _esc_md(sh.get("director_note") or "")
+        if dir_note and dir_note != vision:
+            vision = f"**[括号确认脚本]** {dir_note}<br>{vision}"
+        elif dir_note:
+            vision = f"**[括号确认脚本]** {vision}"
         att = sh.get("attention") or {}
         if isinstance(att, dict) and any(att.values()):
             vision += "<br>" + " → ".join(_esc_md(att.get(k, "")) for k in ("expect", "focus", "before", "cue", "after", "handoff"))

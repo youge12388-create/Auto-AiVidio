@@ -159,14 +159,47 @@ def resolve_voice_reference(voice: str | None) -> tuple[str | None, str]:
     )
 
 
-def format_script_for_speech(lines_or_text: str | list[str]) -> str:
-    """将口播逐字稿整理为自然连贯的整段台词（保留标点呼吸，去除 Markdown 标记）。"""
+_STANDALONE_NOTE_RE = re.compile(
+    r"^(?:（(?P<cn>.+)）|\((?P<en>.+)\)|【(?P<bk>.+)】|\[(?P<sq>.+)\])$"
+)
+_INLINE_DIRECTOR_NOTE_RE = re.compile(
+    r"(?:（|【|\(|\[)\s*"
+    r"(?:(?:画面|动效|特效|镜头|运镜|转场|布光|空镜|实拍|B-?roll|Staging|演出布局|视觉|构图|黑话|行话)\s*[:：]|[^）)】\]]*#\d{3})"
+    r"[^）)】\]]*(?:）|】|\)|\])",
+    re.IGNORECASE,
+)
+_LEXICON_ID_RE = re.compile(r"(?:#\d{3}|F\d{2})")
+
+
+def _strip_outer_brackets(text: str) -> str:
+    s = text.strip()
+    if len(s) >= 2 and (
+        (s[0] == "（" and s[-1] == "）")
+        or (s[0] == "(" and s[-1] == ")")
+        or (s[0] == "【" and s[-1] == "】")
+        or (s[0] == "[" and s[-1] == "]")
+    ):
+        return s[1:-1].strip()
+    return s
+
+
+def parse_director_script(lines_or_text: str | list[str]) -> dict[str, Any]:
+    """解析“口播逐字稿 + 括号画面/行话注记”脚本。
+
+    规则：
+    - 独立整行被 `（...）` / `(...)` / `【...】` / `[...]` 包裹的文本，视为紧邻上一句（若在首句前则归属首句）的导演画面/行话注记；
+    - 行内带明确导演前缀（如 `（画面：...）`、`（动效：...）`、`（运镜：...）`）或含 `#001` 黑话编号的括号，剥离为当前句画面注记；
+    - 行内普通口播括号（如 `AI（人工智能）`）原样保留在口播中，避免误伤。
+    """
     if isinstance(lines_or_text, list):
         raw_lines = [str(x).strip() for x in lines_or_text if str(x).strip()]
     else:
         raw_lines = [ln.strip() for ln in str(lines_or_text).splitlines() if ln.strip()]
 
-    cleaned: list[str] = []
+    entries: list[dict[str, Any]] = []
+    pending_leading_notes: list[str] = []
+    has_director_notes = False
+
     for ln in raw_lines:
         # 跳过纯 Markdown 标题/引用/表格/分割线
         if ln.startswith(("#", ">", "|", "---", "```")):
@@ -175,19 +208,86 @@ def format_script_for_speech(lines_or_text: str | list[str]) -> str:
         ln = re.sub(r"^[-*•]\s+", "", ln).strip()
         if not ln:
             continue
-        # 若句末没有标点，按短句习惯补逗号（最后一句由下方收口）
-        if ln[-1] not in "，。！？；：,.!?;”\"'】)":
-            ln += "，"
-        cleaned.append(ln)
 
-    if not cleaned:
-        raise ValueError("口播台词为空，无法生成配音")
+        # 1) 独立整行括号：导演画面/行话注记
+        m_full = _STANDALONE_NOTE_RE.match(ln)
+        if m_full:
+            note = next(v for v in m_full.groupdict().values() if v is not None).strip()
+            if note:
+                has_director_notes = True
+                if entries:
+                    entries[-1]["visual_notes"].append(note)
+                else:
+                    pending_leading_notes.append(note)
+            continue
+
+        # 2) 行内显式导演前缀括号或带黑话编号的括号
+        inline_notes: list[str] = []
+
+        def _collect_inline(m: re.Match[str]) -> str:
+            nonlocal has_director_notes
+            inner = _strip_outer_brackets(m.group(0))
+            if inner:
+                has_director_notes = True
+                inline_notes.append(inner)
+            return ""
+
+        spoken_line = _INLINE_DIRECTOR_NOTE_RE.sub(_collect_inline, ln).strip()
+        if not spoken_line:
+            if inline_notes:
+                if entries:
+                    entries[-1]["visual_notes"].extend(inline_notes)
+                else:
+                    pending_leading_notes.extend(inline_notes)
+            continue
+
+        notes_here = pending_leading_notes + inline_notes
+        pending_leading_notes = []
+        entries.append({
+            "index": len(entries) + 1,
+            "spoken": spoken_line,
+            "visual_notes": notes_here,
+            "lexicon_ids": [],
+        })
+
+    if pending_leading_notes and entries:
+        entries[-1]["visual_notes"].extend(pending_leading_notes)
+
+    cleaned: list[str] = []
+    for ent in entries:
+        seen_ids: list[str] = []
+        for note in ent["visual_notes"]:
+            for lid in _LEXICON_ID_RE.findall(note):
+                if lid not in seen_ids:
+                    seen_ids.append(lid)
+        ent["lexicon_ids"] = seen_ids
+
+        s = ent["spoken"].strip()
+        if not s:
+            continue
+        if s[-1] not in "，。！？；：,.!?;”\"'】)":
+            s += "，"
+        cleaned.append(s)
 
     joined = "".join(cleaned)
     joined = re.sub(r"[，,]{2,}", "，", joined)
     if joined.endswith(("，", ",")):
         joined = joined[:-1] + "。"
-    return joined
+
+    return {
+        "has_director_notes": has_director_notes,
+        "spoken_text": joined,
+        "entries": entries,
+    }
+
+
+def format_script_for_speech(lines_or_text: str | list[str]) -> str:
+    """将口播逐字稿整理为自然连贯的整段台词（保留标点呼吸，自动剔除括号导演画面注记与 Markdown 标记）。"""
+    parsed = parse_director_script(lines_or_text)
+    spoken = parsed["spoken_text"]
+    if not spoken:
+        raise ValueError("口播台词为空，无法生成配音")
+    return spoken
 
 
 def build_clean_voice_prompt(
