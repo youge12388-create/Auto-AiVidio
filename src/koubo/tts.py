@@ -162,6 +162,9 @@ def resolve_voice_reference(voice: str | None) -> tuple[str | None, str]:
 _STANDALONE_NOTE_RE = re.compile(
     r"^(?:（(?P<cn>.+)）|\((?P<en>.+)\)|【(?P<bk>.+)】|\[(?P<sq>.+)\])$"
 )
+_LEADING_NOTE_RE = re.compile(
+    r"^(?:（(?P<cn>[^）]+)）|\((?P<en>[^)]+)\)|【(?P<bk>[^】]+)】|\[(?P<sq>[^\]]+)\])\s*"
+)
 _INLINE_DIRECTOR_NOTE_RE = re.compile(
     r"(?:（|【|\(|\[)\s*"
     r"(?:(?:画面|动效|特效|镜头|运镜|转场|布光|空镜|实拍|B-?roll|Staging|演出布局|视觉|构图|黑话|行话)\s*[:：]|[^）)】\]]*#\d{3})"
@@ -188,6 +191,7 @@ def parse_director_script(lines_or_text: str | list[str]) -> dict[str, Any]:
 
     规则：
     - 独立整行被 `（...）` / `(...)` / `【...】` / `[...]` 包裹的文本，视为紧邻上一句（若在首句前则归属首句）的导演画面/行话注记；
+    - 句首紧贴正文的无前缀括号（如 `（开局文字从左到右落下，说到20倍时落屏幕正中央）WorkBuddy 里…`），剥离为当前句的导演画面/行话注记；
     - 行内带明确导演前缀（如 `（画面：...）`、`（动效：...）`、`（运镜：...）`）或含 `#001` 黑话编号的括号，剥离为当前句画面注记；
     - 行内普通口播括号（如 `AI（人工智能）`）原样保留在口播中，避免误伤。
     """
@@ -221,9 +225,23 @@ def parse_director_script(lines_or_text: str | list[str]) -> dict[str, Any]:
                     pending_leading_notes.append(note)
             continue
 
-        # 2) 行内显式导演前缀括号或带黑话编号的括号
+        # 2) 句首紧贴正文的无前缀括号（如：（开局文字从左到右依次落下…）WorkBuddy 里最贵的模型…）
         inline_notes: list[str] = []
+        working_line = ln
+        while True:
+            m_lead = _LEADING_NOTE_RE.match(working_line)
+            if not m_lead:
+                break
+            lead_note = next(v for v in m_lead.groupdict().values() if v is not None).strip()
+            rest = working_line[m_lead.end():].strip()
+            if not rest:
+                break
+            if lead_note:
+                has_director_notes = True
+                inline_notes.append(lead_note)
+            working_line = rest
 
+        # 3) 行内显式导演前缀括号或带黑话编号的括号
         def _collect_inline(m: re.Match[str]) -> str:
             nonlocal has_director_notes
             inner = _strip_outer_brackets(m.group(0))
@@ -232,7 +250,7 @@ def parse_director_script(lines_or_text: str | list[str]) -> dict[str, Any]:
                 inline_notes.append(inner)
             return ""
 
-        spoken_line = _INLINE_DIRECTOR_NOTE_RE.sub(_collect_inline, ln).strip()
+        spoken_line = _INLINE_DIRECTOR_NOTE_RE.sub(_collect_inline, working_line).strip()
         if not spoken_line:
             if inline_notes:
                 if entries:

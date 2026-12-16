@@ -47,6 +47,45 @@ class TestDirectorScriptBrackets(unittest.TestCase):
         self.assertEqual(len(e2["visual_notes"]), 1)
         self.assertIn("微距推近", e2["visual_notes"][0])
 
+    def test_leading_bracket_without_prefix_user_real_example(self) -> None:
+        raw = (
+            "（开局文字从左到右依次落下，说到20倍的时候文字落下屏幕正中央并且其他文字消失）"
+            "WorkBuddy 里最贵的模型和最便宜的，消耗差了二十倍，该怎么用才最有性价比？"
+        )
+        parsed = parse_director_script(raw)
+        self.assertTrue(parsed["has_director_notes"])
+        self.assertEqual(len(parsed["entries"]), 1)
+        self.assertEqual(
+            parsed["entries"][0]["spoken"],
+            "WorkBuddy 里最贵的模型和最便宜的，消耗差了二十倍，该怎么用才最有性价比？",
+        )
+        self.assertIn("屏幕正中央", parsed["entries"][0]["visual_notes"][0])
+
+        spoken = format_script_for_speech(raw)
+        self.assertEqual(
+            spoken,
+            "WorkBuddy 里最贵的模型和最便宜的，消耗差了二十倍，该怎么用才最有性价比？",
+        )
+        self.assertNotIn("开局文字", spoken)
+        self.assertNotIn("正中央", spoken)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "demo_leading"
+            proj.mkdir(parents=True, exist_ok=True)
+            (proj / "script.md").write_text(raw, encoding="utf-8")
+            subs = [
+                {
+                    "start": 0.0,
+                    "end": 4.2,
+                    "text": "WorkBuddy 里最贵的模型和最便宜的，消耗差了二十倍，该怎么用才最有性价比？",
+                }
+            ]
+            (proj / "subtitles.json").write_text(json.dumps(subs, ensure_ascii=False), encoding="utf-8")
+            res = init_visual_script(proj, overwrite=True)
+            shots = res["visual_script"]["shots"]
+            self.assertIn("屏幕正中央", shots[0].get("director_note", ""))
+            self.assertIn("其他文字消失", shots[0].get("visual_vision", ""))
+
     def test_init_visual_script_imports_bracket_notes_from_script_md(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             proj = Path(tmp) / "demo_bracket"
