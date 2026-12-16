@@ -20,7 +20,6 @@ if str(SRC_DIR) not in sys.path:
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-import vibe  # noqa: E402
 from koubo import audio, audio_qa, sfx  # noqa: E402
 from koubo.config import ASSETS_AUDIO_CUSTOM_DIR, ASSETS_AUDIO_V3_DIR  # noqa: E402
 
@@ -115,20 +114,6 @@ class AudioRhythmEngineTest(unittest.TestCase):
         measured_peak_t = int(np.argmax(np.abs(arr.mean(axis=1)))) / float(sr)
         expected_peak_t = 2.0 - 0.020
         self.assertLessEqual(abs(measured_peak_t - expected_peak_t) * 1000.0, 2.0)
-
-        # 同步校验 vibe._render_audio_master 峰值对齐精度 <= 2ms
-        out_vibe = self.proj / "output" / "vibe_peak.wav"
-        vibe._render_audio_master(
-            silent_src,
-            4.0,
-            {"audioMode": "bgm_direct", "bgmGain": 0.0, "skipLoudness": True},
-            [{"t": 2.0, "name": "test_peak_350", "align": "peak", "lead_ms": -20, "gain": 0.8}],
-            out_vibe,
-            proj=self.proj,
-        )
-        v_arr = audio._read_audio_stereo_f32(out_vibe, sr)
-        v_peak_t = int(np.argmax(np.abs(v_arr.mean(axis=1)))) / float(sr)
-        self.assertLessEqual(abs(v_peak_t - expected_peak_t) * 1000.0, 2.0)
 
     def test_burst_group_bypasses_min_gap(self) -> None:
         """验证 steps 微爆发序列豁免 min_gap/same_cd，最多 6 声、步进升调 +3%、左右交替声像。"""
@@ -360,13 +345,7 @@ class AudioRhythmEngineTest(unittest.TestCase):
         self.assertEqual(p.resolve(), custom_bgm.resolve())
         self.assertFalse(is_fb)
 
-        # 2. vibe.py 优先 custom（不再硬编码 ASSETS_AUDIO_V3_DIR）
-        with mock.patch.object(vibe, "ASSETS_AUDIO_CUSTOM_DIR", mock_custom), mock.patch.object(vibe, "ASSETS_AUDIO_V3_DIR", mock_v3):
-            vp, vis_fb = vibe._audio_resolve_bgm_file("bgm_groove_tech")
-            self.assertEqual(vp.resolve(), custom_bgm.resolve())
-            self.assertFalse(vis_fb)
-
-        # 3. custom 缺失时告警并回退 v3
+        # 2. custom 缺失时告警并回退 v3
         custom_bgm.unlink()
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")

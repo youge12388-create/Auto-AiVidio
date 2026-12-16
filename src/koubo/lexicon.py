@@ -90,7 +90,7 @@ def _tokenize(text: str) -> set[str]:
     return tokens
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=8)
 def _load_json_cached(path_str: str) -> dict[str, Any]:
     p = Path(path_str)
     if not p.is_file():
@@ -223,6 +223,51 @@ def get_film_style(ref: str) -> dict[str, Any] | None:
     return None
 
 
+def _search_items(
+    items: list[dict[str, Any]],
+    query: str,
+    *,
+    limit: int,
+    exact_id: str = "",
+    filter_fn: Any = None,
+    fields_fn: Any,
+) -> list[dict[str, Any]]:
+    """通用多库中英语义打分检索（统一 motion / film / cinematic / code_style 四库）。"""
+    q_raw = str(query or "").strip()
+    q_low = q_raw.lower()
+    q_toks = _tokenize(q_raw)
+    scored: list[tuple[float, int, dict[str, Any]]] = []
+    for idx, it in enumerate(items):
+        if filter_fn and not filter_fn(it):
+            continue
+        if not q_raw:
+            scored.append((1.0, idx, dict(it)))
+            continue
+        id_val, primary, secondary, tertiary = fields_fn(it)
+        score = 0.0
+        if exact_id and id_val == exact_id:
+            score += 100.0
+        if q_low in primary:
+            score += 60.0
+        p_blob = " ".join(primary)
+        if q_low in p_blob:
+            score += 24.0
+        if q_low in secondary:
+            score += 14.0
+        if q_low in tertiary:
+            score += 8.0
+        for tok in q_toks & _tokenize(f"{p_blob} {secondary} {tertiary}"):
+            score += 7.0 if tok in p_blob else (4.5 if tok in secondary else 2.2)
+        if score > 0.0:
+            scored.append((score, idx, dict(it)))
+    scored.sort(key=lambda x: (-x[0], x[1]))
+    out: list[dict[str, Any]] = []
+    for sc, _, item in scored[: max(1, int(limit))]:
+        item["_score"] = round(sc, 2)
+        out.append(item)
+    return out
+
+
 def search_motion_prompts(
     query: str = "",
     *,
@@ -231,73 +276,31 @@ def search_motion_prompts(
     limit: int = 8,
 ) -> list[dict[str, Any]]:
     """中英语义检索 264 条动效/镜头/UI/布光/画风/图解黑话，返回含 spec_en 的精确条目。"""
-    items = load_motion_catalog().get("items") or []
     pk_filter = str(pack or "").strip().lower()
     cat_filter = str(category or "").strip().lower()
-    q_raw = str(query or "").strip()
-    q_low = q_raw.lower()
-    q_id = normalize_motion_id(q_raw)
-    q_toks = _tokenize(q_raw)
 
-    scored: list[tuple[float, int, dict[str, Any]]] = []
-    for idx, it in enumerate(items):
+    def _flt(it: dict[str, Any]) -> bool:
         if pk_filter and str(it.get("pack") or "").lower() != pk_filter:
-            continue
+            return False
         if cat_filter:
-            c_blob = " ".join([
-                str(it.get("category") or ""),
-                str(it.get("category_zh") or ""),
-                str(it.get("category_en") or ""),
-            ]).lower()
+            c_blob = f"{it.get('category', '')} {it.get('category_zh', '')} {it.get('category_en', '')}".lower()
             if cat_filter not in c_blob:
-                continue
+                return False
+        return True
 
-        if not q_raw:
-            scored.append((1.0, idx, dict(it)))
-            continue
-
-        score = 0.0
-        item_id = str(it.get("id") or "")
-        slug = str(it.get("slug") or "").lower()
-        name_zh = str(it.get("name_zh") or "").lower()
-        name_en = str(it.get("name_en") or "").lower()
-        meaning = f"{it.get('meaning_zh', '')} {it.get('meaning_en', '')}".lower()
-        prompts = f"{it.get('prompt_zh', '')} {it.get('prompt_en', '')} {it.get('summary_en', '')}".lower()
-        cat_txt = f"{it.get('category_zh', '')} {it.get('category_en', '')} {it.get('pack', '')}".lower()
-
-        if q_id and item_id.upper() == q_id:
-            score += 100.0
-        if q_low in (slug, name_zh, name_en):
-            score += 60.0
-        if q_low in name_zh or q_low in name_en or q_low in slug:
-            score += 24.0
-        if q_low in meaning:
-            score += 14.0
-        if q_low in prompts:
-            score += 8.0
-        if q_low in cat_txt:
-            score += 6.0
-
-        blob_toks = _tokenize(f"{name_zh} {name_en} {slug} {meaning} {prompts} {cat_txt}")
-        overlap = q_toks & blob_toks
-        if overlap:
-            for tok in overlap:
-                if tok in name_zh or tok in name_en or tok in slug:
-                    score += 7.0
-                elif tok in meaning:
-                    score += 4.5
-                else:
-                    score += 2.2
-
-        if score > 0.0:
-            scored.append((score, idx, dict(it)))
-
-    scored.sort(key=lambda x: (-x[0], x[1]))
-    out: list[dict[str, Any]] = []
-    for sc, _, item in scored[: max(1, int(limit))]:
-        item["_score"] = round(sc, 2)
-        out.append(item)
-    return out
+    return _search_items(
+        load_motion_catalog().get("items") or [],
+        query,
+        limit=limit,
+        exact_id=normalize_motion_id(query),
+        filter_fn=_flt,
+        fields_fn=lambda it: (
+            str(it.get("id") or "").upper(),
+            (str(it.get("slug") or "").lower(), str(it.get("name_zh") or "").lower(), str(it.get("name_en") or "").lower()),
+            f"{it.get('meaning_zh', '')} {it.get('meaning_en', '')}".lower(),
+            f"{it.get('prompt_zh', '')} {it.get('prompt_en', '')} {it.get('summary_en', '')} {it.get('category_zh', '')} {it.get('category_en', '')} {it.get('pack', '')}".lower(),
+        ),
+    )
 
 
 def search_film_styles(
@@ -307,52 +310,19 @@ def search_film_styles(
     limit: int = 6,
 ) -> list[dict[str, Any]]:
     """检索 48 套跨越 200 年影像艺术史与当代视觉流派。"""
-    styles = load_film_styles().get("styles") or []
     era_filter = str(era or "").strip().lower()
-    q_raw = str(query or "").strip()
-    q_low = q_raw.lower()
-    q_toks = _tokenize(q_raw)
-
-    scored: list[tuple[float, int, dict[str, Any]]] = []
-    for idx, st in enumerate(styles):
-        if era_filter and str(st.get("era") or "").lower() != era_filter:
-            continue
-        if not q_raw:
-            scored.append((1.0, idx, dict(st)))
-            continue
-
-        score = 0.0
-        sid = str(st.get("id") or "").lower()
-        nzh = str(st.get("name_zh") or "").lower()
-        nen = str(st.get("name_en") or "").lower()
-        tags = " ".join(str(t) for t in (st.get("tags") or [])).lower()
-        desc = f"{st.get('desc_zh', '')} {st.get('prompt_zh', '')} {st.get('prompt_en', '')}".lower()
-
-        if q_low in (sid, nzh, nen):
-            score += 70.0
-        if q_low in nzh or q_low in nen:
-            score += 25.0
-        if q_low in tags:
-            score += 18.0
-        if q_low in desc:
-            score += 10.0
-
-        blob_toks = _tokenize(f"{nzh} {nen} {tags} {desc}")
-        for tok in q_toks & blob_toks:
-            if tok in tags or tok in nzh or tok in nen:
-                score += 6.0
-            else:
-                score += 2.5
-
-        if score > 0.0:
-            scored.append((score, idx, dict(st)))
-
-    scored.sort(key=lambda x: (-x[0], x[1]))
-    out: list[dict[str, Any]] = []
-    for sc, _, item in scored[: max(1, int(limit))]:
-        item["_score"] = round(sc, 2)
-        out.append(item)
-    return out
+    return _search_items(
+        load_film_styles().get("styles") or [],
+        query,
+        limit=limit,
+        filter_fn=(lambda st: str(st.get("era") or "").lower() == era_filter) if era_filter else None,
+        fields_fn=lambda st: (
+            str(st.get("id") or "").lower(),
+            (str(st.get("id") or "").lower(), str(st.get("name_zh") or "").lower(), str(st.get("name_en") or "").lower()),
+            " ".join(str(t) for t in (st.get("tags") or [])).lower(),
+            f"{st.get('desc_zh', '')} {st.get('prompt_zh', '')} {st.get('prompt_en', '')}".lower(),
+        ),
+    )
 
 
 def resolve_lexicon_refs(refs: list[str] | tuple[str, ...]) -> dict[str, Any]:
@@ -366,81 +336,92 @@ def resolve_lexicon_refs(refs: list[str] | tuple[str, ...]) -> dict[str, Any]:
         token = str(raw or "").strip()
         if not token:
             continue
-        # 允许写作 "#001 Pop-in" 或 "#001 弹性入场" 的人读友好格式
-        head = token.split()[0] if token.startswith("#") else token
-        mp = get_motion_prompt(head) or get_motion_prompt(token)
-        if mp is not None:
-            mid = str(mp.get("id") or "")
-            if mid not in seen_ids:
-                seen_ids.add(mid)
-                resolved_motions.append({
-                    "id": mid,
-                    "pack": mp.get("pack", ""),
-                    "slug": mp.get("slug", ""),
-                    "name_zh": mp.get("name_zh", ""),
-                    "name_en": mp.get("name_en", ""),
-                    "meaning_zh": mp.get("meaning_zh", ""),
-                    "prompt_zh": mp.get("prompt_zh", ""),
-                    "prompt_en": mp.get("prompt_en", ""),
-                    "spec_en": mp.get("spec_en") or [],
-                })
-            continue
+        parts = token.split()
+        candidates = [token]
+        if len(parts) > 1 and parts[0] not in candidates:
+            candidates.append(parts[0])
+        if token.startswith("#") and len(parts) > 1 and parts[0] not in candidates:
+            candidates.append(parts[0])
+        resolved_any = False
+        for cand in candidates:
+            mp = get_motion_prompt(cand)
+            if mp is not None:
+                mid = str(mp.get("id") or "")
+                if mid not in seen_ids:
+                    seen_ids.add(mid)
+                    resolved_motions.append({
+                        "id": mid,
+                        "pack": mp.get("pack", ""),
+                        "slug": mp.get("slug", ""),
+                        "name_zh": mp.get("name_zh", ""),
+                        "name_en": mp.get("name_en", ""),
+                        "meaning_zh": mp.get("meaning_zh", ""),
+                        "prompt_zh": mp.get("prompt_zh", ""),
+                        "prompt_en": mp.get("prompt_en", ""),
+                        "spec_en": mp.get("spec_en") or [],
+                    })
+                resolved_any = True
+                break
 
-        fs = get_film_style(token)
-        if fs is not None:
-            fid = str(fs.get("id") or "")
-            if fid not in seen_ids:
-                seen_ids.add(fid)
-                resolved_styles.append({
-                    "id": fid,
-                    "era": fs.get("era", ""),
-                    "year": fs.get("year", ""),
-                    "name_zh": fs.get("name_zh", ""),
-                    "name_en": fs.get("name_en", ""),
-                    "palette": fs.get("palette") or [],
-                    "desc_zh": fs.get("desc_zh", ""),
-                    "prompt_zh": fs.get("prompt_zh", ""),
-                    "prompt_en": fs.get("prompt_en", ""),
-                })
-            continue
+            fs = get_film_style(cand)
+            if fs is not None:
+                fid = str(fs.get("id") or "")
+                if fid not in seen_ids:
+                    seen_ids.add(fid)
+                    resolved_styles.append({
+                        "id": fid,
+                        "era": fs.get("era", ""),
+                        "year": fs.get("year", ""),
+                        "name_zh": fs.get("name_zh", ""),
+                        "name_en": fs.get("name_en", ""),
+                        "palette": fs.get("palette") or [],
+                        "desc_zh": fs.get("desc_zh", ""),
+                        "prompt_zh": fs.get("prompt_zh", ""),
+                        "prompt_en": fs.get("prompt_en", ""),
+                    })
+                resolved_any = True
+                break
 
-        cs_item = get_code_style(token)
-        if cs_item is not None:
-            csid = str(cs_item.get("id") or "")
-            if csid not in seen_ids:
-                seen_ids.add(csid)
-                resolved_styles.append({
-                    "id": csid,
-                    "era": "code_video",
-                    "year": "",
-                    "name_zh": cs_item.get("name_zh", ""),
-                    "name_en": cs_item.get("base_id", ""),
-                    "palette": [],
-                    "desc_zh": cs_item.get("suitable", ""),
-                    "prompt_zh": cs_item.get("prompt_zh", ""),
-                    "prompt_en": "",
-                })
-            continue
+            cs_item = get_code_style(cand)
+            if cs_item is not None:
+                csid = str(cs_item.get("id") or "")
+                if csid not in seen_ids:
+                    seen_ids.add(csid)
+                    resolved_styles.append({
+                        "id": csid,
+                        "era": "code_video",
+                        "year": "",
+                        "name_zh": cs_item.get("name_zh", ""),
+                        "name_en": cs_item.get("base_id", ""),
+                        "palette": [],
+                        "desc_zh": cs_item.get("suitable", ""),
+                        "prompt_zh": cs_item.get("prompt_zh", ""),
+                        "prompt_en": "",
+                    })
+                resolved_any = True
+                break
 
-        cx_item = get_cinematic_item(token)
-        if cx_item is not None:
-            cid = str(cx_item.get("id") or "")
-            if cid not in seen_ids:
-                seen_ids.add(cid)
-                resolved_motions.append({
-                    "id": cid,
-                    "pack": f"cinematic/{cx_item.get('category', '')}",
-                    "slug": str(cx_item.get("name_en") or "").lower().replace(" ", "-")[:40],
-                    "name_zh": cx_item.get("name_zh", ""),
-                    "name_en": cx_item.get("name_en", ""),
-                    "meaning_zh": cx_item.get("meaning_zh", ""),
-                    "prompt_zh": cx_item.get("prompt_zh", ""),
-                    "prompt_en": cx_item.get("prompt_en", ""),
-                    "spec_en": [],
-                })
-            continue
+            cx_item = get_cinematic_item(cand)
+            if cx_item is not None:
+                cid = str(cx_item.get("id") or "")
+                if cid not in seen_ids:
+                    seen_ids.add(cid)
+                    resolved_motions.append({
+                        "id": cid,
+                        "pack": f"cinematic/{cx_item.get('category', '')}",
+                        "slug": str(cx_item.get("name_en") or "").lower().replace(" ", "-")[:40],
+                        "name_zh": cx_item.get("name_zh", ""),
+                        "name_en": cx_item.get("name_en", ""),
+                        "meaning_zh": cx_item.get("meaning_zh", ""),
+                        "prompt_zh": cx_item.get("prompt_zh", ""),
+                        "prompt_en": cx_item.get("prompt_en", ""),
+                        "spec_en": [],
+                    })
+                resolved_any = True
+                break
 
-        unresolved.append(token)
+        if not resolved_any:
+            unresolved.append(token)
 
     return {
         "motions": resolved_motions,
@@ -506,10 +487,15 @@ def suggest_for_speech(
         if len(cinematic_extra) >= 2:
             break
 
+    cinematic_by_id = {str(item.get("id") or ""): item for item in cinematic_extra}
     motions: list[dict[str, Any]] = []
+    seen_motion_ids: set[str] = set()
     for mid in picked_ids:
         item = get_motion_prompt(mid)
         if item is not None:
+            if item["id"] in seen_motion_ids:
+                continue
+            seen_motion_ids.add(item["id"])
             motions.append({
                 "id": item["id"],
                 "pack": item.get("pack", ""),
@@ -519,8 +505,18 @@ def suggest_for_speech(
                 "prompt_zh": item.get("prompt_zh", ""),
                 "spec_en": (item.get("spec_en") or [])[:3],
             })
+        elif mid in cinematic_by_id:
+            ci = cinematic_by_id[mid]
+            if ci["id"] in seen_motion_ids:
+                continue
+            seen_motion_ids.add(ci["id"])
+            motions.append(dict(ci))
         if len(motions) >= max(1, int(limit)):
             break
+    for ci in cinematic_extra:
+        if ci.get("id") not in seen_motion_ids:
+            motions.append(dict(ci))
+            seen_motion_ids.add(str(ci.get("id") or ""))
 
     styles: list[dict[str, Any]] = []
     for sid in picked_styles[:2]:
@@ -638,58 +634,21 @@ def search_cinematic(
     limit: int = 6,
 ) -> list[dict[str, Any]]:
     """中英双语检索 722 条电影摄影黑话（机位/运镜/布光/构图/镜头技术/风格色彩情绪/材质天气姿态）。"""
-    items = load_cinematic_lexicon().get("items") or []
     cat_filter_raw = str(category or "").strip()
     cat_filter = _CINEMATIC_CAT_ALIASES.get(cat_filter_raw, cat_filter_raw.lower()) if cat_filter_raw else ""
-    q_raw = str(query or "").strip()
-    q_low = q_raw.lower()
-    q_id = normalize_cinematic_id(q_raw)
-    q_toks = _tokenize(q_raw)
-
-    scored: list[tuple[float, int, dict[str, Any]]] = []
-    for idx, it in enumerate(items):
-        if cat_filter and str(it.get("category") or "") != cat_filter:
-            continue
-        if not q_raw:
-            scored.append((1.0, idx, dict(it)))
-            continue
-
-        score = 0.0
-        item_id = str(it.get("id") or "").lower()
-        n_en = str(it.get("name_en") or "").lower()
-        n_zh = str(it.get("name_zh") or "").lower()
-        meaning = str(it.get("meaning_zh") or "").lower()
-        prompts = f"{it.get('prompt_zh', '')} {it.get('prompt_en', '')}".lower()
-
-        if q_id and item_id == q_id:
-            score += 100.0
-        if q_low in (n_en, n_zh):
-            score += 60.0
-        if q_low in n_en or q_low in n_zh:
-            score += 24.0
-        if q_low in meaning:
-            score += 14.0
-        if q_low in prompts:
-            score += 8.0
-
-        blob_toks = _tokenize(f"{n_zh} {n_en} {meaning} {prompts}")
-        for tok in q_toks & blob_toks:
-            if tok in n_zh or tok in n_en:
-                score += 7.0
-            elif tok in meaning:
-                score += 4.5
-            else:
-                score += 2.2
-
-        if score > 0.0:
-            scored.append((score, idx, dict(it)))
-
-    scored.sort(key=lambda x: (-x[0], x[1]))
-    out: list[dict[str, Any]] = []
-    for sc, _, item in scored[: max(1, int(limit))]:
-        item["_score"] = round(sc, 2)
-        out.append(item)
-    return out
+    return _search_items(
+        load_cinematic_lexicon().get("items") or [],
+        query,
+        limit=limit,
+        exact_id=normalize_cinematic_id(query),
+        filter_fn=(lambda it: str(it.get("category") or "") == cat_filter) if cat_filter else None,
+        fields_fn=lambda it: (
+            str(it.get("id") or "").lower(),
+            (str(it.get("name_en") or "").lower(), str(it.get("name_zh") or "").lower()),
+            str(it.get("meaning_zh") or "").lower(),
+            f"{it.get('prompt_zh', '')} {it.get('prompt_en', '')}".lower(),
+        ),
+    )
 
 
 def format_cinematic_item(item: dict[str, Any]) -> str:
@@ -754,57 +713,20 @@ def search_code_styles(
     limit: int = 6,
 ) -> list[dict[str, Any]]:
     """检索 299 条代码驱动视频风格（含可直接复制的风格提示词与适合题材）。"""
-    items = load_code_video_styles().get("items") or []
     cat_raw = str(category or "").strip()
     cat_filter = _CODE_CAT_ALIASES.get(cat_raw.lower(), cat_raw.lower()) if cat_raw else ""
-    q_raw = str(query or "").strip()
-    q_low = q_raw.lower()
-    q_toks = _tokenize(q_raw)
-
-    scored: list[tuple[float, int, dict[str, Any]]] = []
-    for idx, it in enumerate(items):
-        if cat_filter and str(it.get("category") or "") != cat_filter:
-            continue
-        if not q_raw:
-            scored.append((1.0, idx, dict(it)))
-            continue
-
-        score = 0.0
-        iid = str(it.get("id") or "").lower()
-        base_id = str(it.get("base_id") or "").lower()
-        n_zh = str(it.get("name_zh") or "").lower()
-        blob = " ".join([
-            str(it.get("prompt_zh") or ""),
-            str(it.get("content_type") or ""),
-            str(it.get("material") or ""),
-            str(it.get("tech_type") or ""),
-            str(it.get("suitable") or ""),
-            str(it.get("tech") or ""),
-            str(it.get("category_zh") or ""),
-        ]).lower()
-
-        if q_low in (iid, base_id):
-            score += 80.0
-        if q_low in n_zh:
-            score += 30.0
-        if q_low in blob:
-            score += 10.0
-        blob_toks = _tokenize(n_zh + " " + blob)
-        for tok in q_toks & blob_toks:
-            if tok in n_zh:
-                score += 6.0
-            else:
-                score += 2.0
-
-        if score > 0.0:
-            scored.append((score, idx, dict(it)))
-
-    scored.sort(key=lambda x: (-x[0], x[1]))
-    out: list[dict[str, Any]] = []
-    for sc, _, item in scored[: max(1, int(limit))]:
-        item["_score"] = round(sc, 2)
-        out.append(item)
-    return out
+    return _search_items(
+        load_code_video_styles().get("items") or [],
+        query,
+        limit=limit,
+        filter_fn=(lambda it: str(it.get("category") or "") == cat_filter) if cat_filter else None,
+        fields_fn=lambda it: (
+            str(it.get("id") or "").lower(),
+            (str(it.get("id") or "").lower(), str(it.get("base_id") or "").lower(), str(it.get("name_zh") or "").lower()),
+            str(it.get("suitable") or "").lower(),
+            " ".join(str(it.get(k) or "") for k in ("prompt_zh", "content_type", "material", "tech_type", "tech", "category_zh")).lower(),
+        ),
+    )
 
 
 def format_code_style(item: dict[str, Any]) -> str:
@@ -819,4 +741,3 @@ def format_code_style(item: dict[str, Any]) -> str:
     if prompt:
         lines.append(f"  风格提示词: {prompt[:220]}{'…' if len(prompt) > 220 else ''}")
     return "\n".join(lines)
-

@@ -1,192 +1,80 @@
 ---
 name: editing-craft
 description: >-
-  口播与知识类视频的剪辑决策与手法运用大师技能（融合 skJack/kelip-edit 613 分钟 / 14,663 刀头部作者逐帧统计规则
-  与 Auto-AiVidio 零模板自由画布 / 自适应画框 / 人像机位 / 峰值音效 / Vibe 3D 引擎）。解决“自由画布能力够了但不知道
-  什么时候剪、挂哪个词、哪些句子不该剪、该用什么剪辑节奏与素材配方、怎么避免 PPT 化翻页”的核心痛点。任何涉及
-  「把口播剪成片 / 像小Lin说（何同学、影视飓风）那样剪 / 这里怎么切 / 节奏太平了 / 配什么素材和手法 / 录前先出剪辑计划
-  与素材清单 / 粗剪接缝怎么盖」的请求都应调用本技能。
+  口播与知识类视频的剪辑节奏决策与手法运用（基于小Lin说/何同学/影视飓风 613 分钟、14,663 刀逐帧统计）。
+  适用于选定剪辑节奏基准、决定挂在哪个词上切镜、规划留白句与主讲回归点、掩盖粗剪接缝、录前估时，
+  或使用 make_video.py editplan 进行精准帧解析与节奏体检。
 ---
 
-# Editing Craft · 口播剪辑决策与手法运用大师技能
+# Editing Craft · 口播剪辑节奏与时机决策
 
-> **核心理念**：`Auto-AiVidio` 已经具备零模板自由画布、分辨率感知自适应画框、44 槽峰值对齐音效与 60fps 3D 引擎；真正决定一条片子像**头部创作者成片**还是**机械翻页 AI PPT**的，是**剪辑决策层**：
-> 1. **什么时候剪**（挂在具体词上、区分停顿后与句中提前量、整屏吸附停顿、停留与收尾硬门槛、何时主动不剪）；
-> 2. **剪成什么手法**（按 27 类口播句子语义 × 7 类画面需求 × 主/陪衬句，明确每一刀该给实拍、真人景别变化还是 AI 原创定制可视化）；
-> 3. **配什么素材、对得多准、怎么防限流与穿帮**（整屏泛指场景 vs 叠层精确实体、截图数字一致性、接缝帧级掩盖、前置口播变速）。
->
-> **统计基准来源**：融合 [`skJack/kelip-edit`](https://github.com/skJack/kelip-edit)（MIT）对**小Lin说、何同学、影视飓风**各 10 条片子（共 613 分钟、14,663 个剪辑点、7,698 句话、11,591 段素材）的量化标注统计，并与 `Auto-AiVidio` 视觉/画框/音频工程体系完整融合。
+> 本技能只管**“何时切、挂哪词、切什么类型画面、何时留白”**。自由画布具体怎么画见 `skills/visual-attention/SKILL.md`，画后声音怎么配见 `skills/sound/SKILL.md`。
 
 ---
 
-## 0. 三层零冲突分工 + 对用户说大白话
+## 一、四套头部量化节奏预设（先定基准）
 
-- **对用户沟通必须说人话、不报过程文件**：本技能里的英文代号（如 `M.DATA`、`CUT.SCALE`、`GFX.BUILD`）、后台命令以及内部过程文件名/目录（如 `edit_plan.json`、`words_estimated.json`、`transcript.json`、`cut.mp4`、`projects/<name>`）仅供 AI 自己查询与执行；向用户解释剪辑方案、讲解为什么这里切镜头或这里不剪时，**一律翻译成直白的中文**（如“讲到数字就配增长图表”“转折处切回真人拉近镜头”“这句是过渡废话，画面不动让观众喘口气”），不要在回复里贴命令、英文编号或一堆过程文件路径。
-- **第 1 层 · 唯一剪辑与画面导演（本技能管）**：选定剪辑风格预设（`xiaolin` / `hetongxue` / `mediastorm` / `koubo_pip`），全权决定**何时切、挂哪个词、哪些句留白、切真人还是切高清全屏实拍还是叠动态图、转场与高能动作配额**；系统不再另起第二套互相打架的画面决策层。
-- **第 2 层 · 零模板自由画布原创画面（`scenes.js` / 单幕独立 `.html` / Vibe 3D / Cloud3D）**：当本技能决定“这句需要定制可视化、对比、拆解、时间线或视觉隐喻”时，**严禁再套用任何固定旧模板**；AI 直接按该句口播语义、情绪和实拍素材色调从零设计专属构图、背景材质、图形结构与物理动效。
-- **第 3 层 · 清晰度与物理安全网（`media.py` + `qa.py` 管）**：自适应画框只负责兜底防低清糊图（放大 `≤ 1.25×`、竖图进横屏走 `device_phone`），配色完全尊重 AI 自由设定；当 `hetongxue` / `mediastorm` 风格拿到对应画幅的原生 `≥ 1080p` 高清实拍视频时，直接放行干净全屏不强行套框。
-- **切忌踩坑**：哪怕自由画面画得再炫，如果**每行字幕切一刀、每刀加转场、文字闪一下不到 1 秒**，依然是“精装 PPT”；反过来，自由画布也切忌每幕都画出千篇一律的圆角白卡片。
+| 预设 | 每分钟刀数 | 中位间隔 | 转场占比 | 低/中/高能 | 典型适配题材 |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| `xiaolin`（小Lin说） | 27.5 | 1.5s | 5% | 87 / 10 / 4% | 商业/AI 工具/高密方法论拆解 |
+| `hetongxue`（何同学） | 24.2 | 1.8s | 13% | 80 / 16 / 4% | 产品实录/科技演示/硬件体验 |
+| `mediastorm`（影视飓风） | 17.7 | 2.6s | 6% | 90 / 7 / 3% | 实拍测评/访谈/克制叙事 |
+| `koubo_pip`（常驻伴讲） | 27.5 | 1.5–2.9s | 5% | 87 / 10 / 4% | 主讲 `panel`/`pip` 常驻的工具教程 |
 
----
-
-## 1. 四套量化剪辑节奏预设（先定节奏基准）
-
-| 维度 | `xiaolin`（小Lin说） | `hetongxue`（何同学） | `mediastorm`（影视飓风） | `koubo_pip`（常驻伴讲） |
-| :--- | :---: | :---: | :---: | :---: |
-| **一句话气质** | 高密信息图 + 网上实拍，主讲常在侧舱/小窗，标注与卡片最密 | 科技产品纪录片：官方片 + 实拍 + 3D，素材占 85%，偶有过黑呼吸 | 数码测评实拍：实拍 + 素材库 + 少量梗片，最稀、字最少 | 沿用小Lin说节奏/提前量/停留，主讲人通过 `panel`/`pip` 高频伴讲 |
-| **每分钟总剪辑（同刻合算 1 刀）** | **27.5** | **24.2** | **17.7** | **27.5**（阅读放宽） |
-| **每分钟换镜头 / 换版式** | 22.4 | 19.8 | 16.1 | 22.4 |
-| **每分钟独立叠字叠图** | 3.0 | 2.4 | 0.6 | 3.0 |
-| **相邻剪辑间隔中位** | 1.5 s | 1.8 s | 2.6 s | 1.5–2.9 s |
-| **素材镜头中位时长** | 1.5 s | 2.0 s | 2.8 s | 1.5–3.2 s |
-| **换素材带转场占比** | **5%** | **13%** | **6%** | **5%** |
-| **低 / 中 / 高能量占比** | 87% / 10% / 4% | 80% / 16% / 4% | 90% / 7% / 3% | 87% / 10% / 4% |
-| **高冲击（震屏/闪白/急推）/ 分** | ≤ 0.79 | ≤ 0.68 | ≤ 0.30 | ≤ 0.79 |
-| **放素材留小窗 / 每次离开中位** | 24% / 4.3 s | 0% / 11.8 s | 0% / 9.4 s | 常驻伴讲（不比） |
-| **有剪辑句子（全 / 主 / 陪衬）** | 77% / 84% / 57% | 79% / 84% / 56% | 68% / 75% / 40% | 77% / 84% / 57% |
-| **适合我们的什么片子** | 财经/商业/AI 工具与方法论拆解、知识科普 | 有产品实录/3D 模型/硬件演示的科技片 | 实拍测评、访谈、体验、克制纪录叙事 | 全程伴讲型工具教程、高信息密度口播 |
-
-> 完整 JSON 基准参数位于 `skills/editing-craft/data/presets.json`，可随时用 `<PY> make_video.py editplan check` 自动比对。
+完整预设 JSON：`skills/editing-craft/data/presets.json`。
 
 ---
 
-## 2. 八大时机铁律（什么时候剪 · 精确到帧）
+## 二、七条高杠杆剪辑判断（反机械翻页 PPT）
 
-1. **挂在具体词上，严禁按字幕行机械翻页（Anti-PPT）**：
-   - 头部作者 **72%–91%** 的剪辑挂在一个具体的词上，而在字幕行起点产生变化的只有 **26%–43%**；
-   - **挑词按词性，别凭主观“重要性”**（纯看文字挑“重点词”与剪辑师实操一致率仅 15%！）：
-     - **第一优先级（实体/东西）**：普通名词（21%–28%）、地名（小Lin说 10%）、英文型号/产品名（何同学 7%/影视飓风 6%）、数字/人名；
-     - **第二优先级（逻辑翻转）**：转折连词（8%–9%，如「但是」「所以」「其实」）；
-     - 动词和副词在**换镜**中优先级较低。做**镜内动作**时，优先用会改变主体状态的动词，配合转折词移动焦点。参见[视觉注意力导演指南](../visual-attention/SKILL.md)。
-   - 写 `edit_plan.json` 的 `at` 时，**照 `transcript.json` 里 ASR 的实际字面抄**（含同音错字），遇到重复词优先多带 1–2 个相邻字构成唯一短语（比硬写 `after` 秒数更稳）。
+1. **挂具体实体词，不按字幕行切**
+   - 72%–91% 的有效剪辑挂在具体词上，不是字幕行首。
+   - **选词顺序**：普通名词 / 地名 / 型号品牌 / 数字人名 > 转折连词（「但是」「所以」「其实」）。动词用于**镜内状态变化**，少用于换镜。
+   - 写 `edit_plan.json` 的 `at` 时，原样照抄 `transcript.json` 的 ASR 字面（含同音字），遇重复词多带 1–2 个相邻字消歧。
 
-2. **Whisper 双口径提前量 + 音量门限纠偏**：
-   - **停顿后的词**（前方人声静音 `≥ 0.12s`）：画面提前 **~120 ms**（实测中位 `117 / 123 / 128 ms`），剪辑点自然落进停顿里；
-   - **句中的词**（连续说话中）：画面直接卡 **Whisper 开口时刻（`~0 ms`，实测 `+37 / -19 / -18 ms`）**——因为 Whisper 时间戳本身就比真实发声早约 `140 ms`，**切忌一刀切全减 120ms**；
-   - Whisper 常把词的起点拉长吞进前面的停顿，`make_video.py editplan resolve` 会用人声能量门限 `max(p99 - 38 dB, p5 + 6 dB)` 自动纠正开口时刻。
+   > **错例**：每出现一句新字幕就在句首硬切一张居中卡片。
+   > **正例**：前半句保持上一镜实拍；念到「20倍」瞬间（数字实体词）切入巨字对比；念到「但是」瞬间切回主讲并小幅推近 `zoom: 1.14`。
 
-3. **整屏切优先吸进停顿，叠字叠图跟词走**：
-   - 整屏切换（换素材/换版式/切回主讲）落在停顿里的比例是 **31%–53%**（为随机的 **1.8–3.4 倍**）；当整屏挂靠词距前一个停顿结束 `≤ 0.35s` 时，`editplan resolve` 自动将其吸进停顿末尾前 `~120ms`（不需要吸附时显式标 `"snap": false`）；
-   - 叠字叠图只有 **13%–14%** 在停顿里，它们严格跟着关键词出现，**不要为了进停顿而改挂别的词**。
+2. **Whisper 双口径提前量 + 停顿吸附**
+   - 停顿后的词（前静 `≥0.12s`）早 `~120ms` 切进停顿；句中连续说话的词卡 Whisper 开口 `~0ms`（**切忌全片一刀切减 120ms**）。
+   - 整屏切若距前一停顿结束 `≤0.35s`，由 `editplan resolve` 自动吸进停顿；叠字叠图跟关键词走，不强吸停顿。
 
-4. **字和图停留 ≥ 1.0 秒（中位 3.1–3.4 秒）& 动作做完再切（≥ 0.5 秒）**：
-   - 91%–93% 的叠字/信息图至少停留 **1.0 秒**（中位 `3.1–3.4 s`），绝不让大字和卡片一闪而过；
-   - 97%–98% 的镜头内最后一个动作（运镜、卡片弹入、胶囊亮起）距离下一刀 **`≥ 0.5 秒`**，严禁动作刚起一半就硬切走。
+3. **默认硬切（87%–95%）+ 克制留白**
+   - 换镜以干脆硬切为主，高冲击（震屏/闪白/急推）控制在每分钟 `0.3–0.8` 次。
+   - 字/图至少停留 `≥1.0s`（中位 `3.1–3.4s`），镜内末动作距下一刀 `≥0.5s`。
+   - **主动登记 `no_edit`**：陪衬句、过渡废话、低可画度抽象句直接保持画面不动；**每刀必须写清 `why`**，写不出语义依据就删掉这一刀。
 
-5. **默认硬切（87%–95%）+ 默认低能量（80%–90%）**：
-   - 换素材带可见转场（`enter_transition`）仅占 **5%–13%**，绝大多数镜头间用干脆的硬切（`CUT.HARD`）；
-   - 80%–90% 的画面动作是低能量平稳呈现；高能量冲击（震屏、闪白、急推、全屏砸屏）克制在 **每分钟 0.3–0.8 次**；
-   - **声音配合**：切回主讲人默认**不加音效**（留白呼吸）；从主讲人切出到重磅证据/信息图时给清晰峰值引导音（衔接 `skills/sound/SKILL.md`）。
+4. **主讲回归四高发点 + 粗剪接缝帧级掩盖**
+   - 切回 `person.mode: "full"` 优先放在：**设问、转折、章节切换、强情绪/吐槽/总结**。
+   - **接缝必盖**：凡 `roughcut` 或切静音留下的接缝，只要主讲可见（`full`/`panel`/`pip`），必须对齐接缝那一帧（`at_time`）切素材、景别突变（`zoom: 1.12–1.15`）或转 `hidden`，绝不差几帧靠挂词蒙混。
 
-6. **主动留白（`no_edit`）+ 每刀写 `why`（根除“为剪而剪”）**：
-   - **主句**（承载新信息/核心观点）：75%–84% 有剪辑；
-   - **陪衬句**（铺垫、过渡、重复强调）：仅 40%–57% 有剪辑，大胆保持画面不动；
-   - **难配画面的抽象句**（可画度 1–2 分）：仅 21%–54% 有剪辑，且几乎不出字不出图；
-   - 在策划阶段把故意不剪的句子写进 `no_edit`，每条剪辑事件必须写清 `why`（句子语义类型 + 依据），写不出依据的镜头直接删掉。
+5. **语义 → 自由画布视觉意图（告别旧模板名）**
+   - **数据/量化**：把数字画成真实比例/动态柱图/对比差值，不只贴纯文字。
+   - **证据/引用**：用 `make_video.py capture` 实拍 2× DPI 真实网页 + 局部高亮 + `source_note`。
+   - **对比/反转**：同屏并排伸缩、3D 翻牌破立或明暗极性硬切，避免分两页干讲。
+   - **过程演示/界面**：真录屏/截图 + 聚焦局部操作区（具体六招聚焦见 `skills/visual-attention/SKILL.md`）。
+   - **例证/泛指场景**：整屏空镜“意思到了就行”（优先自有实拍或原生高清），叠层文字/数字必须精确对准口播实体。
 
-7. **主讲人何时回来 + 粗剪接缝帧级掩盖**：
-   - **切回主讲人（`person.mode: "full"`）的 4 大高发点**：**设问**（何同学 31%↑）、**转折**（小Lin说 43%↑）、**章节/转场**（小Lin说 46–47%↑）、**强情绪/吐槽/总结**（小Lin说 46%↑）；
-   - **开头纪律**：口播短视频直接进入口播或强钩子正文，**不加独立封面片头、静音字卡或空白等待**；首镜出主讲时中位 `3–5s` 第一次切走；
-   - **粗剪接缝必盖**：凡 `roughcut` 或静音切除产生的接缝处，只要主讲人在画面上（`full`/`panel`/`pip`），摄像头必跳帧！必须**对齐到接缝那一帧**（`at_time`）执行换素材、景别突变（`person.zoom: 1.12–1.15`）或切换 `hidden`，不可差几帧靠挂词蒙混。
+6. **口播加速只能前置**
+   - 需要 `1.03–1.10×` 提速时，只能在做剪辑计划前只加速人声、主讲画面与时间轴，**严禁成片渲染后整片加速**（会毁动画曲线与外接素材帧率）。
 
-8. **口播整体加速必须前置（1.03–1.10×，常用 1.05×）**：
-   - 只能在**做剪辑计划之前**只加速口播人声（`atempo` 不变调）、摄像头画面与逐字时间轴；
-   - **严禁成片渲染完再整片加速**（否则动画曲线失真、官方素材变快、还会丢帧）；加速后需重跑 `editplan resolve` 核查是否有字卡跌破 1 秒。
+7. **素材合规与反限流**
+   - 截图里露出的数字必须与口播一致（对不上就裁切/打码/说明）；私人信息一律打码；外部素材标左下角 `source_note`。
+   - 他人视频只做短引用（避免占全片接近 1/3 触发限流），复杂案例优先在自由画布中原创重绘。
 
 ---
 
-## 3. 句子语义 → 剪辑手法 → `Auto-AiVidio` 精确落地速查
-
-> 下表为最高频 14 类（**完整 27 类语义 + 7 类画面需求 + 主/陪衬统计**见 `skills/editing-craft/references/sentence-to-koubo.md`，也可用 `<PY> make_video.py editplan guide --sentence 数据,转折` 按需秒查）。
-
-| 句子在做什么 | 头部作者核心剪法（统计特征） | `Auto-AiVidio` 精确技术落地（原语 / 画框 / 机位 / 音效） |
-| :--- | :--- | :--- |
-| **数据 / 量化** (`M.DATA`) | 小Lin说 61%↑出字/58%↑出图；何同学 53%↑；约一半是“把数字画成图” | `counter_equation` / `prism_metric_monolith_3d` / `editorial_stat_sheet` / `cinema_stage_chart` / `bar_race_leaderboard` + `counter_roll_ticks`；评测实拍向可切 `framed_media_callout` 实物+角标 |
-| **定义 / 术语** (`M.DEFINE`) | 小Lin说 71%↑出字，名词解释卡高发 | `title_card` / `floating_wing_badges`（主讲 `panel` 旁浮术语卡）或 `kinetic_stamp_pop`（词条+小字释义）；停留 `≥ 2.5s` |
-| **列举 / 步骤** (`M.LIST` / `M.STEP`) | 分步揭示（小Lin说 137 次）、要点逐条、换版式↑ | `bullets` / `pipeline` / `saas_curve_flow` / `split_showcase` / `card_stack_3d`（按挂靠词设 `reveal_at` / `beats` 逐条点亮，忌整屏拍死） |
-| **机制 / 结构** (`M.MECHANISM`) | 示意图 + 分步揭示（小Lin说）；3D 模型 + 缩放穿越（何同学） | `timeline_graph_flow`（`tree`/`flow`）/ `card_stack_3d` / `bento_glass_stack_3d` / `mindmap_burst` / `beam_hub_matrix`；强 3D 段落可联动 `vibe.py` |
-| **证据 / 引用** (`M.QUOTE` / `NEED.EVIDENCE`) | 网页截图 + 框选高亮 + 缓推（何同学证据句 40% 截图、48% 运镜↑）+ 角标出处 | `make_video.py capture --highlight` 2× DPI 实拍 → `framed_media_callout`（`browser` 框 + `layer: "media_sandwich"` + 亚像素慢推 `0.8%/s` + 左下角 `source_note`）或 `highlighter_doc_extract` / `quote` |
-| **例证 / 案例** (`M.EXAMPLE`) | 直接展示所说对象（约 80%）；素材库实拍或官方片 | 自有实录 `projects/<name>/assets/own/` 或高清真视频 → `media_clips`（`layout: "auto"`, `frame: "auto"`, 面积 `24%–46%`）配 `framed_media_callout` 或原生 1080p `allow_fullbleed: true` |
-| **对比 / 反转** (`M.COMPARE`) | 并排对比 + 标注文字 + 切回主讲（小Lin说 39%↑） | `asymmetric_focus_morph`（零硬切焦点伸缩）/ `card_flip_reveal`（3D 误区→真相翻牌）/ `myth_buster` / `saas_compare_flow` / `speed_race` / `before_after_wipe` |
-| **身份 / 介绍他人** (`M.INTRO_OTHER`) | 该人物实拍/新闻图 + 下三分之一人名条 | 人物高清图/视频进 `framed_center`（`mat`/`polaroid`）+ `framed_media_callout` 人名身份胶囊（或 `magazine_editorial_split`），附 `source_note` |
-| **时间 / 地点** (`M.TIMEPLACE`) | 时间轴、地图、旧影像复古质感；地名是高频挂靠词 | `timeline_graph_flow`（`rail`/`atlas`）/ `timeline_evolution`；历史旧照放 `polaroid`/`mat` 画框配 `archival_paper` 局部 `aesthetic_override` |
-| **设问 / 转折** (`M.QUESTION` / `M.TURN`) | **切回主讲**（设问何同学 31%↑、转折小Lin说 43%↑）+ 景别突变 | `person` 切回 `mode: "full"`（`layout: "card"`）+ 在转折词上给 Punch Zoom（`zoom: 1.12–1.15`）+ 静默（不强加 Whoosh）或 `person_callout` |
-| **抖包袱 / 吐槽** (`M.JOKE`) | 比喻/玩梗画面、景别突变、暗角聚光 | `person` Punch Zoom / `danmaku_barrage_storm` / 轻梗图进 `editorial_float` + `semantic_foley_accent` 单声拟音（后接冷场金句设 `sfx_silence: true`） |
-| **过程演示 / 操作** (`M.DEMO`) | 界面录屏 + 定点推近高亮操作区（93%–95% 直接展示） | 自有录屏进 `saas_window_stage` / `framed_media_callout`（`saas_window`/`device_phone` + `crop_pct` 裁任务栏 + `box_keys` 聚焦）或 `browser_agent` / `terminal_code_matrix` |
-| **章节 / 转场** (`M.CHAPTER` / `M.TRANSITION`) | 切回主讲（46%–47%↑）+ 标题章节卡 / 明暗翻转 | `chapter_bumper` / `atelier_title_plate` + 全画布明暗极性翻转（`curtain_up` / `radial_wipe`）+ 前置 `0.45–0.6s` 气口 `news_pause_stinger` |
-| **陪衬句 / 难画句** (`WT.SUB` / 可画度 1–2) | **克制少剪或不剪**（不出字不出图，维持当前画面或人像） | 写入 `no_edit`，延续上一镜 `media_clips` 或 `person(mode="full")` 自然口播，不强塞特效 |
-
----
-
-## 4. 9 族剪辑手法 → `Auto-AiVidio` 引擎运用全景
-
-> 完整 108 项原语用量与 `storyboard.json` 写法见 `skills/editing-craft/references/techniques-to-engine.md`。
-
-- **`CUT`（切）**：默认 `CUT.HARD`（场景首尾无缝衔接，占 87–95%）；`CUT.SCALE` 景别突变用 `person` 关键帧 `zoom: 1.0 → 1.14`（专治设问/转折/盖粗剪接缝）。
-- **`TRN`（转场）**：严控在 5%–13%！优先级严格服从 `docs/motion-grammar.md`：`shared_morph` / `box_keys`（P1）> `camera_pan`（P2）> `curtain_up` / `radial_wipe` 章节明暗翻转（P3）> `fade`（P4）。
-- **`CAM`（后期运镜）**：静图与截图**绝不干放**！画框内自动走 PIL 浮点亚像素慢推（`kb_rate: 0.008`，上限 `0.02`，含推镜总放大 `≤ 1.25×`）；画框位移聚焦用 `media_clips[].box_keys`；长图谱漫游用 `timeline_graph_flow.camera.follow: true`。
-- **`LAY`（版式）**：`person` 四态（`full` / `panel` / `pip` / `hidden`）× `media_clips` 自适应布局（`framed_center` / `framed_left` / `framed_right` / `split_left` / `editorial_float` / `device_phone`）× `scene.layer: "media_sandwich"`（文字在 `stage_fg` 前景清晰排布）。
-- **`TXT` & `GFX`（字与图形）**：区分两类字——① 画面自带字与左下角出处 `source_note`（算 `base` 画面本身）；② 跟着关键词跳出的大字/数字/标签/分步要点（必须有独立挂靠词时间锚点，确保停留 `≥ 1.0s` 且支持 `tts` 重映射）。
-- **`FX`（质感与氛围）**：在自由画布 `scenes.js` / `scenes.css` 中按本片文案与实拍素材自由设计底面光影、纸张/胶片微颗粒、玻璃景深与 60-30-10 色彩秩序（详见 `docs/aesthetic-bible.md`），彻底零预设皮肤束缚。
-- **`AUD`（声音）**：走 `skills/sound/SKILL.md` 44 槽实录 Foley + 12 项峰值对齐 `audio.RECIPES` + 17 首真实 BGM + **“切出给引导、切回主讲静默留白”**原则。
-
----
-
-## 5. 素材精度、后期加工、MotionFace 借动作与避坑红线
-
-> 详见 `skills/editing-craft/references/assets-and-hygiene.md`。
-
-1. **整屏“意思到了就行”，叠层“必须精确同一实体”**：
-   - 整屏空镜素材有 39%–41% 是“泛指场景”（说“消费疲软”配商场货架空镜即可）；
-   - 叠上去的字、数字、图表、型号有 **59%–70%** 必须精确对准口播原话实体。
-2. **中英双语检索词 + 先抽帧验内容**：
-   - 点名实体：`名字 + 事件 + 年份/型号`（中英各一组）；泛指场景：`场景 + 景别/动作`（如 `aerial / close-up / macro`）；
-   - 截选外部视频入出点前，先看 `assets_sheet.jpg` 或抽帧确认那一秒画面里到底是什么（防止画面数字滚动错位或误截）。
-3. **截图数字一致性 & 隐私脱敏 & 外部角标**：
-   - 截图、看板上露出的数字（天数、金额、分数）必须与口播一致，对不上就裁切/打码或在画面说明；
-   - 私人信息（陌生人头像昵称、聊天记录、个人健康/分数、内部涉密界面）一律裁净或打码；
-   - 外部素材统一配左下角 `source_note`（如「素材来源：xx 官方 / 网络」），算画面本身不占叠字配额。
-4. **反平台限流（原创度铁律）**：
-   - 外部他人视频只做**短引用**；整段播放他人视频、大图连放或几十张截图墙极易被平台判「复制他人素材」限流（实测他人画面占全片 ~1/3 即可能触发限流）；
-   - 讲解他人视频或案例时，优先在自由画布 `scenes.js` 或单幕独立 `.html` 中**原创结构化重绘**（名字和数据照写）。
-5. **借鉴优秀对标视频动效的正确姿势（学镜头语言，不抄固化模板）**：
-   - 按“这句口播要讲清什么”（拆分类/显倍数/破误区/沿线巡游/焦点追踪）研究动作节奏与物理曲线，再为当前视频用自由画布从零演绎贴合本片文案与素材的全新视觉。
-
----
-
-## 6. 实操工作流与 `make_video.py editplan` 命令速查
-
-本引擎已将 `kelip-edit` 核心算法原生集成到 `src/koubo/editorial.py`（直接读项目 `transcript.json`、`cut.mp4`、`roughcut_plan.json` / `cut_report.json` 与 `storyboard.json`）：
+## 三、`editplan` 命令速查与深度参考
 
 ```powershell
-# 场景 A · 还没录视频：先按口播稿估算逐字时间轴，提前做剪辑计划与素材清单
+# 录前按文案估时与规划密度
 <PY> make_video.py editplan estimate projects/<name>/script.md --out projects/<name>/words_estimated.json --adlib 1.18
-
-# 场景 B · 已粗剪/转写：把挂在口播原话上的 edit_plan.json 解析成精确帧号 + 可读审片表 edit_plan.md
-# （自动执行：分字插值 + 人声音量门限修正 Whisper 开口 + 停顿后 120ms/句中 0ms 提前量 + 整屏吸进停顿 + 停留/收尾/why/接缝全检）
-<PY> make_video.py editplan resolve projects/<name> --plan projects/<name>/edit_plan.json [--script projects/<name>/script.md]
-
-# 场景 C · 头部对标体检：一键对比 xiaolin / hetongxue / mediastorm / koubo_pip 基准
-# 同时支持检查 edit_plan.resolved.json（规划期）和 storyboard.json（成片分镜期）！
+# 挂词精确帧解析 + 停顿吸附 + 接缝/停留/why 体检
+<PY> make_video.py editplan resolve projects/<name> --plan projects/<name>/edit_plan.json
+# 对照头部预设体检分镜
 <PY> make_video.py editplan check projects/<name> --style xiaolin
-<PY> make_video.py editplan check projects/<name>/edit_plan.resolved.json --style hetongxue
-
-# 场景 D · 低耗按需查询：按句子类型、原语族或风格秒查统计与 Auto-AiVidio 落地招式
+# 低耗按需速查句子类型/原语/风格统计
 <PY> make_video.py editplan guide --sentence 数据,转折,对比
-<PY> make_video.py editplan guide --prim CAM,GFX
-<PY> make_video.py editplan guide --style mediastorm
 ```
 
-### 在 `auto-aividio` 双闸口流程中的无缝衔接
-1. **Gate 1（原创视觉概念 + 剪辑策划拍板）**：向用户同时呈报 **AI 原创的 2–3 套概念视觉方向样帧（`output/style_preview.jpg`）** 与 **剪辑节奏预设（`xiaolin` / `hetongxue` / `mediastorm` / `koubo_pip`）**，通读全稿明确挂靠词、留白句（`no_edit`）与逐幕自由画面构思；
-2. **制作期**：优先跑 `editplan resolve` 锁定精确帧号与接缝，再用 `scaffold` 生成纯时间轴骨架，在 `scenes.js` / 单幕 `.html` 中逐幕自由原创画面；
-3. **Gate 2（渲染前预审）**：在 `preflight --strict` 之外跑 `editplan check projects/<name>` 复核节奏、转场克制度、停留时长与接缝掩盖，再发 `contact_sheet.jpg` 给用户拍板。
-
----
-
-## 7. 按需深入查阅（省 Token，平时无需通读）
-
-- 完整 **27 类句子语义 + 7 类画面需求 + 主/陪衬/可画度/情绪** 统计与 `Auto-AiVidio` 原语映射：`skills/editing-craft/references/sentence-to-koubo.md`
-- 完整 **9 族 108 项剪辑手法原语** 头部用量与 `Auto-AiVidio` 实现手册：`skills/editing-craft/references/techniques-to-engine.md`
-- **素材配方、双语检索词、后期加工、MotionFace 借动作与合规避坑**：`skills/editing-craft/references/assets-and-hygiene.md`
-- **量化风格基准数据与术语词典**：`skills/editing-craft/data/presets.json`、`skills/editing-craft/data/names.json`
+- 按需查全量 27 类句子统计与素材合规细则：`skills/editing-craft/references/sentence-to-koubo.md`、`skills/editing-craft/references/assets-and-hygiene.md`（注：其中若仍出现旧版固定模板名称，一律翻译为当前自由画布原创实现）。

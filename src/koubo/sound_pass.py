@@ -734,29 +734,7 @@ def apply_sound_pass(
     preview_mix_path: Path | None = None
     ebur128_metrics: dict[str, Any] = {}
     out_mix = proj / "output" / "mixed_audio_preview.wav"
-    if is_vibe:
-        need_vibe_mix = render_preview_mix and (not dry_run) and (
-            (not out_mix.is_file())
-            or ((proj / "output" / "vibe_audio_manifest.json").is_file() and out_mix.stat().st_mtime < (proj / "output" / "vibe_audio_manifest.json").stat().st_mtime)
-        )
-        if need_vibe_mix:
-            try:
-                import importlib.util
-                vibe_py = Path(__file__).resolve().parents[2] / "vibe.py"
-                if vibe_py.is_file():
-                    spec = importlib.util.spec_from_file_location("_koubo_vibe_bridge", str(vibe_py))
-                    if spec and spec.loader:
-                        vmod = importlib.util.module_from_spec(spec)
-                        spec.loader.exec_module(vmod)
-                        v_meta = (storyboard.get("meta") or {}).get("vibe_meta") or {}
-                        v_sfx = (storyboard.get("audio") or {}).get("sfx_cues") or []
-                        vmod._render_audio_master(proj / "input.mp4", duration, v_meta, v_sfx, out_mix, proj=proj)
-            except Exception:
-                pass
-        if out_mix.is_file():
-            preview_mix_path = out_mix
-            ebur128_metrics = measure_ebur128(out_mix)
-    else:
+    if not is_vibe:
         voice_src = _resolve_voice_source(proj)
         if render_preview_mix and not dry_run and voice_src is not None:
             out_mix.parent.mkdir(parents=True, exist_ok=True)
@@ -800,6 +778,10 @@ def apply_sound_pass(
 
     # 先写入拟定 sound_pass 标记，以便 audio_qa 在本次评估中识别为已执行画后精修
     now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    from .qa import compute_audio_hash, compute_visual_hash
+
+    visual_hash = compute_visual_hash(proj, storyboard)
+    audio_hash = compute_audio_hash(storyboard)
     provisional_state: dict[str, Any] = {
         "status": "passed",
         "completed_at": now_iso,
@@ -810,6 +792,8 @@ def apply_sound_pass(
         "resolved_external_count": len(resolved_items),
         "silence_scenes": silence_scenes,
         "preview_mix_path": "output/mixed_audio_preview.wav" if preview_mix_path else "",
+        "audio_hash": audio_hash,
+        "visual_hash": visual_hash,
     }
     sb_for_qa = {**storyboard, "audio": {**audio_cfg, "sound_pass": provisional_state}}
 
@@ -940,7 +924,7 @@ def render_sound_preview(
     eff_fps = max(8, min(30, int(fps)))
     count = max(2, int(round(actual_len * eff_fps)))
 
-    from .studio import export_stills
+    from .compose import export_stills
 
     folder = proj / "output" / "preview_check"
     folder.mkdir(parents=True, exist_ok=True)
@@ -995,3 +979,7 @@ def render_sound_preview(
         "video_path": str(out_mp4),
         "ebur128": eb,
     }
+
+
+# 兼容旧调用名：局部带声抽听与全片预混音统一走 render_sound_preview。
+preview_sound_excerpt = render_sound_preview

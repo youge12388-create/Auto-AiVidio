@@ -240,6 +240,35 @@ BGM_STYLE_MAP: dict[str, str] = {
     "deep_ambient_space": "bgm_deep_ambient",
 }
 
+_AUDIO_ASSET_EXTS = (".wav", ".mp3", ".flac", ".m4a")
+
+
+def _canonical_bgm_slot(style: str) -> str:
+    """把 BGM 风格短名、旧别名或 bgm_* 槽位统一映射到 canonical bgm_* 槽位。"""
+    raw = str(style or "").strip().lower()
+    if not raw:
+        return "bgm_business_pulse"
+    return BGM_STYLE_MAP.get(raw, raw if raw.startswith("bgm_") else f"bgm_{raw}")
+
+
+def _is_warm_mood(mood: str) -> bool:
+    return _canonical_bgm_slot(mood) in ("bgm_warm_story", "bgm_felt_piano", "bgm_humanist_hope")
+
+
+def _is_epic_mood(mood: str) -> bool:
+    return _canonical_bgm_slot(mood) in ("bgm_cinematic_epic", "bgm_investigative_doc")
+
+
+def _is_minimal_mood(mood: str) -> bool:
+    return _canonical_bgm_slot(mood) in (
+        "bgm_clean_minimal",
+        "bgm_lofi_editorial",
+        "bgm_silicon_minimal",
+        "bgm_science_pulse",
+        "bgm_chill_jazz",
+        "bgm_deep_ambient",
+    )
+
 # BGM 段落能量映射（intro / body / breakdown / climax / showreel）
 BGM_SECTION_ENERGY_GAIN: dict[str, float] = {
     "intro": 0.90,
@@ -483,1108 +512,18 @@ def _read_audio_stereo_f32(path: Path, target_sr: int = SAMPLE_RATE) -> np.ndarr
     return arr[: n * 2].reshape((n, 2)).copy()
 
 
-# =====================================================================
-# 通用声学塑形工具（用于拟真物理建模微音效 & 人声避让 EQ）
-# =====================================================================
-
-
-def _pink_noise(rng: np.random.Generator, n: int) -> np.ndarray:
-    """频域生成自然 1/f 粉红噪声（比白噪温润自然，适合空气/纸张/布料拟音）。"""
-    white = rng.normal(0.0, 1.0, size=n)
-    spec = np.fft.rfft(white)
-    freqs = np.fft.rfftfreq(n, 1.0 / SAMPLE_RATE)
-    scale = 1.0 / np.sqrt(np.maximum(freqs, 25.0))
-    scale[0] = 0.0
-    pink = np.fft.irfft(spec * scale, n=n)
-    peak = float(np.max(np.abs(pink))) or 1.0
-    return pink / peak
-
-
-def _bandpass_fft(sig: np.ndarray, sr: int, center_hz: float, bw_hz: float) -> np.ndarray:
-    n = len(sig)
-    spec = np.fft.rfft(sig)
-    freqs = np.fft.rfftfreq(n, 1.0 / sr)
-    mask = np.exp(-0.5 * ((freqs - center_hz) / max(15.0, bw_hz)) ** 2)
-    mask[0] = 0.0
-    return np.fft.irfft(spec * mask, n=n)
-
-
-def _lowpass_fft(sig: np.ndarray, sr: int, cutoff_hz: float, order: float = 2.0) -> np.ndarray:
-    n = len(sig)
-    spec = np.fft.rfft(sig)
-    freqs = np.fft.rfftfreq(n, 1.0 / sr)
-    gain = 1.0 / np.sqrt(1.0 + (freqs / max(60.0, cutoff_hz)) ** (2.0 * order))
-    return np.fft.irfft(spec * gain, n=n)
-
-
-def _add_early_room(stereo: np.ndarray, sr: int, mix: float = 0.14) -> np.ndarray:
-    """施加柔和自然室内早反射（11ms/22ms/34ms），消除纯合成音的干瘪塑料感。"""
-    n = len(stereo)
-    pad_tail = int(0.06 * sr)
-    buf = np.zeros((n + pad_tail, 2), dtype=np.float64)
-    buf[:n] += stereo
-    taps = [
-        (int(0.011 * sr), 0.55, 0.35),
-        (int(0.022 * sr), 0.30, 0.45),
-        (int(0.034 * sr), 0.18, 0.22),
-    ]
-    wet = np.zeros_like(buf)
-    for d, gl, gr in taps:
-        if d < n + pad_tail:
-            take = min(n, n + pad_tail - d)
-            wet[d : d + take, 0] += stereo[:take, 0] * gl + stereo[:take, 1] * (gr * 0.35)
-            wet[d : d + take, 1] += stereo[:take, 1] * gr + stereo[:take, 0] * (gl * 0.35)
-    wet[:, 0] = _lowpass_fft(wet[:, 0], sr, 2800.0, order=1.5)
-    wet[:, 1] = _lowpass_fft(wet[:, 1], sr, 2800.0, order=1.5)
-    out = buf + wet * mix
-    fade = min(len(out) // 4, int(0.018 * sr))
-    if fade > 1:
-        out[-fade:] *= np.linspace(1.0, 0.0, fade)[:, None]
-    return out
-
-
-def _calibrate_sfx(
-    stereo: np.ndarray,
-    sr: int = SAMPLE_RATE,
-    target_rms: float = 0.18,
-    max_peak: float = 0.72,
-    lowpass_hz: float = 7200.0,
-    room_mix: float = 0.12,
-) -> np.ndarray:
-    """按感知响度（活跃段 RMS）统一标定 SFX，加室内微反射与柔和高切，杜绝爆耳刺耳。"""
-    out = stereo.astype(np.float64)
-    if room_mix > 0.0:
-        out = _add_early_room(out, sr, mix=room_mix)
-    if lowpass_hz > 0.0:
-        out[:, 0] = _lowpass_fft(out[:, 0], sr, lowpass_hz, order=1.8)
-        out[:, 1] = _lowpass_fft(out[:, 1], sr, lowpass_hz, order=1.8)
-    # 防爆音极短淡入淡出
-    fi = min(len(out) // 6, int(0.002 * sr))
-    fo = min(len(out) // 4, int(0.012 * sr))
-    if fi > 1:
-        out[:fi] *= np.linspace(0.0, 1.0, fi)[:, None]
-    if fo > 1:
-        out[-fo:] *= np.linspace(1.0, 0.0, fo)[:, None]
-
-    # 按有效发声段 RMS 标定，再施加峰值天花板保护
-    energy = np.mean(out * out, axis=1)
-    peak_e = float(np.max(energy))
-    active = energy[energy >= peak_e * 0.04] if peak_e > 1e-12 else energy
-    cur_rms = float(np.sqrt(np.mean(active))) if len(active) > 0 else 1.0
-    if cur_rms > 1e-6:
-        out *= target_rms / cur_rms
-    peak = float(np.max(np.abs(out))) or 1.0
-    if peak > max_peak:
-        out *= max_peak / peak
-    return out.astype(np.float32)
-
-
-# =====================================================================
-# 5 套多情绪背景音乐合成器（保持风格识别度，柔化高频避免产生沙沙底噪感）
-# =====================================================================
-
-
-def _synth_bgm_groove_tech(sr: int = SAMPLE_RATE) -> np.ndarray:
-    """合成 32 秒（120 BPM × 16 小节）弹性鼓点 + 切分贝斯 + 科技拨弦无缝循环 BGM。"""
-    dur = 32.0
-    n = int(round(dur * sr))
-    bar_dur = 2.0
-    sixteenth = 0.125
-
-    chords = [
-        (220.00, 261.63, 329.63, 392.00, 493.88),
-        (174.61, 220.00, 261.63, 329.63, 392.00),
-        (130.81, 196.00, 246.94, 293.66, 329.63),
-        (196.00, 246.94, 293.66, 329.63, 440.00),
-    ]
-    bass_roots = [110.00, 87.31, 65.41, 98.00]
-
-    left = np.zeros(n, dtype=np.float64)
-    right = np.zeros(n, dtype=np.float64)
-    rng = np.random.default_rng(4090)
-
-    # 柔和带通打击沙槌池（限定在 3500~6500Hz，不再使用刺耳高频白噪）
-    perc_noise = _bandpass_fft(_pink_noise(rng, n), sr, 4200.0, 1400.0)
-    perc_noise /= float(np.max(np.abs(perc_noise))) or 1.0
-
-    for bar_idx in range(16):
-        chord = chords[bar_idx % 4]
-        root = bass_roots[bar_idx % 4]
-        i0 = int(bar_idx * bar_dur * sr)
-        i1 = min(n, int((bar_idx + 1) * bar_dur * sr))
-        tb = np.arange(i1 - i0, dtype=np.float64) / sr
-
-        pad_env = np.minimum(1.0, tb / 0.06) * np.minimum(1.0, (bar_dur - tb) / 0.08)
-        pad = (
-            0.14 * np.sin(2.0 * np.pi * chord[0] * tb)
-            + 0.11 * np.sin(2.0 * np.pi * chord[1] * tb)
-            + 0.08 * np.sin(2.0 * np.pi * chord[2] * tb)
-        ) * pad_env
-        left[i0:i1] += pad * 0.96
-        right[i0:i1] += pad * 1.04
-
-        bass_pattern = [1, 0, 0, 1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 1, 0, 1]
-        for step, hit in enumerate(bass_pattern):
-            if not hit:
-                continue
-            s0 = i0 + int(step * sixteenth * sr)
-            s_len = min(n - s0, int(0.19 * sr))
-            if s_len <= 0:
-                continue
-            tb_s = np.arange(s_len, dtype=np.float64) / sr
-            f_b = root * (2.0 if step in (6, 10, 15) else 1.0)
-            env_b = np.minimum(1.0, tb_s / 0.008) * np.exp(-13.0 * tb_s)
-            note_b = 0.44 * env_b * (np.sin(2.0 * np.pi * f_b * tb_s) + 0.28 * np.sin(4.0 * np.pi * f_b * tb_s))
-            left[s0 : s0 + s_len] += note_b
-            right[s0 : s0 + s_len] += note_b
-
-        arp_steps = [0, 3, 6, 8, 11, 14]
-        arp_freqs = [chord[2], chord[3], chord[4], chord[1], chord[3], chord[4]]
-        for idx_a, step in enumerate(arp_steps):
-            a0 = i0 + int(step * sixteenth * sr)
-            a_len = min(n - a0, int(0.28 * sr))
-            if a_len <= 0:
-                continue
-            ta = np.arange(a_len, dtype=np.float64) / sr
-            fa = arp_freqs[idx_a]
-            env_a = np.minimum(1.0, ta / 0.006) * np.exp(-10.5 * ta)
-            pluck = 0.16 * env_a * (np.sin(2.0 * np.pi * fa * ta) + 0.26 * np.sin(4.0 * np.pi * fa * ta))
-            pan = 0.35 if idx_a % 2 == 0 else 0.65
-            left[a0 : a0 + a_len] += pluck * (1.0 - pan) * 1.4
-            right[a0 : a0 + a_len] += pluck * pan * 1.4
-
-        for beat in range(4):
-            k0 = i0 + int(beat * 0.5 * sr)
-            k_len = min(n - k0, int(0.18 * sr))
-            if k_len <= 0:
-                continue
-            tk = np.arange(k_len, dtype=np.float64) / sr
-            kf = 52.0 + 145.0 * np.exp(-46.0 * tk)
-            kph = 2.0 * np.pi * np.cumsum(kf) / sr
-            kick = 0.52 * np.minimum(1.0, tk / 0.002) * np.exp(-17.0 * tk) * np.sin(kph)
-            left[k0 : k0 + k_len] += kick
-            right[k0 : k0 + k_len] += kick
-
-        for beat in (1, 3):
-            r0 = i0 + int(beat * 0.5 * sr)
-            r_len = min(n - r0, int(0.09 * sr))
-            if r_len <= 0:
-                continue
-            tr = np.arange(r_len, dtype=np.float64) / sr
-            env_r = np.minimum(1.0, tr / 0.002) * np.exp(-40.0 * tr)
-            snap_tone = 0.22 * env_r * (np.sin(2.0 * np.pi * 1450.0 * tr) + 0.4 * np.sin(2.0 * np.pi * 2100.0 * tr))
-            snap_noise = 0.15 * np.exp(-52.0 * tr) * perc_noise[r0 : r0 + r_len]
-            left[r0 : r0 + r_len] += (snap_tone + snap_noise) * 0.92
-            right[r0 : r0 + r_len] += (snap_tone + snap_noise) * 1.08
-
-        for step in range(16):
-            h0 = i0 + int(step * sixteenth * sr)
-            h_len = min(n - h0, int(0.030 * sr))
-            if h_len <= 0:
-                continue
-            th = np.arange(h_len, dtype=np.float64) / sr
-            accent = 0.065 if step % 4 == 2 else (0.04 if step % 2 == 0 else 0.02)
-            sh = accent * np.exp(-95.0 * th) * perc_noise[h0 : h0 + h_len]
-            if step % 2 == 0:
-                left[h0 : h0 + h_len] += sh * 1.12
-                right[h0 : h0 + h_len] += sh * 0.88
-            else:
-                left[h0 : h0 + h_len] += sh * 0.88
-                right[h0 : h0 + h_len] += sh * 1.12
-
-    stereo = np.column_stack([left, right])
-    fade_n = int(0.012 * sr)
-    ramp = np.linspace(0.0, 1.0, fade_n)[:, None]
-    stereo[:fade_n] *= ramp
-    stereo[-fade_n:] *= ramp[::-1]
-    peak = float(np.max(np.abs(stereo))) or 1.0
-    return (stereo * (0.78 / peak)).astype(np.float32)
-
-
-def _synth_bgm_business_pulse(sr: int = SAMPLE_RATE) -> np.ndarray:
-    """商业增长实战 112 BPM 律动 BGM：温暖大调电钢切分 + 弹性贝斯 + 干练现代鼓点。"""
-    beat_dur = 60.0 / 112.0
-    bar_dur = beat_dur * 4.0
-    n_bars = 16
-    dur = bar_dur * n_bars
-    n = int(round(dur * sr))
-    left = np.zeros(n, dtype=np.float64)
-    right = np.zeros(n, dtype=np.float64)
-
-    chords = [
-        (261.63, 329.63, 392.00, 493.88, 587.33),
-        (220.00, 261.63, 329.63, 392.00, 493.88),
-        (174.61, 220.00, 261.63, 329.63, 392.00),
-        (196.00, 246.94, 293.66, 329.63, 440.00),
-    ]
-    roots = [65.41, 55.00, 87.31, 98.00]
-    rng = np.random.default_rng(112)
-    clap_pool = _bandpass_fft(_pink_noise(rng, n), sr, 2400.0, 900.0)
-    clap_pool /= float(np.max(np.abs(clap_pool))) or 1.0
-
-    for b in range(n_bars):
-        chord = chords[b % 4]
-        root = roots[b % 4]
-        i0 = int(round(b * bar_dur * sr))
-        i1 = min(n, int(round((b + 1) * bar_dur * sr)))
-        tb = np.arange(i1 - i0, dtype=np.float64) / sr
-
-        pad_env = np.minimum(1.0, tb / 0.06) * np.minimum(1.0, (bar_dur - tb) / 0.08)
-        pad = np.zeros_like(tb)
-        for k, f in enumerate(chord[:4]):
-            pad += (0.14 if k < 2 else 0.09) * np.sin(2.0 * np.pi * f * tb + k * 0.5)
-        left[i0:i1] += pad * pad_env * 0.96
-        right[i0:i1] += pad * pad_env * 1.04
-
-        for s_idx, beat_pos in enumerate([0.0, 0.75, 1.5, 2.5, 3.25]):
-            a0 = i0 + int(round(beat_pos * beat_dur * sr))
-            a_len = min(n - a0, int(0.42 * sr))
-            if a_len <= 0:
-                continue
-            ta = np.arange(a_len, dtype=np.float64) / sr
-            f = chord[(s_idx + b) % len(chord)]
-            env = np.minimum(1.0, ta / 0.008) * np.exp(-7.5 * ta)
-            note = 0.22 * env * (np.sin(2.0 * np.pi * f * ta) + 0.20 * np.sin(4.0 * np.pi * f * ta))
-            pan = 0.36 if s_idx % 2 == 0 else 0.64
-            left[a0 : a0 + a_len] += note * (1.0 - pan) * 1.35
-            right[a0 : a0 + a_len] += note * pan * 1.35
-
-        for step in range(4):
-            b0 = i0 + int(round(step * beat_dur * sr))
-            b_len = min(n - b0, int(0.32 * sr))
-            if b_len <= 0:
-                continue
-            ts = np.arange(b_len, dtype=np.float64) / sr
-            f_bass = root * (1.5 if step == 3 else 1.0)
-            env_b = np.minimum(1.0, ts / 0.01) * np.exp(-6.0 * ts)
-            bass = 0.40 * env_b * (np.sin(2.0 * np.pi * f_bass * ts) + 0.32 * np.sin(4.0 * np.pi * f_bass * ts))
-            left[b0 : b0 + b_len] += bass
-            right[b0 : b0 + b_len] += bass
-
-        for beat_k in (0, 2):
-            k0 = i0 + int(round(beat_k * beat_dur * sr))
-            k_len = min(n - k0, int(0.13 * sr))
-            if k_len > 0:
-                tk = np.arange(k_len, dtype=np.float64) / sr
-                kf = 50.0 + 95.0 * np.exp(-42.0 * tk)
-                kick = 0.36 * np.minimum(1.0, tk / 0.003) * np.exp(-22.0 * tk) * np.sin(2.0 * np.pi * np.cumsum(kf) / sr)
-                left[k0 : k0 + k_len] += kick
-                right[k0 : k0 + k_len] += kick
-        for beat_c in (1, 3):
-            c0 = i0 + int(round(beat_c * beat_dur * sr))
-            c_len = min(n - c0, int(0.065 * sr))
-            if c_len > 0:
-                tc = np.arange(c_len, dtype=np.float64) / sr
-                clap = 0.09 * np.minimum(1.0, tc / 0.002) * np.exp(-52.0 * tc) * clap_pool[c0 : c0 + c_len]
-                left[c0 : c0 + c_len] += clap * 0.92
-                right[c0 : c0 + c_len] += clap * 1.08
-
-    stereo = np.column_stack([left, right])
-    fade_n = int(0.012 * sr)
-    ramp = np.linspace(0.0, 1.0, fade_n)[:, None]
-    stereo[:fade_n] *= ramp
-    stereo[-fade_n:] *= ramp[::-1]
-    peak = float(np.max(np.abs(stereo))) or 1.0
-    return (stereo * (0.74 / peak)).astype(np.float32)
-
-
-def _synth_bgm_warm_story(sr: int = SAMPLE_RATE) -> np.ndarray:
-    """温情走心故事 84 BPM 氛围 BGM：柔和电钢琴分解和弦 + 温暖弦乐 Pad，零强鼓点。"""
-    beat_dur = 60.0 / 84.0
-    bar_dur = beat_dur * 4.0
-    n_bars = 8
-    dur = bar_dur * n_bars
-    n = int(round(dur * sr))
-    left = np.zeros(n, dtype=np.float64)
-    right = np.zeros(n, dtype=np.float64)
-
-    chords = [
-        (174.61, 220.00, 261.63, 329.63, 440.00),
-        (196.00, 246.94, 293.66, 329.63, 440.00),
-        (164.81, 196.00, 246.94, 293.66, 392.00),
-        (220.00, 261.63, 329.63, 392.00, 523.25),
-    ]
-    for b in range(n_bars):
-        chord = chords[b % 4]
-        i0 = int(round(b * bar_dur * sr))
-        i1 = min(n, int(round((b + 1) * bar_dur * sr)))
-        tb = np.arange(i1 - i0, dtype=np.float64) / sr
-        env_p = np.minimum(1.0, tb / 0.25) * np.minimum(1.0, (bar_dur - tb) / 0.28)
-        pad = np.zeros_like(tb)
-        for k, f in enumerate(chord[:4]):
-            pad += (0.18 if k < 2 else 0.11) * np.sin(2.0 * np.pi * f * tb + k * 0.6)
-            pad += 0.03 * np.sin(2.0 * np.pi * (f * 2.0) * tb)
-        left[i0:i1] += pad * env_p * (1.0 + 0.05 * np.sin(2.0 * np.pi * 0.3 * tb))
-        right[i0:i1] += pad * env_p * (1.0 - 0.05 * np.sin(2.0 * np.pi * 0.3 * tb))
-
-        pattern = [0, 2, 3, 4, 2, 3, 4, 3]
-        for step, c_idx in enumerate(pattern):
-            a0 = i0 + int(round(step * beat_dur * 0.5 * sr))
-            a_len = min(n - a0, int(0.85 * sr))
-            if a_len <= 0:
-                continue
-            ta = np.arange(a_len, dtype=np.float64) / sr
-            f = chord[c_idx]
-            env_n = np.minimum(1.0, ta / 0.015) * np.exp(-3.4 * ta)
-            piano = 0.20 * env_n * (np.sin(2.0 * np.pi * f * ta) + 0.16 * np.sin(4.0 * np.pi * f * ta))
-            pan = 0.38 + 0.24 * (c_idx / 4.0)
-            left[a0 : a0 + a_len] += piano * (1.0 - pan) * 1.4
-            right[a0 : a0 + a_len] += piano * pan * 1.4
-
-    stereo = np.column_stack([left, right])
-    fade_n = int(0.02 * sr)
-    ramp = np.linspace(0.0, 1.0, fade_n)[:, None]
-    stereo[:fade_n] *= ramp
-    stereo[-fade_n:] *= ramp[::-1]
-    peak = float(np.max(np.abs(stereo))) or 1.0
-    return (stereo * (0.72 / peak)).astype(np.float32)
-
-
-def _synth_bgm_cinematic_epic(sr: int = SAMPLE_RATE) -> np.ndarray:
-    """史诗商业高潮 108 BPM 暗金 BGM：深沉低音脉动 + 五度史诗弦乐铺底 + 柔和定音鼓脉冲。"""
-    beat_dur = 60.0 / 108.0
-    bar_dur = beat_dur * 4.0
-    n_bars = 16
-    dur = bar_dur * n_bars
-    n = int(round(dur * sr))
-    left = np.zeros(n, dtype=np.float64)
-    right = np.zeros(n, dtype=np.float64)
-
-    chords = [
-        (146.83, 220.00, 293.66, 349.23, 440.00),
-        (116.54, 174.61, 233.08, 293.66, 349.23),
-        (174.61, 261.63, 349.23, 440.00, 523.25),
-        (130.81, 196.00, 261.63, 329.63, 392.00),
-    ]
-    roots = [73.42, 58.27, 87.31, 65.41]
-    rng = np.random.default_rng(108)
-    snare_pool = _bandpass_fft(_pink_noise(rng, n), sr, 1800.0, 700.0)
-    snare_pool /= float(np.max(np.abs(snare_pool))) or 1.0
-
-    for b in range(n_bars):
-        chord = chords[b % 4]
-        root = roots[b % 4]
-        i0 = int(round(b * bar_dur * sr))
-        i1 = min(n, int(round((b + 1) * bar_dur * sr)))
-        tb = np.arange(i1 - i0, dtype=np.float64) / sr
-
-        env_s = np.minimum(1.0, tb / 0.14) * np.minimum(1.0, (bar_dur - tb) / 0.16)
-        str_l = np.zeros_like(tb)
-        str_r = np.zeros_like(tb)
-        for k, f in enumerate(chord):
-            w = 0.16 if k < 3 else 0.10
-            str_l += w * (np.sin(2.0 * np.pi * f * tb) + 0.28 * np.sin(2.0 * np.pi * (f * 1.003) * tb))
-            str_r += w * (np.sin(2.0 * np.pi * (f * 0.997) * tb) + 0.28 * np.sin(2.0 * np.pi * f * tb))
-        left[i0:i1] += str_l * env_s
-        right[i0:i1] += str_r * env_s
-
-        for step in range(8):
-            p0 = i0 + int(round(step * beat_dur * 0.5 * sr))
-            p_len = min(n - p0, int(0.24 * sr))
-            if p_len <= 0:
-                continue
-            tp = np.arange(p_len, dtype=np.float64) / sr
-            accent = 1.2 if step in (0, 4) else 0.72
-            env_p = np.minimum(1.0, tp / 0.008) * np.exp(-9.0 * tp)
-            pulse = 0.38 * accent * env_p * (
-                np.sin(2.0 * np.pi * root * tp) + 0.40 * np.sin(4.0 * np.pi * root * tp)
-            )
-            left[p0 : p0 + p_len] += pulse
-            right[p0 : p0 + p_len] += pulse
-
-        k_len = min(n - i0, int(0.26 * sr))
-        if k_len > 0:
-            tk = np.arange(k_len, dtype=np.float64) / sr
-            kf = 42.0 + 75.0 * np.exp(-28.0 * tk)
-            boom = 0.52 * np.minimum(1.0, tk / 0.005) * np.exp(-10.5 * tk) * np.sin(2.0 * np.pi * np.cumsum(kf) / sr)
-            left[i0 : i0 + k_len] += boom
-            right[i0 : i0 + k_len] += boom
-
-        if b % 2 == 0:
-            h_len = min(n - i0, int(0.9 * sr))
-            th = np.arange(h_len, dtype=np.float64) / sr
-            chime = 0.10 * np.minimum(1.0, th / 0.01) * np.exp(-4.0 * th) * np.sin(2.0 * np.pi * chord[4] * 2.0 * th)
-            left[i0 : i0 + h_len] += chime * 0.85
-            right[i0 : i0 + h_len] += chime * 1.15
-
-        s0 = i0 + int(round(3.5 * beat_dur * sr))
-        s_len = min(n - s0, int(0.075 * sr))
-        if s_len > 0:
-            ts = np.arange(s_len, dtype=np.float64) / sr
-            sn = 0.07 * np.exp(-40.0 * ts) * snare_pool[s0 : s0 + s_len]
-            left[s0 : s0 + s_len] += sn
-            right[s0 : s0 + s_len] += sn
-
-    stereo = np.column_stack([left, right])
-    fade_n = int(0.015 * sr)
-    ramp = np.linspace(0.0, 1.0, fade_n)[:, None]
-    stereo[:fade_n] *= ramp
-    stereo[-fade_n:] *= ramp[::-1]
-    peak = float(np.max(np.abs(stereo))) or 1.0
-    return (stereo * (0.76 / peak)).astype(np.float32)
-
-
-def _synth_bgm_clean_minimal(sr: int = SAMPLE_RATE) -> np.ndarray:
-    """极简知性科普 104 BPM 轻快拨弦 BGM。"""
-    beat_dur = 60.0 / 104.0
-    bar_dur = beat_dur * 4.0
-    n_bars = 8
-    dur = bar_dur * n_bars
-    n = int(round(dur * sr))
-    left = np.zeros(n, dtype=np.float64)
-    right = np.zeros(n, dtype=np.float64)
-
-    chords = [
-        (261.63, 329.63, 392.00, 523.25),
-        (293.66, 349.23, 440.00, 587.33),
-        (246.94, 293.66, 392.00, 493.88),
-        (220.00, 261.63, 329.63, 440.00),
-    ]
-    for b in range(n_bars):
-        chord = chords[b % 4]
-        i0 = int(round(b * bar_dur * sr))
-        for step in range(8):
-            a0 = i0 + int(round(step * beat_dur * 0.5 * sr))
-            a_len = min(n - a0, int(0.28 * sr))
-            if a_len <= 0:
-                continue
-            ta = np.arange(a_len, dtype=np.float64) / sr
-            f = chord[step % 4]
-            env = np.minimum(1.0, ta / 0.004) * np.exp(-12.0 * ta)
-            pluck = 0.28 * env * (np.sin(2.0 * np.pi * f * ta) + 0.14 * np.sin(6.0 * np.pi * f * ta))
-            pan = 0.35 if step % 2 == 0 else 0.65
-            left[a0 : a0 + a_len] += pluck * (1.0 - pan) * 1.4
-            right[a0 : a0 + a_len] += pluck * pan * 1.4
-    stereo = np.column_stack([left, right])
-    peak = float(np.max(np.abs(stereo))) or 1.0
-    return (stereo * (0.70 / peak)).astype(np.float32)
-
-
-def _synth_bgm_indie_vibe(sr: int = SAMPLE_RATE) -> np.ndarray:
-    """120 BPM 轻盈科技独立电子回退曲（带高频空气感，优先被 custom 真实曲目覆盖）。"""
-    return _synth_bgm_groove_tech(sr)
-
-
-def _synth_bgm_phonk_showreel(sr: int = SAMPLE_RATE) -> np.ndarray:
-    """128 BPM 展示高燃电子回退曲（优先被 custom 真实曲目覆盖）。"""
-    return _synth_bgm_cinematic_epic(sr)
-
-
-def _synth_bgm_nudisco_ui(sr: int = SAMPLE_RATE) -> np.ndarray:
-    """120 BPM 律动 UI 演示回退曲（优先被 custom 真实曲目覆盖）。"""
-    return _synth_bgm_business_pulse(sr)
-
-
-def _synth_micro_pop_soft(sr: int = SAMPLE_RATE) -> np.ndarray:
-    """0.065s 极轻阻尼木质微弹（适合 5 字逐个弹出与胶囊级联，避开人声核心中频）。"""
-    dur = 0.065
-    n = int(round(dur * sr))
+def _synth_placeholder_wav(name: str, sr: int = SAMPLE_RATE) -> np.ndarray:
+    """极简兜底音频生成（仅在本地实录 assets/audio/custom/ 缺失时应急使用，生产优先命中真实录音）。"""
+    if name.startswith("bgm_"):
+        n = int(4.0 * sr)
+        t = np.arange(n, dtype=np.float64) / sr
+        sig = 0.04 * np.sin(2.0 * np.pi * 110.0 * t) * (0.7 + 0.3 * np.sin(2.0 * np.pi * 0.5 * t))
+        return np.column_stack([sig, sig]).astype(np.float32)
+    n = int(0.08 * sr)
     t = np.arange(n, dtype=np.float64) / sr
-    rng = np.random.default_rng(701)
-    f_sweep = 420.0 + 180.0 * np.exp(-90.0 * t)
-    body = np.sin(2.0 * np.pi * f_sweep * t) * np.exp(-62.0 * t)
-    click = _bandpass_fft(_pink_noise(rng, n), sr, 4200.0, 900.0) * np.exp(-180.0 * t) * 0.45
-    attack = np.minimum(1.0, t / 0.002)
-    sig = attack * (0.75 * body + click)
-    # 轻微立体声展开（Haas 2.5ms）
-    shift = max(1, int(0.0025 * sr))
-    r_ch = np.pad(sig[:-shift], (shift, 0))
-    return _calibrate_sfx(np.column_stack([sig, r_ch]), sr, target_rms=0.14, max_peak=0.52, lowpass_hz=6800.0, room_mix=0.08)
+    sig = 0.25 * np.exp(-t * 45.0) * np.sin(2.0 * np.pi * 620.0 * t)
+    return np.column_stack([sig, sig]).astype(np.float32)
 
-
-def _synth_card_snap_crisp(sr: int = SAMPLE_RATE) -> np.ndarray:
-    """0.09s 3D 翻牌清脆纸塑扣合（主能 3.5–5.5 kHz + 极短低频触感，避开人声中频）。"""
-    dur = 0.09
-    n = int(round(dur * sr))
-    t = np.arange(n, dtype=np.float64) / sr
-    rng = np.random.default_rng(702)
-    snap_hi = _bandpass_fft(_pink_noise(rng, n), sr, 4300.0, 1100.0) * np.exp(-95.0 * t)
-    flick_mid = _bandpass_fft(_pink_noise(rng, n), sr, 1800.0, 450.0) * np.exp(-130.0 * t) * 0.28
-    thump = np.sin(2.0 * np.pi * 160.0 * t) * np.exp(-85.0 * t) * 0.35
-    attack = np.minimum(1.0, t / 0.0015)
-    l = attack * (snap_hi + flick_mid + thump)
-    r = attack * (_bandpass_fft(_pink_noise(rng, n), sr, 4500.0, 1100.0) * np.exp(-92.0 * t) + flick_mid * 0.9 + thump)
-    return _calibrate_sfx(np.column_stack([l, r]), sr, target_rms=0.16, max_peak=0.60, lowpass_hz=7400.0, room_mix=0.10)
-
-
-def _synth_air_slide_soft(sr: int = SAMPLE_RATE) -> np.ndarray:
-    """0.36s 宽立体声丝滑空气侧滑（主能 300–2200Hz，中频轻挖，平滑钟形包络，峰值居中）。"""
-    dur = 0.36
-    n = int(round(dur * sr))
-    t = np.arange(n, dtype=np.float64) / sr
-    rng = np.random.default_rng(703)
-    env = np.sin(np.pi * (t / dur)) ** 1.65
-    # 双独立粉红噪声通道构建自然宽立体声空气感
-    n_l = _pink_noise(rng, n)
-    n_r = _pink_noise(rng, n)
-    air_l = _bandpass_fft(n_l, sr, 920.0, 620.0) + 0.35 * _bandpass_fft(n_l, sr, 2400.0, 800.0)
-    air_r = _bandpass_fft(n_r, sr, 980.0, 640.0) + 0.35 * _bandpass_fft(n_r, sr, 2600.0, 820.0)
-    # 左右微扫像，增强横移空间感
-    pan_l = np.linspace(1.12, 0.88, n)
-    pan_r = np.linspace(0.88, 1.12, n)
-    l = env * air_l * pan_l
-    r = env * air_r * pan_r
-    return _calibrate_sfx(np.column_stack([l, r]), sr, target_rms=0.16, max_peak=0.58, lowpass_hz=3200.0, room_mix=0.16)
-
-
-# =====================================================================
-# 17 类物理材质拟真微音效合成器（v3：告别塑料正弦电子音，音色高度差异化）
-# =====================================================================
-
-
-def _synth_wood_tap(sr: int = SAMPLE_RATE) -> np.ndarray:
-    """0.15s 温润阻尼马林巴木敲（有机高级触感，替代廉价塑料弹出音）。"""
-    dur = 0.15
-    n = int(round(dur * sr))
-    t = np.arange(n, dtype=np.float64) / sr
-    rng = np.random.default_rng(301)
-
-    # 软木槌瞬态冲击（极短 3ms）
-    mallet = _bandpass_fft(_pink_noise(rng, n), sr, 1350.0, 520.0) * np.exp(-260.0 * t)
-    # 马林巴木条真实非整数泛音比 (1 : 3.92 : 9.2)
-    f0 = 329.63
-    body = (
-        0.78 * np.sin(2.0 * np.pi * f0 * t) * np.exp(-26.0 * t)
-        + 0.22 * np.sin(2.0 * np.pi * (f0 * 3.92) * t) * np.exp(-72.0 * t)
-        + 0.06 * np.sin(2.0 * np.pi * (f0 * 9.2) * t) * np.exp(-150.0 * t)
-    )
-    attack = np.minimum(1.0, t / 0.0025)
-    mono = attack * (body + 0.32 * mallet)
-    stereo = np.column_stack([mono * 0.96, mono * 1.04])
-    return _calibrate_sfx(stereo, sr, target_rms=0.17, max_peak=0.64, lowpass_hz=4200.0, room_mix=0.16)
-
-
-def _synth_soft_thud(sr: int = SAMPLE_RATE) -> np.ndarray:
-    """0.22s 低沉温厚毡槌落定（适合暗色观点卡、实景图定格，完全避开人声中高频）。"""
-    dur = 0.22
-    n = int(round(dur * sr))
-    t = np.arange(n, dtype=np.float64) / sr
-    rng = np.random.default_rng(302)
-
-    f = 96.0 * np.exp(-18.0 * t) + 46.0
-    sub = np.sin(2.0 * np.pi * np.cumsum(f) / sr) * np.minimum(1.0, t / 0.005) * np.exp(-15.0 * t)
-    felt = _bandpass_fft(_pink_noise(rng, n), sr, 340.0, 180.0) * np.exp(-42.0 * t)
-    mono = 0.85 * sub + 0.35 * felt
-    stereo = np.column_stack([mono, mono * 0.97])
-    return _calibrate_sfx(stereo, sr, target_rms=0.20, max_peak=0.68, lowpass_hz=1800.0, room_mix=0.14)
-
-
-def _synth_pop_card(sr: int = SAMPLE_RATE) -> np.ndarray:
-    """0.13s 柔和软硅胶气泡轻弹（温和低通，彻底去除尖锐电子啸叫）。"""
-    dur = 0.13
-    n = int(round(dur * sr))
-    t = np.arange(n, dtype=np.float64) / sr
-    rng = np.random.default_rng(303)
-
-    f = 225.0 + 215.0 * (1.0 - np.exp(-34.0 * t))
-    ph = 2.0 * np.pi * np.cumsum(f) / sr
-    env = np.minimum(1.0, t / 0.004) * np.exp(-30.0 * t)
-    air_puff = _bandpass_fft(_pink_noise(rng, n), sr, 880.0, 380.0) * np.exp(-70.0 * t)
-    mono = env * (0.82 * np.sin(ph) + 0.16 * np.sin(2.0 * ph)) + 0.20 * air_puff
-    stereo = np.column_stack([mono * 1.02, mono * 0.96])
-    return _calibrate_sfx(stereo, sr, target_rms=0.16, max_peak=0.60, lowpass_hz=2600.0, room_mix=0.14)
-
-
-def _synth_whoosh_cut(sr: int = SAMPLE_RATE) -> np.ndarray:
-    """0.30s 丝滑低通空气拂过（宽带粉红气流共振峰滑移，温柔不嘶哑）。"""
-    dur = 0.30
-    n = int(round(dur * sr))
-    t = np.arange(n, dtype=np.float64) / sr
-    rng = np.random.default_rng(304)
-
-    pink = _pink_noise(rng, n)
-    low_band = _bandpass_fft(pink, sr, 280.0, 140.0)
-    mid_band = _bandpass_fft(pink, sr, 680.0, 290.0)
-    hi_band = _bandpass_fft(pink, sr, 1350.0, 420.0)
-
-    u = t / dur
-    env_all = (np.sin(np.pi * u) ** 1.5)
-    # 气流频心从低→中→低丝滑滑过
-    w_mid = np.sin(np.pi * u) ** 2.0
-    w_hi = np.exp(-0.5 * ((u - 0.45) / 0.18) ** 2)
-    air = (0.55 * low_band + 0.65 * mid_band * w_mid + 0.32 * hi_band * w_hi) * env_all
-    warm = 0.16 * np.sin(2.0 * np.pi * np.cumsum(115.0 + 75.0 * np.sin(np.pi * u)) / sr) * env_all
-    mono = air + warm
-    pan_l = np.linspace(0.64, 0.38, n)
-    stereo = np.column_stack([mono * pan_l * 1.4, mono * (1.0 - pan_l) * 1.4])
-    return _calibrate_sfx(stereo, sr, target_rms=0.17, max_peak=0.62, lowpass_hz=2800.0, room_mix=0.15)
-
-
-def _synth_swoosh_reverse(sr: int = SAMPLE_RATE) -> np.ndarray:
-    """0.34s 轻盈反向吸气推镜过渡（适合切入实拍 B-roll 或揭晓大画面）。"""
-    dur = 0.34
-    n = int(round(dur * sr))
-    t = np.arange(n, dtype=np.float64) / sr
-    rng = np.random.default_rng(305)
-
-    pink = _pink_noise(rng, n)
-    b1 = _bandpass_fft(pink, sr, 360.0, 180.0)
-    b2 = _bandpass_fft(pink, sr, 980.0, 380.0)
-    u = np.clip(t / 0.28, 0.0, 1.0)
-    in_env = np.where(t < 0.28, u ** 2.2, np.exp(-55.0 * np.maximum(0.0, t - 0.28)))
-    # 0.27s 柔和收口空气顿点
-    td = np.maximum(0.0, t - 0.265)
-    thump = (t >= 0.265).astype(np.float64) * 0.42 * np.sin(2.0 * np.pi * 88.0 * td) * np.exp(-32.0 * td)
-    mono = in_env * (0.55 * b1 + 0.55 * b2 * u) + thump
-    pan_l = np.linspace(0.42, 0.60, n)
-    stereo = np.column_stack([mono * pan_l * 1.4, mono * (1.0 - pan_l) * 1.4])
-    return _calibrate_sfx(stereo, sr, target_rms=0.16, max_peak=0.60, lowpass_hz=3200.0, room_mix=0.16)
-
-
-def _synth_paper_rustle(sr: int = SAMPLE_RATE) -> np.ndarray:
-    """0.34s 真实纸张翻页展开声（多颗粒纤维摩擦，温情信件与报表证据专用）。"""
-    dur = 0.34
-    n = int(round(dur * sr))
-    t = np.arange(n, dtype=np.float64) / sr
-    rng = np.random.default_rng(306)
-
-    pink = _pink_noise(rng, n)
-    fiber_lo = _bandpass_fft(pink, sr, 950.0, 420.0)
-    fiber_hi = _bandpass_fft(pink, sr, 2650.0, 880.0)
-    # 3 个自然错落的纸张折弯波包
-    e1 = np.exp(-0.5 * ((t - 0.08) / 0.045) ** 2)
-    e2 = 0.85 * np.exp(-0.5 * ((t - 0.17) / 0.055) ** 2)
-    e3 = 0.55 * np.exp(-0.5 * ((t - 0.25) / 0.042) ** 2)
-    env = (e1 + e2 + e3) * np.minimum(1.0, t / 0.015) * np.minimum(1.0, (dur - t) / 0.04)
-    mono = env * (0.62 * fiber_lo + 0.48 * fiber_hi)
-    stereo = np.column_stack([mono * np.linspace(0.68, 0.36, n), mono * np.linspace(0.36, 0.68, n)])
-    return _calibrate_sfx(stereo, sr, target_rms=0.16, max_peak=0.58, lowpass_hz=5200.0, room_mix=0.14)
-
-
-def _synth_camera_shutter(sr: int = SAMPLE_RATE) -> np.ndarray:
-    """0.20s 三段式拟真单反反光板+机械快门帘幕声（拍照/出图瞬间专用）。"""
-    dur = 0.20
-    n = int(round(dur * sr))
-    t = np.arange(n, dtype=np.float64) / sr
-    rng = np.random.default_rng(307)
-
-    pink = _pink_noise(rng, n)
-    mech_hi = _bandpass_fft(pink, sr, 2750.0, 950.0)
-    mech_mid = _bandpass_fft(pink, sr, 1250.0, 480.0)
-
-    # 1) 镜箱微闷震 (0ms)
-    mirror_up = 0.45 * np.sin(2.0 * np.pi * 170.0 * t) * np.exp(-85.0 * t)
-    # 2) 前帘开启 (12ms)
-    t1 = np.maximum(0.0, t - 0.012)
-    curtain1 = (t >= 0.012).astype(np.float64) * np.exp(-110.0 * t1) * (0.75 * mech_hi + 0.50 * mech_mid)
-    # 3) 后帘闭合+反光板回落 (68ms)
-    t2 = np.maximum(0.0, t - 0.068)
-    curtain2 = (t >= 0.068).astype(np.float64) * (
-        np.exp(-85.0 * t2) * (0.65 * mech_mid + 0.55 * mech_hi)
-        + 0.32 * np.sin(2.0 * np.pi * 210.0 * t2) * np.exp(-65.0 * t2)
-    )
-    mono = mirror_up + curtain1 + curtain2
-    stereo = np.column_stack([mono * 1.0, mono * 0.94])
-    return _calibrate_sfx(stereo, sr, target_rms=0.18, max_peak=0.68, lowpass_hz=6200.0, room_mix=0.14)
-
-
-def _synth_ui_click(sr: int = SAMPLE_RATE) -> np.ndarray:
-    """0.06s 精细阻尼机械微动开关点击（软件/网页真实点击，极短不吵闹）。"""
-    dur = 0.06
-    n = int(round(dur * sr))
-    t = np.arange(n, dtype=np.float64) / sr
-    rng = np.random.default_rng(308)
-
-    shell = _bandpass_fft(_pink_noise(rng, n), sr, 2100.0, 750.0)
-    c1 = np.exp(-210.0 * t) * (0.65 * shell + 0.35 * np.sin(2.0 * np.pi * 1550.0 * t))
-    t2 = np.maximum(0.0, t - 0.016)
-    c2 = (t >= 0.016).astype(np.float64) * 0.45 * np.exp(-190.0 * t2) * (
-        0.55 * shell + 0.45 * np.sin(2.0 * np.pi * 1180.0 * t2)
-    )
-    mono = c1 + c2
-    stereo = np.column_stack([mono, mono * 0.95])
-    return _calibrate_sfx(stereo, sr, target_rms=0.15, max_peak=0.58, lowpass_hz=4800.0, room_mix=0.10)
-
-
-def _synth_tick_roll(sr: int = SAMPLE_RATE) -> np.ndarray:
-    """0.055s 瑞士机械拨盘/棘轮阻尼轻哒（数字滚动/列表步进专用，细腻不刺耳）。"""
-    dur = 0.055
-    n = int(round(dur * sr))
-    t = np.arange(n, dtype=np.float64) / sr
-    rng = np.random.default_rng(309)
-
-    ratchet = _bandpass_fft(_pink_noise(rng, n), sr, 1850.0, 620.0) * np.exp(-230.0 * t)
-    body = 0.65 * np.sin(2.0 * np.pi * 880.0 * t) * np.exp(-120.0 * t) + 0.25 * np.sin(2.0 * np.pi * 1760.0 * t) * np.exp(-180.0 * t)
-    mono = np.minimum(1.0, t / 0.001) * (body + 0.55 * ratchet)
-    stereo = np.column_stack([mono * 0.96, mono])
-    return _calibrate_sfx(stereo, sr, target_rms=0.14, max_peak=0.54, lowpass_hz=4200.0, room_mix=0.10)
-
-
-def _synth_msg_pop(sr: int = SAMPLE_RATE) -> np.ndarray:
-    """0.12s 清润柔和玻璃水滴气泡（聊天消息弹出专用）。"""
-    dur = 0.12
-    n = int(round(dur * sr))
-    t = np.arange(n, dtype=np.float64) / sr
-
-    f = 410.0 + 270.0 * (1.0 - np.exp(-42.0 * t))
-    ph = 2.0 * np.pi * np.cumsum(f) / sr
-    env = np.minimum(1.0, t / 0.003) * np.exp(-32.0 * t)
-    mono = env * (0.86 * np.sin(ph) + 0.14 * np.sin(2.0 * ph) * np.exp(-45.0 * t))
-    stereo = np.column_stack([mono * 0.94, mono * 1.04])
-    return _calibrate_sfx(stereo, sr, target_rms=0.16, max_peak=0.58, lowpass_hz=3000.0, room_mix=0.14)
-
-
-def _synth_bumper_hit(sr: int = SAMPLE_RATE) -> np.ndarray:
-    """0.58s 电影低频胸腔 Sub 沉落 + 柔和空气暗涌（大章扉页专用，沉稳不遮人声）。"""
-    dur = 0.58
-    n = int(round(dur * sr))
-    t = np.arange(n, dtype=np.float64) / sr
-    rng = np.random.default_rng(310)
-
-    sub_f = 84.0 * np.exp(-8.5 * t) + 39.0
-    sub = np.sin(2.0 * np.pi * np.cumsum(sub_f) / sr) * np.minimum(1.0, t / 0.008) * np.exp(-4.8 * t)
-    air = _bandpass_fft(_pink_noise(rng, n), sr, 420.0, 220.0) * np.minimum(1.0, t / 0.025) * np.exp(-7.0 * t)
-    warm_chord = 0.16 * np.exp(-6.5 * t) * (
-        np.sin(2.0 * np.pi * 220.0 * t) + 0.6 * np.sin(2.0 * np.pi * 329.63 * t)
-    )
-    l = 0.78 * sub + 0.36 * air + warm_chord
-    r = 0.78 * sub + 0.36 * np.roll(air, 140) + warm_chord * 0.92
-    stereo = np.column_stack([l, r])
-    return _calibrate_sfx(stereo, sr, target_rms=0.22, max_peak=0.72, lowpass_hz=2200.0, room_mix=0.16)
-
-
-def _synth_strike_slash(sr: int = SAMPLE_RATE) -> np.ndarray:
-    """0.25s 干脆粉笔/毛笔疾扫 + 低中频顿点（打破旧观念红线划除专用，去掉刺耳白噪）。"""
-    dur = 0.25
-    n = int(round(dur * sr))
-    t = np.arange(n, dtype=np.float64) / sr
-    rng = np.random.default_rng(311)
-
-    pink = _pink_noise(rng, n)
-    brush = _bandpass_fft(pink, sr, 1050.0, 480.0) * (np.sin(np.pi * np.clip(t / 0.19, 0.0, 1.0)) ** 1.3) * np.exp(-8.5 * t)
-    # 低中频利落落笔顿点
-    t_hit = np.maximum(0.0, t - 0.04)
-    hit_f = 240.0 * np.exp(-25.0 * t_hit) + 95.0
-    thump = (t >= 0.04).astype(np.float64) * 0.68 * np.sin(2.0 * np.pi * np.cumsum(hit_f) / sr) * np.exp(-22.0 * t_hit)
-    mono = 0.65 * brush + thump
-    pan_l = np.linspace(0.74, 0.30, n)
-    stereo = np.column_stack([mono * pan_l * 1.35, mono * (1.0 - pan_l) * 1.35])
-    return _calibrate_sfx(stereo, sr, target_rms=0.19, max_peak=0.66, lowpass_hz=3200.0, room_mix=0.12)
-
-
-def _synth_riser_hit(sr: int = SAMPLE_RATE) -> np.ndarray:
-    """0.78s 柔和能量推升 + 温暖深沉低音落点（切入高潮/大结论专用）。"""
-    dur = 0.78
-    n = int(round(dur * sr))
-    t = np.arange(n, dtype=np.float64) / sr
-    split = 0.42
-    rng = np.random.default_rng(312)
-
-    air = _bandpass_fft(_pink_noise(rng, n), sr, 620.0, 320.0)
-    rise_mask = (t < split).astype(np.float64)
-    u = np.clip(t / split, 0.0, 1.0)
-    rise_f = 110.0 + 250.0 * (u ** 2)
-    riser = rise_mask * (u ** 1.9) * (0.55 * air + 0.40 * np.sin(2.0 * np.pi * np.cumsum(rise_f) / sr))
-
-    th = np.maximum(0.0, t - split)
-    hit_mask = (t >= split).astype(np.float64)
-    hf = 44.0 + 96.0 * np.exp(-22.0 * th)
-    hit = hit_mask * np.exp(-7.5 * th) * (0.90 * np.sin(2.0 * np.pi * np.cumsum(hf) / sr) + 0.25 * air * np.exp(-14.0 * th))
-
-    mono = riser * 0.68 + hit
-    stereo = np.column_stack([mono * 0.98, mono * 1.02])
-    return _calibrate_sfx(stereo, sr, target_rms=0.20, max_peak=0.70, lowpass_hz=2600.0, room_mix=0.18)
-
-
-def _synth_highlight_chime(sr: int = SAMPLE_RATE) -> np.ndarray:
-    """0.56s 温暖 Rhodes 电钢五度柔音定格（核心结论点睛，彻底告别刺耳闹钟铃）。"""
-    dur = 0.56
-    n = int(round(dur * sr))
-    t = np.arange(n, dtype=np.float64) / sr
-
-    e1 = np.minimum(1.0, t / 0.010) * np.exp(-6.2 * t)
-    t2 = np.maximum(0.0, t - 0.055)
-    e2 = (t >= 0.055).astype(np.float64) * np.minimum(1.0, t2 / 0.010) * np.exp(-5.4 * t2)
-    # 温暖 A4 (440Hz) + E5 (659.25Hz)，温柔二次泛音快速衰减
-    s1 = e1 * (0.82 * np.sin(2.0 * np.pi * 440.0 * t) + 0.18 * np.sin(2.0 * np.pi * 880.0 * t) * np.exp(-12.0 * t))
-    s2 = e2 * (0.82 * np.sin(2.0 * np.pi * 659.25 * t2) + 0.18 * np.sin(2.0 * np.pi * 1318.5 * t2) * np.exp(-12.0 * t2))
-    stereo = np.column_stack([s1 + 0.78 * s2, 0.78 * s1 + s2])
-    return _calibrate_sfx(stereo, sr, target_rms=0.16, max_peak=0.60, lowpass_hz=3200.0, room_mix=0.22)
-
-
-def _synth_cash_chime(sr: int = SAMPLE_RATE) -> np.ndarray:
-    """0.48s 清透柔和双音铜铃（商业成交/核心业绩落定专用）。"""
-    dur = 0.48
-    n = int(round(dur * sr))
-    t = np.arange(n, dtype=np.float64) / sr
-
-    e1 = np.minimum(1.0, t / 0.006) * np.exp(-9.0 * t)
-    t2 = np.maximum(0.0, t - 0.072)
-    e2 = (t >= 0.072).astype(np.float64) * np.minimum(1.0, t2 / 0.006) * np.exp(-6.5 * t2)
-    # 温润 C5 (523.25Hz) -> G5 (783.99Hz)
-    s1 = e1 * (0.80 * np.sin(2.0 * np.pi * 523.25 * t) + 0.20 * np.sin(2.0 * np.pi * 1046.5 * t) * np.exp(-18.0 * t))
-    s2 = e2 * (0.80 * np.sin(2.0 * np.pi * 783.99 * t2) + 0.20 * np.sin(2.0 * np.pi * 1568.0 * t2) * np.exp(-16.0 * t2))
-    stereo = np.column_stack([s1 + 0.85 * s2, 0.85 * s1 + s2])
-    return _calibrate_sfx(stereo, sr, target_rms=0.16, max_peak=0.60, lowpass_hz=3800.0, room_mix=0.20)
-
-
-def _synth_scan_ping(sr: int = SAMPLE_RATE) -> np.ndarray:
-    """0.34s 低韵全息科技脉冲（软件扫描/体态分析专用，温和不刺耳）。"""
-    dur = 0.34
-    n = int(round(dur * sr))
-    t = np.arange(n, dtype=np.float64) / sr
-
-    env = np.minimum(1.0, t / 0.015) * np.exp(-9.5 * t)
-    f = 392.0 + 195.0 * (1.0 - np.exp(-16.0 * t))
-    ph = 2.0 * np.pi * np.cumsum(f) / sr
-    s = env * (0.75 * np.sin(ph) + 0.25 * np.sin(2.0 * ph) * np.exp(-15.0 * t))
-    stereo = np.column_stack([s * 1.04, s * 0.92])
-    return _calibrate_sfx(stereo, sr, target_rms=0.15, max_peak=0.56, lowpass_hz=3000.0, room_mix=0.20)
-
-
-def _synth_warm_swell(sr: int = SAMPLE_RATE) -> np.ndarray:
-    """0.65s 温情暖弦轻托（走心故事、鼓励信、情感升华专用）。"""
-    dur = 0.65
-    n = int(round(dur * sr))
-    t = np.arange(n, dtype=np.float64) / sr
-
-    u = t / dur
-    env = (np.sin(np.pi * u) ** 1.6)
-    # Fmaj7 温润低中频和声呼吸
-    l = env * (
-        0.45 * np.sin(2.0 * np.pi * 174.61 * t)
-        + 0.35 * np.sin(2.0 * np.pi * 261.63 * t)
-        + 0.25 * np.sin(2.0 * np.pi * 329.63 * t)
-    )
-    r = env * (
-        0.45 * np.sin(2.0 * np.pi * 175.1 * t)
-        + 0.35 * np.sin(2.0 * np.pi * 261.1 * t)
-        + 0.25 * np.sin(2.0 * np.pi * 330.3 * t)
-    )
-    stereo = np.column_stack([l, r])
-    return _calibrate_sfx(stereo, sr, target_rms=0.15, max_peak=0.52, lowpass_hz=1600.0, room_mix=0.24)
-
-
-def _synth_keyboard_burst(sr: int = SAMPLE_RATE) -> np.ndarray:
-    dur = 0.34
-    n = int(round(dur * sr))
-    rng = np.random.default_rng(301)
-    l = np.zeros(n, dtype=np.float64)
-    r = np.zeros(n, dtype=np.float64)
-    for idx, onset in enumerate((0.0, 0.075, 0.145, 0.22)):
-        i0 = int(onset * sr)
-        ln = min(int(0.055 * sr), n - i0)
-        tt = np.arange(ln, dtype=np.float64) / sr
-        click = np.exp(-tt * 95.0) * (0.7 * np.sin(2.0 * np.pi * (1850 + idx * 190) * tt) + 0.45 * rng.normal(0, 1, ln))
-        pan = -0.15 + 0.10 * idx
-        l[i0 : i0 + ln] += click * (1.0 - pan)
-        r[i0 : i0 + ln] += click * (1.0 + pan)
-    return _calibrate_sfx(np.column_stack([l, r]), sr, target_rms=0.15, max_peak=0.58, lowpass_hz=5800.0, room_mix=0.08)
-
-
-def _synth_stamp_slam(sr: int = SAMPLE_RATE) -> np.ndarray:
-    dur = 0.42
-    n = int(round(dur * sr))
-    t = np.arange(n, dtype=np.float64) / sr
-    rng = np.random.default_rng(302)
-    f_sweep = 145.0 * np.exp(-t * 9.0) + 46.0
-    body = np.exp(-t * 11.5) * np.sin(2.0 * np.pi * np.cumsum(f_sweep) / sr)
-    slap = np.exp(-t * 48.0) * rng.normal(0, 0.7, n)
-    sig = 0.78 * body + 0.35 * slap
-    return _calibrate_sfx(np.column_stack([sig, sig * 0.96]), sr, target_rms=0.22, max_peak=0.72, lowpass_hz=3200.0, room_mix=0.18)
-
-
-def _synth_laser_zap(sr: int = SAMPLE_RATE) -> np.ndarray:
-    dur = 0.24
-    n = int(round(dur * sr))
-    t = np.arange(n, dtype=np.float64) / sr
-    freq = 1650.0 * np.exp(-t * 14.0) + 220.0
-    phase = 2.0 * np.pi * np.cumsum(freq) / sr
-    env = np.exp(-t * 13.0)
-    l = env * np.sin(phase)
-    r = env * np.sin(phase + 0.35)
-    return _calibrate_sfx(np.column_stack([l, r]), sr, target_rms=0.16, max_peak=0.58, lowpass_hz=5200.0, room_mix=0.12)
-
-
-def _synth_glitch_spark(sr: int = SAMPLE_RATE) -> np.ndarray:
-    dur = 0.26
-    n = int(round(dur * sr))
-    t = np.arange(n, dtype=np.float64) / sr
-    rng = np.random.default_rng(304)
-    gate = (np.sin(2.0 * np.pi * 34.0 * t) > -0.15).astype(np.float64)
-    buzz = gate * np.exp(-t * 8.5) * (0.55 * np.sign(np.sin(2.0 * np.pi * 420.0 * t)) + 0.45 * rng.normal(0, 0.6, n))
-    return _calibrate_sfx(np.column_stack([buzz, np.roll(buzz, 18)]), sr, target_rms=0.15, max_peak=0.58, lowpass_hz=4800.0, room_mix=0.06)
-
-
-def _synth_page_flip(sr: int = SAMPLE_RATE) -> np.ndarray:
-    dur = 0.25
-    n = int(round(dur * sr))
-    t = np.arange(n, dtype=np.float64) / sr
-    rng = np.random.default_rng(305)
-    env = np.sin(np.pi * np.clip(t / dur, 0, 1)) ** 1.8
-    swish = env * rng.normal(0, 1.0, n)
-    l = swish * np.linspace(1.1, 0.7, n)
-    r = swish * np.linspace(0.7, 1.1, n)
-    return _calibrate_sfx(np.column_stack([l, r]), sr, target_rms=0.15, max_peak=0.55, lowpass_hz=5400.0, room_mix=0.10)
-
-
-def _synth_marker_swipe(sr: int = SAMPLE_RATE) -> np.ndarray:
-    dur = 0.32
-    n = int(round(dur * sr))
-    t = np.arange(n, dtype=np.float64) / sr
-    rng = np.random.default_rng(306)
-    env = np.sin(np.pi * (t / dur)) ** 1.2
-    felt = env * (0.7 * rng.normal(0, 0.8, n) + 0.3 * np.sin(2.0 * np.pi * (680.0 + 260.0 * t) * t))
-    return _calibrate_sfx(np.column_stack([felt * 1.05, felt * 0.95]), sr, target_rms=0.14, max_peak=0.52, lowpass_hz=4200.0, room_mix=0.08)
-
-
-def _synth_glass_ting(sr: int = SAMPLE_RATE) -> np.ndarray:
-    dur = 0.46
-    n = int(round(dur * sr))
-    t = np.arange(n, dtype=np.float64) / sr
-    sig = np.exp(-t * 9.5) * (0.65 * np.sin(2.0 * np.pi * 2093.0 * t) + 0.35 * np.sin(2.0 * np.pi * 3136.0 * t))
-    return _calibrate_sfx(np.column_stack([sig, np.roll(sig, 12) * 0.96]), sr, target_rms=0.14, max_peak=0.54, lowpass_hz=6400.0, room_mix=0.22)
-
-
-def _synth_bass_drop(sr: int = SAMPLE_RATE) -> np.ndarray:
-    dur = 0.58
-    n = int(round(dur * sr))
-    t = np.arange(n, dtype=np.float64) / sr
-    freq = 132.0 * np.exp(-t * 4.2) + 38.0
-    phase = 2.0 * np.pi * np.cumsum(freq) / sr
-    sig = np.exp(-t * 4.8) * np.tanh(1.5 * np.sin(phase))
-    return _calibrate_sfx(np.column_stack([sig, sig]), sr, target_rms=0.22, max_peak=0.70, lowpass_hz=900.0, room_mix=0.14)
-
-
-def _synth_clock_tick(sr: int = SAMPLE_RATE) -> np.ndarray:
-    dur = 0.26
-    n = int(round(dur * sr))
-    l = np.zeros(n, dtype=np.float64)
-    r = np.zeros(n, dtype=np.float64)
-    for idx, onset in enumerate((0.0, 0.13)):
-        i0 = int(onset * sr)
-        ln = min(int(0.045 * sr), n - i0)
-        tt = np.arange(ln, dtype=np.float64) / sr
-        f = 1480.0 if idx == 0 else 1180.0
-        tk = np.exp(-tt * 120.0) * np.sin(2.0 * np.pi * f * tt)
-        l[i0 : i0 + ln] += tk * (1.05 if idx == 0 else 0.9)
-        r[i0 : i0 + ln] += tk * (0.9 if idx == 0 else 1.05)
-    return _calibrate_sfx(np.column_stack([l, r]), sr, target_rms=0.14, max_peak=0.54, lowpass_hz=5000.0, room_mix=0.06)
-
-
-def _synth_success_chord(sr: int = SAMPLE_RATE) -> np.ndarray:
-    dur = 0.55
-    n = int(round(dur * sr))
-    t = np.arange(n, dtype=np.float64) / sr
-    env = np.minimum(1.0, t / 0.02) * np.exp(-t * 5.8)
-    l = env * (0.42 * np.sin(2.0 * np.pi * 523.25 * t) + 0.34 * np.sin(2.0 * np.pi * 659.25 * t) + 0.28 * np.sin(2.0 * np.pi * 783.99 * t))
-    r = env * (0.42 * np.sin(2.0 * np.pi * 524.0 * t) + 0.34 * np.sin(2.0 * np.pi * 658.5 * t) + 0.28 * np.sin(2.0 * np.pi * 1046.5 * t))
-    return _calibrate_sfx(np.column_stack([l, r]), sr, target_rms=0.17, max_peak=0.60, lowpass_hz=5200.0, room_mix=0.22)
-
-
-def _synth_error_buzz(sr: int = SAMPLE_RATE) -> np.ndarray:
-    dur = 0.30
-    n = int(round(dur * sr))
-    t = np.arange(n, dtype=np.float64) / sr
-    env = np.exp(-t * 8.0) * ((t < 0.12) | (t > 0.15)).astype(np.float64)
-    sig = env * np.tanh(2.2 * (0.6 * np.sin(2.0 * np.pi * 155.0 * t) + 0.4 * np.sin(2.0 * np.pi * 164.0 * t)))
-    return _calibrate_sfx(np.column_stack([sig, sig * 0.95]), sr, target_rms=0.17, max_peak=0.58, lowpass_hz=1800.0, room_mix=0.10)
-
-
-def _synth_bubble_pop(sr: int = SAMPLE_RATE) -> np.ndarray:
-    dur = 0.18
-    n = int(round(dur * sr))
-    t = np.arange(n, dtype=np.float64) / sr
-    freq = 360.0 + 780.0 * np.clip(t / 0.09, 0, 1) ** 1.5
-    phase = 2.0 * np.pi * np.cumsum(freq) / sr
-    sig = np.exp(-t * 22.0) * np.sin(phase)
-    return _calibrate_sfx(np.column_stack([sig, np.roll(sig, 8)]), sr, target_rms=0.15, max_peak=0.56, lowpass_hz=4500.0, room_mix=0.10)
-
-
-def _synth_whip_pan(sr: int = SAMPLE_RATE) -> np.ndarray:
-    dur = 0.22
-    n = int(round(dur * sr))
-    t = np.arange(n, dtype=np.float64) / sr
-    rng = np.random.default_rng(313)
-    env = np.sin(np.pi * (t / dur)) ** 2.2
-    sweep = env * (0.65 * rng.normal(0, 1, n) + 0.35 * np.sin(2.0 * np.pi * (240.0 + 900.0 * (t / dur)) * t))
-    l = sweep * np.linspace(1.2, 0.4, n)
-    r = sweep * np.linspace(0.4, 1.2, n)
-    return _calibrate_sfx(np.column_stack([l, r]), sr, target_rms=0.16, max_peak=0.60, lowpass_hz=4600.0, room_mix=0.12)
-
-
-def _synth_digital_telemetry(sr: int = SAMPLE_RATE) -> np.ndarray:
-    dur = 0.28
-    n = int(round(dur * sr))
-    l = np.zeros(n, dtype=np.float64)
-    r = np.zeros(n, dtype=np.float64)
-    notes = (1174.66, 1396.91, 1760.0, 1567.98)
-    for idx, f in enumerate(notes):
-        i0 = int(idx * 0.058 * sr)
-        ln = min(int(0.05 * sr), n - i0)
-        tt = np.arange(ln, dtype=np.float64) / sr
-        pip = np.exp(-tt * 65.0) * np.sin(2.0 * np.pi * f * tt)
-        l[i0 : i0 + ln] += pip * (1.0 if idx % 2 == 0 else 0.75)
-        r[i0 : i0 + ln] += pip * (0.75 if idx % 2 == 0 else 1.0)
-    return _calibrate_sfx(np.column_stack([l, r]), sr, target_rms=0.13, max_peak=0.50, lowpass_hz=5600.0, room_mix=0.12)
-
-
-def _synth_coin_cascade(sr: int = SAMPLE_RATE) -> np.ndarray:
-    dur = 0.48
-    n = int(round(dur * sr))
-    l = np.zeros(n, dtype=np.float64)
-    r = np.zeros(n, dtype=np.float64)
-    freqs = (2349.3, 2637.0, 3136.0, 3520.0)
-    for idx, f in enumerate(freqs):
-        i0 = int(idx * 0.065 * sr)
-        ln = n - i0
-        tt = np.arange(ln, dtype=np.float64) / sr
-        ding = np.exp(-tt * 12.0) * (0.7 * np.sin(2.0 * np.pi * f * tt) + 0.3 * np.sin(2.0 * np.pi * f * 1.5 * tt))
-        l[i0:] += ding * (0.85 + 0.08 * (idx % 2))
-        r[i0:] += ding * (0.95 - 0.08 * (idx % 2))
-    return _calibrate_sfx(np.column_stack([l, r]), sr, target_rms=0.16, max_peak=0.58, lowpass_hz=6800.0, room_mix=0.18)
-
-
-def _synth_pen_click(sr: int = SAMPLE_RATE) -> np.ndarray:
-    dur = 0.14
-    n = int(round(dur * sr))
-    t = np.arange(n, dtype=np.float64) / sr
-    c1 = np.exp(-t * 150.0) * np.sin(2.0 * np.pi * 2400.0 * t)
-    t2 = np.maximum(0.0, t - 0.045)
-    c2 = (t >= 0.045) * np.exp(-t2 * 130.0) * np.sin(2.0 * np.pi * 1920.0 * t2)
-    sig = c1 + 0.75 * c2
-    return _calibrate_sfx(np.column_stack([sig, sig * 0.94]), sr, target_rms=0.14, max_peak=0.55, lowpass_hz=6200.0, room_mix=0.06)
-
-
-def _synth_shutter_burst(sr: int = SAMPLE_RATE) -> np.ndarray:
-    single = _synth_camera_shutter(sr)
-    dur = 0.44
-    n = int(round(dur * sr))
-    out = np.zeros((n, 2), dtype=np.float32)
-    for idx, onset in enumerate((0.0, 0.13, 0.26)):
-        i0 = int(onset * sr)
-        ln = min(len(single), n - i0)
-        out[i0 : i0 + ln] += single[:ln] * (0.85 if idx > 0 else 1.0)
-    return np.clip(out, -0.75, 0.75).astype(np.float32)
-
-
-def _synth_magic_shimmer(sr: int = SAMPLE_RATE) -> np.ndarray:
-    dur = 0.56
-    n = int(round(dur * sr))
-    t = np.arange(n, dtype=np.float64) / sr
-    env = np.sin(np.pi * (t / dur)) ** 1.3
-    freqs = (1046.5, 1318.5, 1568.0, 2093.0, 2637.0)
-    l = np.zeros(n, dtype=np.float64)
-    r = np.zeros(n, dtype=np.float64)
-    for i, f in enumerate(freqs):
-        mod = 0.5 + 0.5 * np.sin(2.0 * np.pi * (6.0 + i * 1.7) * t + i)
-        tone = env * mod * np.sin(2.0 * np.pi * f * t) / len(freqs)
-        l += tone * (1.1 if i % 2 == 0 else 0.8)
-        r += tone * (0.8 if i % 2 == 0 else 1.1)
-    return _calibrate_sfx(np.column_stack([l, r]), sr, target_rms=0.15, max_peak=0.54, lowpass_hz=6800.0, room_mix=0.26)
-
-
-def _synth_heartbeat_pulse(sr: int = SAMPLE_RATE) -> np.ndarray:
-    dur = 0.52
-    n = int(round(dur * sr))
-    l = np.zeros(n, dtype=np.float64)
-    for onset, amp in ((0.0, 1.0), (0.19, 0.72)):
-        i0 = int(onset * sr)
-        ln = min(int(0.16 * sr), n - i0)
-        tt = np.arange(ln, dtype=np.float64) / sr
-        thump = amp * np.exp(-tt * 22.0) * np.sin(2.0 * np.pi * (72.0 - 18.0 * tt / 0.16) * tt)
-        l[i0 : i0 + ln] += thump
-    return _calibrate_sfx(np.column_stack([l, l]), sr, target_rms=0.20, max_peak=0.66, lowpass_hz=420.0, room_mix=0.14)
 
 
 def _apply_vocal_pocket_eq(stereo: np.ndarray, sr: int = SAMPLE_RATE) -> np.ndarray:
@@ -2208,59 +1147,23 @@ def ensure_default_audio_assets(
     audio_dir: Path = ASSETS_AUDIO_V3_DIR,
     custom_dir: Path = ASSETS_AUDIO_CUSTOM_DIR,
 ) -> dict[str, Path]:
-    """确保多风格 BGM（8 套）与 39 类多材质微音效 WAV 资产存在；优先命中本地 custom 真实录音。"""
+    """确保多风格 BGM 与多材质微音效 WAV 资产存在；自动扫描本地 custom 全部实录槽位。"""
     audio_dir.mkdir(parents=True, exist_ok=True)
-    builders = {
-        "bgm_groove_tech": _synth_bgm_groove_tech,
-        "bgm_business_pulse": _synth_bgm_business_pulse,
-        "bgm_warm_story": _synth_bgm_warm_story,
-        "bgm_cinematic_epic": _synth_bgm_cinematic_epic,
-        "bgm_clean_minimal": _synth_bgm_clean_minimal,
-        "bgm_indie_vibe": _synth_bgm_indie_vibe,
-        "bgm_phonk_showreel": _synth_bgm_phonk_showreel,
-        "bgm_nudisco_ui": _synth_bgm_nudisco_ui,
-        "wood_tap": _synth_wood_tap,
-        "soft_thud": _synth_soft_thud,
-        "pop_card": _synth_pop_card,
-        "whoosh_cut": _synth_whoosh_cut,
-        "swoosh_reverse": _synth_swoosh_reverse,
-        "paper_rustle": _synth_paper_rustle,
-        "camera_shutter": _synth_camera_shutter,
-        "ui_click": _synth_ui_click,
-        "tick_roll": _synth_tick_roll,
-        "msg_pop": _synth_msg_pop,
-        "bumper_hit": _synth_bumper_hit,
-        "strike_slash": _synth_strike_slash,
-        "riser_hit": _synth_riser_hit,
-        "highlight_chime": _synth_highlight_chime,
-        "cash_chime": _synth_cash_chime,
-        "scan_ping": _synth_scan_ping,
-        "warm_swell": _synth_warm_swell,
-        "keyboard_burst": _synth_keyboard_burst,
-        "stamp_slam": _synth_stamp_slam,
-        "laser_zap": _synth_laser_zap,
-        "glitch_spark": _synth_glitch_spark,
-        "page_flip": _synth_page_flip,
-        "marker_swipe": _synth_marker_swipe,
-        "glass_ting": _synth_glass_ting,
-        "bass_drop": _synth_bass_drop,
-        "clock_tick": _synth_clock_tick,
-        "success_chord": _synth_success_chord,
-        "error_buzz": _synth_error_buzz,
-        "bubble_pop": _synth_bubble_pop,
-        "whip_pan": _synth_whip_pan,
-        "digital_telemetry": _synth_digital_telemetry,
-        "coin_cascade": _synth_coin_cascade,
-        "pen_click": _synth_pen_click,
-        "shutter_burst": _synth_shutter_burst,
-        "magic_shimmer": _synth_magic_shimmer,
-        "heartbeat_pulse": _synth_heartbeat_pulse,
-        "micro_pop_soft": _synth_micro_pop_soft,
-        "card_snap_crisp": _synth_card_snap_crisp,
-        "air_slide_soft": _synth_air_slide_soft,
-    }
+    slot_names = (
+        "bgm_groove_tech", "bgm_business_pulse", "bgm_warm_story", "bgm_cinematic_epic",
+        "bgm_clean_minimal", "bgm_indie_vibe", "bgm_phonk_showreel", "bgm_nudisco_ui",
+        "wood_tap", "soft_thud", "pop_card", "whoosh_cut", "swoosh_reverse",
+        "paper_rustle", "camera_shutter", "ui_click", "tick_roll", "msg_pop",
+        "bumper_hit", "strike_slash", "riser_hit", "highlight_chime", "cash_chime",
+        "scan_ping", "warm_swell", "keyboard_burst", "stamp_slam", "laser_zap",
+        "glitch_spark", "page_flip", "marker_swipe", "glass_ting", "bass_drop",
+        "clock_tick", "success_chord", "error_buzz", "bubble_pop", "whip_pan",
+        "digital_telemetry", "coin_cascade", "pen_click", "shutter_burst",
+        "magic_shimmer", "heartbeat_pulse", "micro_pop_soft", "card_snap_crisp",
+        "air_slide_soft",
+    )
     paths: dict[str, Path] = {}
-    for name, fn in builders.items():
+    for name in slot_names:
         # 若在 assets/audio/custom/ 存在真实录音素材，自动优先使用
         custom_hit: Path | None = None
         if custom_dir.exists():
@@ -2275,8 +1178,14 @@ def ensure_default_audio_assets(
 
         p = audio_dir / f"{name}.wav"
         if not p.is_file():
-            _write_stereo_wav(p, fn(SAMPLE_RATE), SAMPLE_RATE)
+            _write_stereo_wav(p, _synth_placeholder_wav(name, SAMPLE_RATE), SAMPLE_RATE)
         paths[name] = p
+    # 自动纳入 assets/audio/custom/ 下全部实录 WAV（含全部 44 槽 SFX 与 17 首 bgm_*.wav），
+    # 避免新增实录槽位因未写进固定 slot_names 而被静默丢弃。
+    if custom_dir.exists():
+        for cand in sorted(custom_dir.iterdir()):
+            if cand.is_file() and cand.suffix.lower() in _AUDIO_ASSET_EXTS and cand.stat().st_size > 0:
+                paths.setdefault(cand.stem, cand)
     return paths
 
 
@@ -2753,9 +1662,9 @@ def _mood_at_time(bgm_plan: list[dict[str, Any]], t: float) -> str:
 
 def _adapt_sfx_to_mood(name: str, mood: str, scene_tpl: str = "") -> str | None:
     """将泛用音效按当前情绪氛围与场景题材路由到真正契合的材质音色（必要时留白返回 None）。"""
-    is_warm = mood in ("warm_story", "felt_piano", "humanist_hope") or scene_tpl == "letter_ui"
-    is_epic = mood in ("cinematic_epic", "investigative_doc")
-    is_minimal = mood in ("clean_minimal", "lofi_editorial", "silicon_minimal", "science_pulse", "chill_jazz", "deep_ambient")
+    is_warm = _is_warm_mood(mood) or scene_tpl == "letter_ui"
+    is_epic = _is_epic_mood(mood)
+    is_minimal = _is_minimal_mood(mood)
 
     if is_warm:
         # 温情走心段落禁用塑料电子 pop/tick/scan，改用自然纸张、暖弦或留白
@@ -3732,7 +2641,7 @@ def build_sfx_events(
             push(st, tick_slot, 0.36, f"media_{m_idx}_rapid_micro_tick", align="peak", lead_ms=-10.0, band="air")
             continue
         if layout == "full" and mtype == "video":
-            snd = "warm_swell" if mood == "warm_story" else "swoosh_reverse"
+            snd = "warm_swell" if _is_warm_mood(mood) else "swoosh_reverse"
             push(st, snd, 0.82, f"media_{m_idx}_video_full", priority_bonus=2)
         elif layout in ("framed_center", "framed_left", "framed_right", "split_left", "split_right", "editorial_float", "device_phone"):
             snd = "air_slide_soft" if "air_slide_soft" in assets else "whoosh_cut"
@@ -3740,7 +2649,7 @@ def build_sfx_events(
         elif layout == "overlay" and mtype == "receipt":
             push(st, "paper_rustle", 0.78, f"media_{m_idx}_receipt_overlay", priority_bonus=2)
         elif layout == "right_panel":
-            snd = "paper_rustle" if mood == "warm_story" else "soft_thud"
+            snd = "paper_rustle" if _is_warm_mood(mood) else "soft_thud"
             push(st, snd, 0.72, f"media_{m_idx}_right_panel", priority_bonus=1)
         elif is_rich and layout == "overlay":
             push(st, "glass_ting", 0.70, f"media_{m_idx}_photo_overlay", priority_bonus=1)
@@ -3771,7 +2680,7 @@ def build_sfx_events(
             if t - last_cam_sfx_t < cam_cd or _near_explicit_or_x5(t, 0.65):
                 continue
             mood = _mood_at_time(bgm_plan, t)
-            snd = "warm_swell" if mood == "warm_story" else ("whip_pan" if is_rich and cam_alt % 2 == 0 else ("whoosh_cut" if cam_alt % 2 == 0 else "swoosh_reverse"))
+            snd = "warm_swell" if _is_warm_mood(mood) else ("whip_pan" if is_rich and cam_alt % 2 == 0 else ("whoosh_cut" if cam_alt % 2 == 0 else "swoosh_reverse"))
             push(t, snd, 0.72, f"person_{prev_mode}_to_{cur_mode}", cooldown_sec=cam_cd)
             last_cam_sfx_t = t
             cam_alt += 1
@@ -3862,7 +2771,7 @@ def build_sfx_events(
                 elif st - last_scene_enter_t >= 5.0 and tpl not in ("chat_battle", "social_feed_sim", "letter_ui"):
                     chosen_enter = _adapt_sfx_to_mood(custom_sfx, mood, tpl)
             elif tpl in tpl_enter_map:
-                if tpl == "quote" and mood == "warm_story":
+                if tpl == "quote" and _is_warm_mood(mood):
                     chosen_enter = "warm_swell"
                 else:
                     chosen_enter = _adapt_sfx_to_mood(tpl_enter_map[tpl], mood, tpl)
@@ -3880,189 +2789,65 @@ def build_sfx_events(
         # 4b. 场景内部强语义物理动作（真实对应画面内容）
         has_semantic_inside = False
 
-        if tpl == "myth_buster":
-            for k, rt in enumerate(data.get("strike_at", [])):
-                push(float(rt), "strike_slash", 0.92, f"scene_{idx}_strike_{k}", priority_bonus=2, cooldown_sec=1.4)
+        for k_name in ("strike_at", "strike1_at", "strike2_at"):
+            v = data.get(k_name)
+            if isinstance(v, (int, float)) and not _near_explicit(float(v), 0.5):
+                push(float(v), "strike_slash", 0.88, f"scene_{idx}_{k_name}", priority_bonus=2, cooldown_sec=1.4)
                 has_semantic_inside = True
-            if data.get("punch_at") is not None:
-                push(float(data["punch_at"]), "highlight_chime", 0.88, f"scene_{idx}_punch", priority_bonus=2)
+        for k_name in ("seal_at", "stamp_at"):
+            v = data.get(k_name)
+            if isinstance(v, (int, float)) and not _near_explicit(float(v), 0.5):
+                push(float(v), "stamp_slam", 0.88, f"scene_{idx}_{k_name}", priority_bonus=1)
                 has_semantic_inside = True
-
-        elif tpl == "browser_agent":
-            clicks = [float(x) for x in (data.get("clicks") or [])][:2]
-            for k, r in enumerate(clicks):
-                push(r, "ui_click", 0.76, f"scene_{idx}_click_{k}", priority_bonus=1, cooldown_sec=1.5)
-                has_semantic_inside = True
-
-        elif tpl == "radar_to_sheet":
-            if data.get("scan_at") is not None and abs(float(data["scan_at"]) - st) >= 0.5:
-                push(float(data["scan_at"]), "scan_ping", 0.78, f"scene_{idx}_scan")
-                has_semantic_inside = True
-            rows = [float(x) for x in (data.get("rows_at") or [])]
-            if rows:
-                push(rows[0], "tick_roll", 0.72, f"scene_{idx}_row_first")
-                if len(rows) >= 3:
-                    push(rows[-1], "wood_tap", 0.72, f"scene_{idx}_row_last")
-                has_semantic_inside = True
-
-        elif tpl == "counter_equation":
-            rs = float(data.get("roll_start", st + 0.15))
-            rd = max(0.4, float(data.get("roll_dur", 1.2)))
-            push(rs, "tick_roll", 0.72, f"scene_{idx}_roll_start")
-            push(rs + rd, "cash_chime", 0.88, f"scene_{idx}_roll_lock", priority_bonus=2)
+        if isinstance(data.get("letter_at"), (int, float)) and not _near_explicit(float(data["letter_at"]), 0.5):
+            push(float(data["letter_at"]), "paper_rustle", 0.74, f"scene_{idx}_letter", priority_bonus=1)
+            has_semantic_inside = True
+        if isinstance(data.get("roll_at"), (int, float)) and not _near_explicit(float(data["roll_at"]), 0.5):
+            push(float(data["roll_at"]), "tick_roll", 0.70, f"scene_{idx}_roll")
             has_semantic_inside = True
 
-        elif tpl == "speed_race":
-            beats = [float(x) for x in (data.get("beats") or [])]
-            if beats:
-                push(beats[-1], "highlight_chime", 0.86, f"scene_{idx}_race_verdict", priority_bonus=1)
-                has_semantic_inside = True
-
-        elif tpl in ("chat_battle", "social_feed_sim"):
-            beats = [float(x) for x in (data.get("beats") or [])]
-            last_msg_t = -99.0
-            msg_cnt = 0
-            for k, r in enumerate(beats):
-                if r - last_msg_t >= 1.5 and msg_cnt < 3:
-                    push(r, "msg_pop", 0.74, f"scene_{idx}_msg_{k}", priority_bonus=1, cooldown_sec=1.5)
-                    last_msg_t = r
-                    msg_cnt += 1
-                    has_semantic_inside = True
-            if data.get("strike_at") is not None and not _near_explicit(float(data["strike_at"]), 0.5):
-                push(float(data["strike_at"]), "strike_slash", 0.90, f"scene_{idx}_chat_strike", priority_bonus=2)
-
-        elif tpl == "letter_ui":
-            if data.get("letter_at") is not None and not _near_explicit(float(data["letter_at"]), 0.6):
-                push(float(data["letter_at"]), "paper_rustle", 0.86, f"scene_{idx}_letter_open", priority_bonus=2)
-            if data.get("stamp_at") is not None and not _near_explicit(float(data["stamp_at"]), 0.6):
-                push(float(data["stamp_at"]), "warm_swell", 0.85, f"scene_{idx}_letter_stamp", priority_bonus=2)
-            has_semantic_inside = True
-
-        elif tpl == "body_sim":
-            if data.get("snap_at") is not None and not _near_explicit(float(data["snap_at"]), 0.6):
-                push(float(data["snap_at"]), "camera_shutter", 0.92, f"scene_{idx}_body_snap", priority_bonus=2)
-            has_semantic_inside = True
-
-        elif tpl == "orbit_3d_ring":
-            focus_t = float(data["focus_at"]) if data.get("focus_at") is not None else (st + (ed - st) * 0.56)
-            if st + 0.35 <= focus_t <= ed - 0.2 and not _near_explicit(focus_t, 0.6):
-                push(focus_t, "highlight_chime", 0.80, f"scene_{idx}_orbit_focus", priority_bonus=1)
-                has_semantic_inside = True
-
-        elif tpl == "scroll_converge":
-            conv_t = float(data["converge_at"]) if data.get("converge_at") is not None else (st + (ed - st) * 0.50)
-            if st + 0.45 <= conv_t <= ed - 0.25 and not _near_explicit(conv_t, 0.6):
-                push(max(st + 0.1, conv_t - 0.26), "swoosh_reverse", 0.72, f"scene_{idx}_conv_suck")
-                push(conv_t, "riser_hit", 0.86, f"scene_{idx}_conv_hit", priority_bonus=2)
-                has_semantic_inside = True
-
-        elif tpl == "stage_wall_3d":
-            f_beats = [float(x) for x in (data.get("focus_at") or data.get("beats") or []) if st + 0.3 <= float(x) <= ed - 0.2]
-            if f_beats and not _near_explicit(f_beats[0], 0.6):
-                push(f_beats[0], "soft_thud", 0.80, f"scene_{idx}_wall3d_focus", priority_bonus=1)
-                has_semantic_inside = True
-
-        elif tpl == "particle_converge":
-            conv_t = float(data["converge_at"]) if data.get("converge_at") is not None else (st + (ed - st) * 0.52)
-            if st + 0.4 <= conv_t <= ed - 0.25 and not _near_explicit(conv_t, 0.6):
-                push(conv_t, "riser_hit", 0.86, f"scene_{idx}_particle_lock", priority_bonus=2)
-                has_semantic_inside = True
-
-        elif tpl == "deck_shuffle_3d":
-            flips = [float(x) for x in (data.get("flip_at") or data.get("beats") or []) if st + 0.35 <= float(x) <= ed - 0.2]
-            if flips:
-                push(flips[0], "wood_tap", 0.74, f"scene_{idx}_deck_flip_first")
-                if len(flips) >= 2 and flips[-1] - flips[0] >= 1.1:
-                    push(flips[-1], "highlight_chime", 0.84, f"scene_{idx}_deck_flip_ace", priority_bonus=1)
-                has_semantic_inside = True
-
-        elif tpl == "beam_hub_matrix":
-            b_pts = [float(x) for x in (data.get("beats") or []) if st + 0.4 <= float(x) <= ed - 0.2]
-            if b_pts and not _near_explicit(b_pts[-1], 0.6):
-                push(b_pts[-1], "highlight_chime", 0.82, f"scene_{idx}_beam_done", priority_bonus=1)
-                has_semantic_inside = True
-
-        elif tpl == "stamp_verdict_seal":
-            st_at = float(data["stamp_at"]) if data.get("stamp_at") is not None else (st + 0.45)
-            if st_at <= ed - 0.15 and not _near_explicit(st_at, 0.5):
-                push(st_at, "stamp_slam", 0.92, f"scene_{idx}_stamp_slam", priority_bonus=3)
-                has_semantic_inside = True
-
-        elif tpl == "danmaku_barrage_storm":
-            p_at = float(data["punch_at"]) if data.get("punch_at") is not None else (st + (ed - st) * 0.52)
-            if p_at <= ed - 0.15 and not _near_explicit(p_at, 0.5):
-                push(p_at, "riser_hit", 0.90, f"scene_{idx}_danmaku_break", priority_bonus=2)
-                has_semantic_inside = True
-
-        elif tpl == "highlighter_doc_extract":
-            sw_at = st + 0.40
-            if sw_at <= ed - 0.2 and not _near_explicit(sw_at, 0.5):
-                push(sw_at, "marker_swipe", 0.82, f"scene_{idx}_doc_swipe", priority_bonus=1)
-                has_semantic_inside = True
-
-        elif tpl in ("kinetic_typo_stomp", "floating_wing_badges"):
-            b_pts = [float(x) for x in (data.get("beats") or []) if st + 0.25 <= float(x) <= ed - 0.15]
-            accent_pool = ("glass_ting", "wood_tap", "soft_thud", "highlight_chime") if tpl == "floating_wing_badges" else ("soft_thud", "whip_pan", "bass_drop", "highlight_chime")
-            limit_n = len(b_pts) if is_ultra else (min(3, len(b_pts)) if is_rich else min(1, len(b_pts)))
-            for k, bp in enumerate(b_pts[:limit_n]):
-                push(bp, accent_pool[k % len(accent_pool)], 0.78, f"scene_{idx}_{tpl}_{k}", priority_bonus=1)
-                has_semantic_inside = True
-
+        if policy == "legacy":
+            step_sfx = str(sc.get("step_sfx", "wood_tap"))
+            if step_sfx not in assets:
+                step_sfx = "wood_tap"
+            for key in ("reveal_at", "active_at", "anim_at", "beats"):
+                vals = data.get(key)
+                if isinstance(vals, list):
+                    for k, rt in enumerate(vals):
+                        r = float(rt)
+                        if abs(r - st) >= 0.25:
+                            push(r, step_sfx, 0.72, f"scene_{idx}_{key}_{k}")
         else:
-            for k_name in ("strike_at", "strike1_at", "strike2_at"):
-                v = data.get(k_name)
-                if isinstance(v, (int, float)) and not _near_explicit(float(v), 0.5):
-                    push(float(v), "strike_slash", 0.88, f"scene_{idx}_{k_name}", priority_bonus=2, cooldown_sec=1.4)
-                    has_semantic_inside = True
-            if isinstance(data.get("seal_at"), (int, float)) and not _near_explicit(float(data["seal_at"]), 0.5):
-                push(float(data["seal_at"]), "stamp_slam", 0.88, f"scene_{idx}_seal", priority_bonus=1)
-                has_semantic_inside = True
-            if isinstance(data.get("roll_at"), (int, float)) and not _near_explicit(float(data["roll_at"]), 0.5):
-                push(float(data["roll_at"]), "tick_roll", 0.70, f"scene_{idx}_roll")
-                has_semantic_inside = True
-
-            if policy == "legacy":
-                step_sfx = str(sc.get("step_sfx", "wood_tap"))
-                if step_sfx not in assets:
-                    step_sfx = "wood_tap"
-                for key in ("reveal_at", "active_at", "anim_at", "beats"):
+            scene_has_explicit = any(st <= et <= ed for et in explicit_times)
+            if (is_rich or (not has_semantic_inside and not scene_has_explicit)) and not _is_warm_mood(mood):
+                raw_points: list[float] = []
+                for key in ("beats", "reveal_at", "active_at", "anim_at"):
                     vals = data.get(key)
-                    if isinstance(vals, list):
-                        for k, rt in enumerate(vals):
-                            r = float(rt)
-                            if abs(r - st) >= 0.25:
-                                push(r, step_sfx, 0.72, f"scene_{idx}_{key}_{k}")
-            else:
-                scene_has_explicit = any(st <= et <= ed for et in explicit_times)
-                if (is_rich or (not has_semantic_inside and not scene_has_explicit)) and mood != "warm_story":
-                    raw_points: list[float] = []
-                    for key in ("beats", "reveal_at", "active_at", "anim_at"):
-                        vals = data.get(key)
-                        if isinstance(vals, list) and vals:
-                            raw_points = [float(v) for v in vals if st + 0.28 <= float(v) <= ed - 0.20]
-                            if raw_points:
-                                break
-                    if raw_points:
-                        if is_ultra:
-                            picked = raw_points[:6]
-                        elif is_rich:
-                            picked = raw_points[:3]
+                    if isinstance(vals, list) and vals:
+                        raw_points = [float(v) for v in vals if st + 0.28 <= float(v) <= ed - 0.20]
+                        if raw_points:
+                            break
+                if raw_points:
+                    if is_ultra:
+                        picked = raw_points[:6]
+                    elif is_rich:
+                        picked = raw_points[:3]
+                    else:
+                        picked = [raw_points[0]]
+                        if (ed - st) >= 8.5 and len(raw_points) >= 3 and (raw_points[-1] - raw_points[0]) >= 3.2:
+                            picked.append(raw_points[-1])
+                    rich_palette = ("wood_tap", "glass_ting", "pen_click", "bubble_pop", "page_flip", "highlight_chime")
+                    raw_step = str(sc.get("step_sfx", "wood_tap"))
+                    for p_i, pt in enumerate(picked):
+                        if is_rich:
+                            cand = rich_palette[(idx + p_i) % len(rich_palette)]
                         else:
-                            picked = [raw_points[0]]
-                            if (ed - st) >= 8.5 and len(raw_points) >= 3 and (raw_points[-1] - raw_points[0]) >= 3.2:
-                                picked.append(raw_points[-1])
-                        rich_palette = ("wood_tap", "glass_ting", "pen_click", "bubble_pop", "page_flip", "highlight_chime")
-                        raw_step = str(sc.get("step_sfx", "wood_tap"))
-                        for p_i, pt in enumerate(picked):
-                            if is_rich:
-                                cand = rich_palette[(idx + p_i) % len(rich_palette)]
-                            else:
-                                cand = raw_step if raw_step in assets else "wood_tap"
-                                if p_i == len(picked) - 1 and len(picked) > 1 and cand in ("wood_tap", "pop_card", "tick_roll"):
-                                    cand = "soft_thud" if mood == "cinematic_epic" else "highlight_chime"
-                            adapted = _adapt_sfx_to_mood(cand, mood, tpl)
-                            if adapted:
-                                push(pt, adapted, 0.72, f"scene_{idx}_accent_{p_i}")
+                            cand = raw_step if raw_step in assets else "wood_tap"
+                            if p_i == len(picked) - 1 and len(picked) > 1 and cand in ("wood_tap", "pop_card", "tick_roll"):
+                                cand = "soft_thud" if _is_epic_mood(mood) else "highlight_chime"
+                        adapted = _adapt_sfx_to_mood(cand, mood, tpl)
+                        if adapted:
+                            push(pt, adapted, 0.72, f"scene_{idx}_accent_{p_i}")
 
     # 5. 防撞 + 同音冷却 + 微爆发/复合层豁免 + 并发与长尾重叠护栏
     min_gap = 0.20 if policy == "legacy" else (0.24 if is_ultra else (0.38 if is_rich else 0.65))
@@ -4366,16 +3151,6 @@ def compute_lookahead_ducking_envelope(
     if return_showreel_mask:
         return env[:, None], sr_mask[:, None]
     return env[:, None]
-
-
-def _compute_ducking_envelope(
-    voice_stereo: np.ndarray,
-    sr: int,
-    base_vol: float,
-    idle_boost: float = 1.35,
-) -> np.ndarray:
-    """根据增强后的人声包络计算 BGM 自适应闪避增益曲线（已升级为前瞻式分档停顿闪避）。"""
-    return compute_lookahead_ducking_envelope(voice_stereo, sr, base_vol=base_vol)
 
 
 def _write_bgm_credits_file(

@@ -91,6 +91,108 @@ def _discover_project_media(proj: Path) -> list[dict[str, Any]]:
     return found
 
 
+def _normalize_plan_asset(
+    proj: Path,
+    raw_path: Any,
+    *,
+    kind_hint: str = "",
+    source_hint: str = "",
+) -> dict[str, Any] | None:
+    raw = str(raw_path or "").strip()
+    if not raw:
+        return None
+    p = Path(raw)
+    if p.is_absolute():
+        try:
+            rel = p.resolve().relative_to(proj.resolve()).as_posix()
+        except ValueError:
+            rel = p.resolve().as_posix()
+    else:
+        rel = raw.replace("\\", "/")
+    ext = Path(rel).suffix.lower()
+    if ext in VIDEO_EXTS:
+        kind = "video"
+    elif ext in IMAGE_EXTS:
+        kind = "image"
+    else:
+        kind = kind_hint or "image"
+    if kind_hint == "receipt" and kind != "video":
+        kind = "receipt"
+    low = "/" + rel.lower().lstrip("/")
+    source = source_hint
+    if not source:
+        if "/assets/own/" in low:
+            source = "own"
+        elif "/assets/stock/" in low:
+            source = "stock"
+        elif "/assets/receipts/" in low:
+            source = "receipts"
+        elif "/assets/broll/" in low or "/assets/broll_library/" in low:
+            source = "broll"
+        else:
+            source = "stock"
+    return {"src": rel, "source": source, "kind": kind}
+
+
+def _plan_slot_candidates(proj: Path, plan_slot: dict[str, Any] | None) -> list[dict[str, Any]]:
+    if not isinstance(plan_slot, dict):
+        return []
+    mc = plan_slot.get("matched_candidates") if isinstance(plan_slot.get("matched_candidates"), dict) else {}
+    prefer = str(((plan_slot.get("recommended_broll") or {}).get("prefer_kind") or "")).strip().lower()
+    own_hits = mc.get("own_hits") or []
+    videos = mc.get("videos") or []
+    images = mc.get("images") or []
+    receipt = mc.get("receipt")
+    groups: list[tuple[Any, str, str]] = [(own_hits, "", "own")]
+    if prefer == "receipt":
+        groups.extend([([receipt], "receipt", ""), (videos, "video", ""), (images, "image", "")])
+    elif prefer == "image":
+        groups.extend([(images, "image", ""), (videos, "video", ""), ([receipt], "receipt", "")])
+    else:
+        groups.extend([(videos, "video", ""), (images, "image", ""), ([receipt], "receipt", "")])
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for items, kind_hint, source_hint in groups:
+        if isinstance(items, str):
+            items = [items]
+        for it in items or []:
+            if isinstance(it, dict):
+                raw = it.get("file") or it.get("src") or it.get("path")
+                kh = str(it.get("kind") or kind_hint or "")
+                sh = str(it.get("source") or source_hint or "")
+            else:
+                raw, kh, sh = it, kind_hint, source_hint
+            asset = _normalize_plan_asset(proj, raw, kind_hint=kh, source_hint=sh)
+            if asset is None or asset["src"] in seen:
+                continue
+            seen.add(asset["src"])
+            out.append(asset)
+    return out
+
+
+def _best_plan_slot_for_scene(plan_slots: list[dict[str, Any]], scene: dict[str, Any]) -> dict[str, Any] | None:
+    if not plan_slots:
+        return None
+    st = float(scene.get("start", 0.0))
+    ed = float(scene.get("end", st))
+    best: dict[str, Any] | None = None
+    best_score = -1.0
+    for sl in plan_slots:
+        if not isinstance(sl, dict):
+            continue
+        sst = float(sl.get("start", 0.0))
+        sed = float(sl.get("end", sst))
+        overlap = max(0.0, min(ed, sed) - max(st, sst))
+        if overlap > 0:
+            score = overlap / max(0.1, min(ed - st, sed - sst))
+        else:
+            score = -abs((st + ed) * 0.5 - (sst + sed) * 0.5) / 100.0
+        if score > best_score:
+            best_score = score
+            best = sl
+    return best
+
+
 def _build_starter_scenes_js(scenes: list[dict[str, Any]]) -> str:
     """生成零预设样式的自由画布起始脚本，供 AI 逐幕挥洒创作。"""
     lines = [
@@ -248,15 +350,45 @@ def generate_scaffold(
             "_needs_polish": True,
         }]
 
-    # 2. 按自有优先原则将已发现的高清素材占位分配到 media_clips（绝不强加固定主题色）
+    # 2. 优先按 content_match_plan.json 槽位语义映射挂载素材，缺计划时再回退文件系统发现
     media_clips: list[dict[str, Any]] = []
     visual_reviews: dict[str, dict[str, Any]] = {}
     usable_slots = [sc for i, sc in enumerate(scenes) if (i > 0 or no_presenter)]
-    for m_idx, asset in enumerate(media_pool):
-        if m_idx >= len(usable_slots):
-            break
-        sc = usable_slots[m_idx]
-        clip_id = f"clip_{m_idx + 1:02d}"
+    match_plan_path = proj / "content_match_plan.json"
+    match_plan_slots: list[dict[str, Any]] = []
+    if match_plan_path.is_file():
+        try:
+            plan_data = json.loads(match_plan_path.read_text(encoding="utf-8"))
+            if isinstance(plan_data, dict) and isinstance(plan_data.get("slots"), list):
+                match_plan_slots = [x for x in plan_data["slots"] if isinstance(x, dict)]
+        except Exception:
+            match_plan_slots = []
+    plan_candidates_by_scene: list[list[dict[str, Any]]] = []
+    if match_plan_slots:
+        for sc in usable_slots:
+            best_slot = _best_plan_slot_for_scene(match_plan_slots, sc)
+            plan_candidates_by_scene.append(_plan_slot_candidates(proj, best_slot))
+    else:
+        plan_candidates_by_scene = [[] for _ in usable_slots]
+    used_srcs: set[str] = set()
+    fallback_cursor = 0
+    for sc_idx, sc in enumerate(usable_slots):
+        asset: dict[str, Any] | None = None
+        for cand in plan_candidates_by_scene[sc_idx]:
+            if cand["src"] not in used_srcs:
+                asset = cand
+                break
+        if asset is None:
+            while fallback_cursor < len(media_pool):
+                cand = media_pool[fallback_cursor]
+                fallback_cursor += 1
+                if cand["src"] not in used_srcs:
+                    asset = cand
+                    break
+        if asset is None:
+            continue
+        used_srcs.add(asset["src"])
+        clip_id = f"clip_{len(media_clips) + 1:02d}"
         is_vid = asset["kind"] == "video"
         clip_entry: dict[str, Any] = {
             "id": clip_id,

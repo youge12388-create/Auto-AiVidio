@@ -564,6 +564,7 @@ def match_project_assets(
                 extra_queries=[*alts, *cn_tags[:2]],
                 auto_promote=auto_promote,
                 tags=[*cn_tags, primary_q],
+                origin_project=proj.name,
             )
             return kind, primary_q, res
 

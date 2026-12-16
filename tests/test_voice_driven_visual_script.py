@@ -164,9 +164,9 @@ class AttentionTests(unittest.TestCase):
         sc = dict(id="x", renderer="x", start=0., end=4., attention={"cue": "cut"},
                   speech_cues=[dict(id="cut", t=1., duration=.6)])
         self.assertEqual(_motion_samples({**sc, "end": 2.9}, False, 30),
-                         [(.9, "BEFORE"), (1.27, "ACTION"), (1.68, "AFTER")])
+                         [(0.0, "OPEN"), (.9, "BEFORE"), (1.27, "ACTION"), (1.68, "AFTER")])
         self.assertEqual(_motion_samples(sc, False, 30),
-                         [(.9, "BEFORE"), (1., "EVOLVE_25"), (1.27, "ACTION"),
+                         [(0.0, "OPEN"), (1., "EVOLVE_25"), (1.27, "ACTION"),
                           (2.4, "EVOLVE_60"), (3.52, "EVOLVE_88")])
         self.assertEqual(_motion_samples(sc, True, 30)[0], (0., "OPEN"))
         with tempfile.TemporaryDirectory() as td:
@@ -376,13 +376,17 @@ class VisualScriptTests(unittest.TestCase):
                     self.assertIsNotNone(cue.get("local_t"))
                     self.assertTrue(cue.get("matched_speech") or cue.get("t") is not None)
             self.assertIn("art_direction", sb["meta"])
-            # 起手 scenes.js 含注意力闭环注释、不硬编码 cue 时长，并引导推进/视差/砸落原语
+            # 起手 scenes.js 含注意力闭环注释，只调用实存 API 并走“干脆入场 + 卡词落定 + 停稳阅读窗”
             comp2 = compile_visual_script(proj, write_scenes_js=True, overwrite_scenes_js=True)
             js_text = (proj / "scenes.js").read_text(encoding="utf-8")
             self.assertIn("ctx.cue", js_text)
             self.assertIn("注意力闭环", js_text)
-            self.assertIn("KC.evalCamera", js_text)
-            self.assertIn("KC.stampText", js_text)
+            self.assertIn("ctx.cueRaw", js_text)
+            self.assertIn("finishAt: true", js_text)
+            self.assertIn("KC.settle", js_text)
+            self.assertIn("ctx.el", js_text)
+            for absent in ("parallaxLayer", "stampText", "evalCamera", "ctx.parallax", "ctx.reflow", "ctx.kineticSubtitle"):
+                self.assertNotIn(absent, js_text)
 
 
 class AntiDisguiseQaTests(unittest.TestCase):
@@ -592,21 +596,9 @@ class CanvasCueApiTests(unittest.TestCase):
                         { t: 0, zoom: 1.0, x: 0, y: 0 },
                         { t: 1.6, focusX: 0.7, focusY: 0.45, zoom: 1.28, rotate: -1.2 },
                       ]);
-                      const rf = ctx.reflow(k);
                       return ctx.cameraFrame(cam, { style: { background: "#14161D" } },
-                        ctx.parallax(0.35, cam, { style: { background: "radial-gradient(circle at 30% 30%, #2B2450, #111319)" } }),
-                        ctx.parallax(1.0, cam, {},
-                          ctx.el("div", { style: Object.assign({ position: "absolute", left: "120px", top: "140px" }, rf.heroStyle) },
-                            ctx.stampText(["全自动发了", { text: "104", accent: true, scale: 1.25 }, "条"], { fontSize: 64 }),
-                            ctx.rollingNumber(0, 52666, k, { prefix: "+", style: { fontSize: "40px", color: "#D6C2FF" } })
-                          ),
-                          ctx.el("div", { style: Object.assign({ position: "absolute", right: "100px", top: "180px", padding: "24px", background: "#fff", color: "#111" }, rf.incomingStyle) },
-                            ctx.dialogueStream([{ at: 0, text: "旧句上推" }, { at: 0.6, text: "但是我会写代码", accentWord: "写代码" }], { height: "140px", fontSize: 28, color: "#111" })
-                          )
-                        ),
-                        ctx.parallax(1.3, cam, {},
-                          ctx.progressRail([{ label: "订阅", value: "¥13.8" }, { label: "渲染", value: "¥1.1" }], 1, { totalLabel: "累计 ¥14.9", style: { position: "absolute", top: "28px", left: "40px" } }),
-                          ctx.kineticSubtitle({ emphasisWords: ["自动"], style: { position: "absolute", bottom: "40px", left: "80px", right: "80px" } })
+                        ctx.el("div", { className: "koubo-hero-cue", style: { position: "absolute", left: "120px", top: "140px", fontSize: "64px", color: "#FFFFFF", opacity: (0.2 + 0.8 * k).toFixed(3), transform: `translate3d(0, ${((1 - k) * 30).toFixed(1)}px, 0)` } },
+                          `全自动发了 ${Math.round(52666 * k).toLocaleString()} 条`
                         )
                       );
                     });
@@ -641,9 +633,7 @@ class CanvasCueApiTests(unittest.TestCase):
                 page.evaluate("sb => window.loadStoryboard(sb)", sb)
                 t0_html = page.evaluate("() => { window.renderAt(0.2); return document.querySelector('#scenes-layer').innerHTML; }")
                 t1_html = page.evaluate("() => { window.renderAt(1.5); return document.querySelector('#scenes-layer').innerHTML; }")
-                self.assertIn("koubo-stamp-text", t1_html)
-                self.assertIn("koubo-progress-rail", t1_html)
-                self.assertIn("koubo-kinetic-subtitle", t1_html)
+                self.assertIn("koubo-hero-cue", t1_html)
                 self.assertIn("52,666", t1_html)
                 self.assertNotEqual(t0_html, t1_html)
             finally:

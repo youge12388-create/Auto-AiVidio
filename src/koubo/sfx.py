@@ -942,44 +942,15 @@ def search_sfx(
 
 
 def _decode_stereo_f32(path: Path, target_sr: int = SAMPLE_RATE) -> np.ndarray:
-    if path.suffix.lower() == ".wav":
-        try:
-            with wave.open(str(path), "rb") as wf:
-                ch, sw, sr, n_frames = wf.getnchannels(), wf.getsampwidth(), wf.getframerate(), wf.getnframes()
-                if sr == target_sr and sw == 2 and ch in (1, 2):
-                    arr = np.frombuffer(wf.readframes(n_frames), dtype="<i2").astype(np.float32) / 32768.0
-                    return np.column_stack([arr, arr]) if ch == 1 else arr.reshape((-1, 2))
-        except Exception:
-            pass
-    ffmpeg_bin, _ = resolve_ffmpeg_binaries()
-    cmd = [
-        ffmpeg_bin,
-        "-v",
-        "error",
-        "-i",
-        str(path),
-        "-ac",
-        "2",
-        "-ar",
-        str(target_sr),
-        "-f",
-        "f32le",
-        "-",
-    ]
-    res = subprocess.run(cmd, capture_output=True, check=True)
-    raw = np.frombuffer(res.stdout, dtype=np.float32)
-    n = len(raw) // 2
-    return raw[: n * 2].reshape((n, 2)).copy()
+    from .audio import _read_audio_stereo_f32
+
+    return _read_audio_stereo_f32(path, target_sr)
 
 
 def _write_pcm16_wav(path: Path, samples: np.ndarray, sample_rate: int = SAMPLE_RATE) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    pcm16 = (np.clip(samples, -1.0, 1.0) * 32767.0).astype("<i2")
-    with wave.open(str(path), "wb") as wf:
-        wf.setnchannels(2)
-        wf.setsampwidth(2)
-        wf.setframerate(sample_rate)
-        wf.writeframes(pcm16.tobytes())
+    from .audio import _write_stereo_wav
+
+    _write_stereo_wav(path, samples, sample_rate)
 
 
 def inspect_sfx_audio(audio_path: str | Path, silence_db: float = -45.0) -> dict[str, Any]:
@@ -1712,6 +1683,31 @@ def autofill_project_sfx(
             elif raw_name and raw_name in slot_queries and raw_name not in referenced_slots:
                 referenced_slots.append(raw_name)
 
+            for l_idx, lay in enumerate(cue.get("layers") or []):
+                if not isinstance(lay, dict):
+                    continue
+                l_raw_path = str(lay.get("path") or lay.get("file") or "").strip()
+                l_raw_name = str(lay.get("name") or lay.get("sfx") or "").strip()
+                l_raw_query = str(lay.get("sfx_query") or lay.get("query") or "").strip()
+                if not l_raw_query and l_raw_name.lower().startswith("search:"):
+                    l_raw_query = l_raw_name[7:].strip()
+
+                if l_raw_query and not _file_already_exists(l_raw_path):
+                    routed = resolve_motion_cue_query(l_raw_query, config=cfg)
+                    tasks.append({
+                        "kind": "layer_query",
+                        "cue_index": c_idx,
+                        "layer_index": l_idx,
+                        "raw_cue": l_raw_query,
+                        "query": routed["query"],
+                        "max_dur": routed["max_dur"],
+                        "slot_hint": routed.get("matched_slot"),
+                        "external_only": False,
+                        "target_slot_file": None,
+                    })
+                elif l_raw_name and l_raw_name in slot_queries and l_raw_name not in referenced_slots:
+                    referenced_slots.append(l_raw_name)
+
         for s_idx, sc in enumerate(storyboard.get("scenes") or []):
             if not isinstance(sc, dict):
                 continue
@@ -1896,6 +1892,16 @@ def autofill_project_sfx(
                     sc_obj = (storyboard.get("scenes") or [])[s_i]
                     sc_obj["sfx"] = rel_posix
                     sb_modified = True
+                elif task["kind"] == "layer_query":
+                    c_i = int(task["cue_index"])
+                    l_i = int(task["layer_index"])
+                    cue_obj = (storyboard.get("audio") or {}).get("sfx_cues", [])[c_i]
+                    layers_obj = cue_obj.get("layers") or []
+                    if 0 <= l_i < len(layers_obj) and isinstance(layers_obj[l_i], dict):
+                        layers_obj[l_i]["path"] = rel_posix
+                        if not layers_obj[l_i].get("name") or str(layers_obj[l_i].get("name", "")).lower().startswith("search:"):
+                            layers_obj[l_i]["name"] = final_wav.stem
+                        sb_modified = True
 
         resolved_items.append(entry)
 

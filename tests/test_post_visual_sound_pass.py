@@ -325,51 +325,6 @@ class PostVisualSoundPassTest(unittest.TestCase):
         self.assertEqual(data2["status"], "passed")
         self.assertEqual(data2["qa_fail"], 0)
 
-    def test_vibe_project_bridges_sound_brief_and_polish_without_storyboard(self) -> None:
-        """验证 Vibe 3D/卡点项目（无 storyboard.json）也能无缝走通画后 sound brief + sound polish。"""
-        import vibe
-
-        vibe_proj = Path(self._tmp.name) / "vibe_demo"
-        (vibe_proj / "output").mkdir(parents=True, exist_ok=True)
-        # 写入真实 Vibe BGM 源并通过 Vibe 母带链产出 -13 LUFS 预混音轨（无需 storyboard.json）
-        bgm_src = _write_test_voice_wav(vibe_proj / "bgm.wav", duration=5.0)
-        vibe_meta = {
-            "audioMode": "bgm_direct",
-            "bgmFile": "bgm.wav",
-            "soundActions": [{"action": "输入首组", "name": "keyboard_burst", "start": 0.4, "end": 0.9}],
-        }
-        vibe_sfx = [{"t": 0.55, "name": "keyboard_burst", "gain": 0.72, "align": "peak"}]
-        vibe._render_audio_master(
-            bgm_src,
-            5.0,
-            vibe_meta,
-            vibe_sfx,
-            vibe_proj / "output" / "mixed_audio_preview.wav",
-            proj=vibe_proj,
-        )
-        manifest = {
-            "engine": "vibe",
-            "project": "vibe_demo",
-            "duration": 5.0,
-            "has_video": False,
-            "meta": vibe_meta,
-            "sfx": vibe_sfx,
-            "preview_sheet": "output/preview_sheet.jpg",
-            "preview_mix_path": "output/mixed_audio_preview.wav",
-        }
-        (vibe_proj / "output" / "vibe_audio_manifest.json").write_text(
-            json.dumps(manifest, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
-        brief = sound_pass.build_sound_brief(vibe_proj, write=True)
-        self.assertEqual(brief["engine"], "vibe")
-        self.assertEqual(brief["stats"]["action_anchors_count"], 1)
-        self.assertTrue((vibe_proj / "output" / "sound_pass_brief.md").is_file())
-
-        rep = sound_pass.apply_sound_pass(vibe_proj, render_preview_mix=False, dry_run=False)
-        self.assertEqual(rep["qa_fail"], 0, rep["checks"])
-        self.assertTrue((vibe_proj / "output" / "vibe_sound_pass.json").is_file())
-        self.assertIsNotNone(rep["ebur128"].get("integrated_lufs"))
 
 
 if __name__ == "__main__":

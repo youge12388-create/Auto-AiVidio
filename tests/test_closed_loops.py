@@ -207,69 +207,6 @@ class ClosedLoopsRegressionTests(unittest.TestCase):
             finally:
                 track.close()
 
-    def test_pure_bgm_vibe_analyze_and_preview_without_input_mp4(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="koubo_vibe_bgm_") as td:
-            proj = Path(td)
-            bgm_wav = proj / "track.wav"
-            _write_sine_wav(bgm_wav, duration_s=3.0)
-
-            # 1. 无视频仅传 WAV 跑 analyze
-            p1 = subprocess.run(
-                [sys.executable, str(ROOT_DIR / "vibe.py"), "analyze", str(proj), "--input", str(bgm_wav)],
-                cwd=str(ROOT_DIR),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-            )
-            self.assertEqual(p1.returncode, 0, msg=p1.stdout + "\n" + p1.stderr)
-            tl = json.loads((proj / "timeline.json").read_text(encoding="utf-8"))
-            self.assertEqual(tl["audio_mode"], "bgm_direct")
-            self.assertAlmostEqual(float(tl["duration"]), 3.0, delta=0.2)
-            self.assertFalse((proj / "input.mp4").exists())
-
-            # 2. 写极简纯 3D film.js 跑 preview（全程没有 input.mp4）
-            film_js = """
-window.VibeKit.defineFilm({
-  meta: {
-    width: 640,
-    height: 360,
-    fps: 24,
-    duration: 3.0,
-    audioMode: "bgm_direct",
-    bgmFile: "track.wav"
-  },
-  passMode() { return "full"; },
-  setup(ctx) {
-    const { scene, camera } = ctx;
-    camera.position.set(0, 0, 5);
-    scene.background = new THREE.Color(0x14182a);
-    const mesh = new THREE.Mesh(
-      new THREE.BoxGeometry(1.6, 1.6, 1.6),
-      new THREE.MeshNormalMaterial()
-    );
-    scene.add(mesh);
-    this._mesh = mesh;
-  },
-  render(ctx, t) {
-    if (this._mesh) {
-      this._mesh.rotation.x = t * 1.2;
-      this._mesh.rotation.y = t * 1.6;
-    }
-    ctx.renderer.render(ctx.scene, ctx.camera);
-  }
-});
-"""
-            (proj / "film.js").write_text(film_js, encoding="utf-8")
-            p2 = subprocess.run(
-                [sys.executable, str(ROOT_DIR / "vibe.py"), "preview", str(proj), "--times", "0.5,2.0"],
-                cwd=str(ROOT_DIR),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-            )
-            self.assertEqual(p2.returncode, 0, msg=p2.stdout + "\n" + p2.stderr)
-            sheet = proj / "output" / "preview_sheet.jpg"
-            self.assertTrue(sheet.is_file() and sheet.stat().st_size > 5000)
 
     def test_free_canvas_multi_mood_scenes_and_overlay(self) -> None:
         from koubo.graphics import render_graphics_frames
@@ -320,68 +257,6 @@ window.VibeKit.defineFilm({
             roi_b = frames[2][500:640, 400:880].astype(np.float32)
             self.assertGreater(float(np.abs(roi_a - roi_b).mean()), 10.0, "自由前景层 defineOverlay 未在尾段显示")
 
-    def test_lottie_overlay_anti_freeze_hub_loader_and_tts_remap(self) -> None:
-        from koubo.component_hub import register_component
-        from koubo.ext_engines import inline_storyboard_lottie_assets
-        from koubo.graphics import _collect_animated_intervals
-        from koubo.tts import remap_storyboard_timings
-
-        sample_lottie = {
-            "v": "5.12.2",
-            "fr": 30,
-            "ip": 0,
-            "op": 60,
-            "w": 200,
-            "h": 200,
-            "nm": "HubSpin",
-            "ddd": 0,
-            "assets": [],
-            "layers": [],
-        }
-
-        with tempfile.TemporaryDirectory(prefix="koubo_lot_hub_") as td:
-            tmp = Path(td)
-            lib_dir = tmp / "comp_lib"
-            lot_file = tmp / "spin.json"
-            lot_file.write_text(json.dumps(sample_lottie), encoding="utf-8")
-            register_component(
-                component_id="demo_hub_lot",
-                kind="lottie",
-                title="测试矢量图标",
-                entry_path=lot_file,
-                component_library_dir=lib_dir,
-            )
-
-            sb = {
-                "meta": {"width": 1280, "height": 720},
-                "scenes": [
-                    {
-                        "start": 0.0,
-                        "end": 4.0,
-                        "template": "title_card",
-                        "data": {"title": "挂矢量叠加"},
-                        "lottie_overlays": [
-                            {"src": "hub:demo_hub_lot", "start": 1.0, "end": 3.0, "x": 0.8, "y": 0.2}
-                        ],
-                    }
-                ],
-            }
-            # 1. 静态帧缓存必须把含 lottie_overlays 的场景标记为动态区间（不冻结）
-            anim_ivs = _collect_animated_intervals(sb)
-            self.assertTrue(any(s <= 1.0 and e >= 3.0 for s, e in anim_ivs), f"未标记动画区间: {anim_ivs}")
-
-            # 2. hub:<id> 能被正确内联进 lottie_data
-            inlined = inline_storyboard_lottie_assets(sb, tmp, component_library_dir=lib_dir)
-            self.assertIsInstance(inlined["scenes"][0]["lottie_overlays"][0].get("lottie_data"), dict)
-            self.assertEqual(inlined["scenes"][0]["lottie_overlays"][0]["lottie_data"]["nm"], "HubSpin")
-
-            # 3. TTS 重映射同步缩放 lottie_overlays 的起止时间
-            old_subs = [{"start": 0.0, "end": 4.0, "text": "测试矢量叠加效果"}]
-            new_subs = [{"start": 0.0, "end": 8.0, "text": "测试矢量叠加效果"}]
-            remapped = remap_storyboard_timings(sb, old_subs, new_subs, old_duration=4.0, new_duration=8.0)
-            ov0 = remapped["scenes"][0]["lottie_overlays"][0]
-            self.assertGreater(float(ov0["end"]), 5.0)
-            self.assertAlmostEqual(float(ov0["start"]), 2.0, delta=0.35)
 
     def test_edit_plan_scaffold_planner_qa_and_ip_overlay_end_to_end(self) -> None:
         from koubo import compose, editorial, planner, qa, scaffold
@@ -450,52 +325,6 @@ window.VibeKit.defineFilm({
             self.assertIn("editorial_rhythm", chk_ids)
             self.assertIn("free_canvas_authoring", chk_ids)
 
-    def test_hub_render_html_clip_and_studio_payload(self) -> None:
-        from koubo.component_hub import register_component, render_custom_component
-        from koubo.studio import _StudioState
-
-        with tempfile.TemporaryDirectory(prefix="koubo_hub_render_") as td:
-            tmp = Path(td)
-            lib_dir = tmp / "lib"
-            html_fp = tmp / "anim.html"
-            html_fp.write_text(
-                """<!DOCTYPE html><html><body style="margin:0;background:#111;color:#fff;font:700 48px sans-serif">
-<div id="box" style="width:120px;height:120px;background:#7c4dff;position:absolute;top:100px;left:0;"></div>
-<script>window.renderAt = function(t){ document.getElementById('box').style.left = Math.round(t * 200) + 'px'; };</script>
-</body></html>""",
-                encoding="utf-8",
-            )
-            register_component(
-                component_id="ut_slide_box",
-                kind="html_clip",
-                title="滑动色块测试",
-                entry_path=html_fp,
-                native_duration_s=0.6,
-                component_library_dir=lib_dir,
-            )
-            out_mp4 = tmp / "out.mp4"
-            res = render_custom_component(
-                "ut_slide_box",
-                out_mp4,
-                start=0.0,
-                end=0.5,
-                fps=10,
-                width=640,
-                height=360,
-                component_library_dir=lib_dir,
-            )
-            self.assertEqual(res["kind"], "html_clip")
-            self.assertTrue(out_mp4.is_file() and out_mp4.stat().st_size > 1000)
-
-            # studio load_state_payload 闭环：8 首 BGM + 自由画布 + stage_payload
-            proj = tmp / "st_proj"
-            proj.mkdir()
-            st = _StudioState(proj)
-            payload = st.load_state_payload()
-            self.assertEqual(len(payload["catalog"]["bgm_styles"]), 17)
-            self.assertEqual(payload["storyboard"]["meta"]["subtitle"]["style"], "capsule_dark")
-            self.assertEqual(payload["canvas"]["topbar_height"], 0)
-            self.assertIn("stage_payload", payload)
 
     def test_global_installed_skills_in_sync_with_repo(self) -> None:
         global_root = Path.home() / ".agents" / "skills"

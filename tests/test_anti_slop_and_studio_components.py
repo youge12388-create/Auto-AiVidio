@@ -81,7 +81,7 @@ class TestEngineDetoxAndStudioComponents(unittest.TestCase):
                       ]);
                       const ui = ctx.realUIStage(
                         { kind: "mac_light", width: 960, title: "Demo", cursor: { x: 420, y: 200, opacity: 1, pressed: lt > 1.2 } },
-                        ctx.kineticHeadline({ text: "一句话讲清核心", accentText: "核心", variant: "impact", maxFontSize: 96 })
+                        ctx.el("h1", { style: { fontSize: "84px", fontWeight: "900", color: "#0F172A", margin: "0" } }, "一句话讲清核心")
                       );
                       const body = ctx.el("div", { style: { position: "absolute", inset: "0", background: "#FFFFFF", display: "flex", alignItems: "center", justifyContent: "center" } },
                         ctx.materialVerdict({ material: ui, verdict: ctx.strikeFlip({ label: "旧方案", progress: KC.settle(lt, 0.2, 0.35) }), progress: KC.glide(lt, 1.5, 0.4) }),
@@ -97,7 +97,7 @@ class TestEngineDetoxAndStudioComponents(unittest.TestCase):
                         { render: () => ctx.el("div", { style: { width: "100%", height: "100%", background: "#10B981" } }) },
                         { render: () => ctx.el("div", { style: { width: "100%", height: "100%", background: "#F5C451" } }) },
                       ];
-                      return ctx.pullOut3D(ctx.montageGridDive(tiles, { centerText: "一秒看懂", cols: 2, targetIndex: 1 }), { progress: KC.glide(ctx.localT, 1.5, 0.6) });
+                      return ctx.el("div", { style: { position: "absolute", inset: "0", display: "grid", gridTemplateColumns: "1fr 1fr", gap: "16px", padding: "40px", background: "#0F1117" } }, ...tiles.map((t) => t.render()));
                     });
                     """
                 )
@@ -259,7 +259,7 @@ class TestFourGateAntiSlopAcceptance(unittest.TestCase):
                     const p2 = KC.settle(lt, 0.90, 0.38);
                     return el("div", { style: { position: "absolute", inset: "0", background: "#FFFFFF", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: "36px" } },
                       ctx.persistentLoopBar([{ num: "01", label: "核心对比" }, { num: "02", label: "结论" }], 0, { variant: "top_rail" }),
-                      ctx.kineticHeadline({ text: "稳如磐石的实体界面", accentText: "稳如磐石", variant: "impact", delay: 0.05, dur: 0.36 }),
+                      el("h1", { style: { fontSize: "96px", fontWeight: "900", color: "#0F172A", margin: "0", opacity: p1.toFixed(3), transform: `translate3d(0, ${(1 - p1) * 24}px, 0)` } }, "稳如磐石的实体界面"),
                       p2 > 0.01 ? el("div", {
                         className: "kb-pill",
                         style: { padding: "22px 54px", fontSize: "48px", opacity: p2.toFixed(3), transform: `translate3d(0, ${(1 - p2) * 20}px, 0)` }
@@ -274,7 +274,7 @@ class TestFourGateAntiSlopAcceptance(unittest.TestCase):
                         progress: pStrike,
                         target: el("div", { style: { fontSize: "64px", fontWeight: "800", color: "#FFFFFF", padding: "18px 40px" } }, "告别瞎放大与飘忽特效"),
                       }),
-                      pStrike > 0.85 ? ctx.kineticHeadline({ text: "一眼锁死观众注意力", accentText: "锁死", accentColor: "#D6BEFF", polarity: "dark", variant: "impact", delay: 0.85, dur: 0.35 }) : null
+                      pStrike > 0.85 ? el("h2", { style: { fontSize: "76px", fontWeight: "900", color: "#D6BEFF", margin: "0" } }, "一眼锁死观众注意力") : null
                     );
                   });
                 })();

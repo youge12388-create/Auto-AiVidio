@@ -882,11 +882,13 @@ def _build_subtitle_renderer(cw: int, ch: int, meta: dict[str, Any], aesthetic: 
     sub_cfg = meta.get("subtitle") if isinstance(meta.get("subtitle"), dict) else {}
     raw_palette = meta.get("palette") if isinstance(meta.get("palette"), dict) else {}
     raw_ov = meta.get("theme_overrides") if isinstance(meta.get("theme_overrides"), dict) else {}
+    style_contract = meta.get("style_contract") if isinstance(meta.get("style_contract"), dict) else {}
     merged_pal = {**raw_ov, **raw_palette} if (raw_palette or raw_ov) else None
 
     style = str(
         sub_cfg.get("style")
         or meta.get("subtitle_style")
+        or style_contract.get("subtitle_style")
         or "capsule_dark"
     ).strip().lower()
 

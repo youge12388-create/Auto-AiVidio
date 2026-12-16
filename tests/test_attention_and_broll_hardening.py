@@ -403,38 +403,6 @@ class TestAttentionAndBrollHardening(unittest.TestCase):
             self.assertEqual(summary.get("s03"), ["clean_closeup"])
             self.assertEqual(summary.get("s04"), ["spotlight_crop"])
 
-    def test_vibe_voiceover_explainer_blocks_silent_zero_broll_without_waiver(self) -> None:
-        """防止借口用 Vibe 纯 3D 管线替配音解说长片绕过实拍空镜红线。"""
-        with tempfile.TemporaryDirectory(prefix="koubo_vibe_broll_gate_") as td:
-            proj = Path(td) / "vibe_explainer"
-            out_dir = proj / "output"
-            out_dir.mkdir(parents=True)
-            (out_dir / "preview_sheet.jpg").write_bytes(b"\xff\xd8\xff")
-            # 写一个 24 秒配音 WAV + minimal film.js（不带 brollWaiver）
-            sr = 16000
-            n = sr * 24
-            with wave.open(str(proj / "voice_master.wav"), "wb") as wf:
-                wf.setnchannels(1)
-                wf.setsampwidth(2)
-                wf.setframerate(sr)
-                wf.writeframes(np.zeros(n, dtype=np.int16).tobytes())
-            (proj / "subtitles.json").write_text(
-                json.dumps([{"start": 0.0, "end": 4.0, "text": "这是一条二十四秒的配音解说测试"}], ensure_ascii=False),
-                encoding="utf-8",
-            )
-            (proj / "film.js").write_text(
-                "window.VibeKit.defineFilm({ meta: { duration: 24, audioMode: 'voice' }, setup() {}, render() {} });\n",
-                encoding="utf-8",
-            )
-            r = subprocess.run(
-                [sys.executable, str(ROOT / "vibe.py"), "render", str(proj), "--approved"],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-            )
-            self.assertEqual(r.returncode, 2)
-            self.assertIn("[BROLL GATE BLOCKED]", r.stderr)
 
 
 if __name__ == "__main__":

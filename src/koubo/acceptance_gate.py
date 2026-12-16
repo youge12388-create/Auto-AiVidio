@@ -67,6 +67,24 @@ def _item(
     return out
 
 
+def _collect_meta_no_edit_scene_ids(storyboard: dict[str, Any]) -> set[str]:
+    """读取 meta.no_edit 中按 shot_id / scene_id / id 指定的留白幕号。"""
+    meta = storyboard.get("meta") if isinstance(storyboard.get("meta"), dict) else {}
+    raw = meta.get("no_edit")
+    ids: set[str] = set()
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, dict):
+                for key in ("shot_id", "scene_id", "id"):
+                    val = str(item.get(key) or "").strip()
+                    if val:
+                        ids.add(val)
+                        break
+            elif isinstance(item, str) and item.strip():
+                ids.add(item.strip())
+    return ids
+
+
 def _read_project_code_files(proj: Path, storyboard: dict[str, Any]) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
     """收集项目 JS/HTML 脚本与 CSS 样式文本（用于铁闸 1 静态扫雷）。"""
     js_files: list[tuple[str, str]] = []
@@ -403,9 +421,21 @@ def run_gate1_static_code_audit(proj: Path, storyboard: dict[str, Any]) -> dict[
     duration_est = float(meta.get("duration") or 0.0)
     if duration_est <= 0.0 and scenes:
         duration_est = max(float(sc.get("end", 0.0)) for sc in scenes)
+    meta_no_edit_ids = _collect_meta_no_edit_scene_ids(storyboard)
+    has_authored_content = any(
+        isinstance(sc, dict)
+        and not bool(sc.get("no_edit"))
+        and str(sc.get("id") or sc.get("renderer") or "").strip() not in meta_no_edit_ids
+        for sc in scenes
+    )
     enforce_comp_inc = (
         bool(meta.get("require_new_components"))
-        or (duration_est >= 25.0 and len(scenes) >= 4 and not bool(meta.get("skip_increment_check")))
+        or (
+            duration_est >= 25.0
+            and len(scenes) >= 4
+            and has_authored_content
+            and not bool(meta.get("skip_increment_check"))
+        )
     )
     declared_new_comps = meta.get("new_components") if isinstance(meta.get("new_components"), list) else []
     all_js_blob = "\n".join(_strip_js_comments(raw) for _fn, raw in js_files)
@@ -481,9 +511,14 @@ def run_gate1_static_code_audit(proj: Path, storyboard: dict[str, Any]) -> dict[
 # =============================================================================
 # 铁闸 2（DOM 布局体检） + 铁闸 3（连续运动法医体检）
 # =============================================================================
-def _build_scene_probe_times(scenes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _build_scene_probe_times(
+    scenes: list[dict[str, Any]],
+    *,
+    no_edit_ids: set[str] | None = None,
+) -> list[dict[str, Any]]:
     """为每幕选取 OPEN / ACTION / HOLD / LATE 四个 DOM 体检时刻。"""
     probes: list[dict[str, Any]] = []
+    meta_no_edit_ids = no_edit_ids or set()
     for idx, sc in enumerate(scenes):
         st = float(sc.get("start", 0.0))
         ed = float(sc.get("end", st + 1.0))
@@ -509,7 +544,7 @@ def _build_scene_probe_times(scenes: list[dict[str, Any]]) -> list[dict[str, Any
                 "scene_id": sid,
                 "phase": phase,
                 "t": round(max(st, min(ed - 0.02, t)), 3),
-                "no_edit": bool(sc.get("no_edit", False)),
+                "no_edit": bool(sc.get("no_edit", False)) or sid in meta_no_edit_ids,
                 "is_real_ui_overview": bool(sc.get("is_real_ui_overview", False)),
                 "is_minimal_quote": bool(sc.get("is_minimal_quote", False)),
             })
@@ -706,13 +741,24 @@ def _detect_unmagnified_blue_spotlight_frame(bgr: np.ndarray) -> dict[str, Any]:
     return {"flagged": False, "reason": ""}
 
 
+_PAYOFF_UNITS = r"倍|%|％|分|回|次|点|万|亿|年|元|美元|小时|天|x|×"
 _PAYOFF_TOKEN_RE = re.compile(
-    r"(?:\d+(?:\.\d+)?\s*(?:倍|%|分|回|次|点|万|亿|x|×)"
-    r"|(?:二十|十五|十二|十|三|四|两|一)[倍回档项]"
-    r"|(?:DeepSeek|Kimi|GLM|MiniMax|Opus|GPT|WorkBuddy)[A-Za-z0-9\.\-\s]{0,14}"
-    r"|全场第一|高倍率|地板档|消耗列表)",
+    rf"(?:\d+(?:\.\d+)?\s*(?:{_PAYOFF_UNITS})"
+    rf"|[零〇一二两三四五六七八九十百千万亿]+(?:{_PAYOFF_UNITS})"
+    r"|对比|相比|比起|相当于|等于|恰恰相反|相反|反而|然而|但是|可是|却|不如|差距|差了|翻了?|超过"
+    r"|腰斩|暴涨|暴跌|涨了|跌了|省下|更贵|更便宜|最高|最低|冠军|榜首|垫底|第一)",
     re.IGNORECASE,
 )
+_PAYOFF_CONTRAST_RE = re.compile(
+    r"对比|相比|比起|相当于|等于|恰恰相反|相反|反而|然而|但是|可是|却|不如|差距|差了|翻了?|超过"
+    r"|腰斩|暴涨|暴跌|涨了|跌了|只要|仅需|只贵|只花|省下|更贵|更便宜|最高|最低|冠军|榜首|垫底|第一"
+    r"|够.{0,6}(?:跑|用|买|换)|倍|回|次|%|％|x|×",
+    re.IGNORECASE,
+)
+
+
+def _looks_like_payoff_contrast(text: str) -> bool:
+    return bool(_PAYOFF_CONTRAST_RE.search(str(text or "")))
 
 
 def _extract_expected_numeric_tokens(text: str) -> list[str]:
@@ -761,7 +807,7 @@ def _build_payoff_probe_points(
             "label": str(item.get("label") or item.get("at_word") or txt[:18]).strip(),
             "spoken": txt,
             "expected_tokens": exp_toks,
-            "check_void": bool(item.get("check_void")) or any(k in txt for k in ("回", "次", "对比", "二十倍", "20倍")),
+            "check_void": bool(item.get("check_void")) or _looks_like_payoff_contrast(txt),
             "source": "manifest",
         })
 
@@ -791,7 +837,7 @@ def _build_payoff_probe_points(
                     "label": m.group(0).strip()[:18],
                     "spoken": txt,
                     "expected_tokens": nums[:2],
-                    "check_void": any(k in txt for k in ("二十回", "十五回", "20回", "15回", "对比", "差了二十倍")),
+                    "check_void": _looks_like_payoff_contrast(txt),
                     "source": "auto_subtitle",
                 })
 
@@ -849,76 +895,6 @@ def _render_payoff_audit_sheet(
     img_pil.save(str(out_path), quality=88)
 
 
-def audit_rendered_video_payoff(
-    video_path: str | Path,
-    *,
-    payoff_points: list[dict[str, Any]],
-    out_sheet_path: str | Path | None = None,
-    title: str = "成片关键台词秒级实帧验货单（360px 手机竖屏实测）",
-) -> dict[str, Any]:
-    """对任意已渲染 MP4 执行关键台词秒级实帧验货，检出空黑干等、未放大细蓝框并产出手机宽度验货拼图。"""
-    vp = Path(video_path).resolve()
-    cap = cv2.VideoCapture(str(vp))
-    if not cap.isOpened():
-        raise FileNotFoundError(f"无法打开待验视频: {vp}")
-    fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
-    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-    dur = total_frames / max(1.0, fps)
-
-    tiles: list[dict[str, Any]] = []
-    findings: list[dict[str, Any]] = []
-    try:
-        for pt in payoff_points:
-            t_sec = max(0.0, min(dur - 0.05, float(pt.get("t", 0.0))))
-            cap.set(cv2.CAP_PROP_POS_MSEC, t_sec * 1000.0)
-            ok, frame = cap.read()
-            if not ok or frame is None:
-                continue
-            reasons: list[str] = []
-            void_info = _analyze_frame_lower_void(frame)
-            if bool(pt.get("check_void", True)) and void_info["is_void"]:
-                reasons.append(f"下半屏空黑干等(黑区{void_info['dark_ratio']:.0%})")
-            blue_info = _detect_unmagnified_blue_spotlight_frame(frame)
-            if blue_info["flagged"]:
-                reasons.append(blue_info["reason"])
-            manual_flag = str(pt.get("known_issue") or "").strip()
-            if manual_flag:
-                reasons.append(manual_flag)
-            status = "fail" if reasons else "pass"
-            note = "；".join(reasons) if reasons else "画面饱满清晰，无空黑或未放大细框"
-            tiles.append({
-                "t": t_sec,
-                "label": str(pt.get("label") or ""),
-                "spoken": str(pt.get("spoken") or pt.get("label") or ""),
-                "status": status,
-                "note": note,
-                "bgr": frame,
-            })
-            findings.append({
-                "t": round(t_sec, 2),
-                "spoken": str(pt.get("spoken") or ""),
-                "status": status,
-                "reasons": reasons,
-                "void_info": void_info,
-                "blue_box_info": blue_info,
-            })
-    finally:
-        cap.release()
-
-    sheet_out = Path(out_sheet_path).resolve() if out_sheet_path else None
-    if sheet_out and tiles:
-        _render_payoff_audit_sheet(sheet_out, tiles, title=title)
-
-    fail_items = [f for f in findings if f["status"] == "fail"]
-    return {
-        "video": str(vp),
-        "duration": round(dur, 2),
-        "checked_points": len(findings),
-        "fail_count": len(fail_items),
-        "status": "fail" if fail_items else "pass",
-        "sheet_path": str(sheet_out) if (sheet_out and sheet_out.is_file()) else "",
-        "findings": findings,
-    }
 
 
 def _render_mobile_thumb_sheet(
@@ -1009,7 +985,8 @@ def run_gates_2_and_3_runtime_audit(
     css_texts = [p.read_text(encoding="utf-8", errors="replace") for p in css_paths]
     js_texts = [p.read_text(encoding="utf-8", errors="replace") for p in js_paths]
 
-    dom_probes = _build_scene_probe_times(scenes)
+    meta_no_edit_ids = _collect_meta_no_edit_scene_ids(storyboard)
+    dom_probes = _build_scene_probe_times(scenes, no_edit_ids=meta_no_edit_ids)
     dom_results: list[dict[str, Any]] = []
 
     use_existing_video = video_path is not None and video_path.is_file()
@@ -1382,14 +1359,70 @@ def run_gates_2_and_3_runtime_audit(
     dt_step = (sample_times[1] - sample_times[0]) if len(sample_times) >= 2 else (1.0 / max(1.0, eff_fps))
     dt_step = max(0.05, dt_step)
 
+    from .media import AMBIENT_LAYOUTS
+
+    _video_exts = (".mp4", ".mov", ".mkv", ".webm")
+    media_clips_cfg = [c for c in (storyboard.get("media_clips") or []) if isinstance(c, dict)]
+    person_cfg = sorted(
+        [p for p in (storyboard.get("person") or []) if isinstance(p, dict) and p.get("t") is not None],
+        key=lambda x: float(x.get("t", 0.0)),
+    )
+    meta_cfg = storyboard.get("meta") if isinstance(storyboard.get("meta"), dict) else {}
+
+    def _union_overlap(intervals: list[tuple[float, float]], st_t: float, ed_t: float) -> float:
+        clipped = sorted((max(st_t, a), min(ed_t, b)) for a, b in intervals if min(ed_t, b) > max(st_t, a))
+        if not clipped:
+            return 0.0
+        merged: list[list[float]] = []
+        for a, b in clipped:
+            if merged and a <= merged[-1][1] + 1e-4:
+                merged[-1][1] = max(merged[-1][1], b)
+            else:
+                merged.append([a, b])
+        return sum(b - a for a, b in merged)
+
+    def _scene_real_dynamic(sc: dict[str, Any], st_t: float, ed_t: float) -> bool:
+        sc_dur = max(0.1, ed_t - st_t)
+        vid_intervals: list[tuple[float, float]] = []
+        for mc in media_clips_cfg:
+            layout = str(mc.get("layout", "auto")).strip().lower()
+            if layout in AMBIENT_LAYOUTS:
+                continue
+            src = str(mc.get("src") or "").strip().lower()
+            if not src.endswith(_video_exts):
+                continue
+            try:
+                c_st = float(mc.get("start", 0.0))
+                c_ed = float(mc.get("end", c_st))
+            except (TypeError, ValueError):
+                continue
+            if c_ed > c_st:
+                vid_intervals.append((c_st, c_ed))
+        if _union_overlap(vid_intervals, st_t, ed_t) >= 0.60 * sc_dur:
+            return True
+        if bool(meta_cfg.get("no_presenter")) or not person_cfg:
+            return False
+        person_intervals: list[tuple[float, float]] = []
+        for i, kf in enumerate(person_cfg):
+            mode = str(kf.get("mode", "full")).strip().lower()
+            if mode not in ("full", "panel"):
+                continue
+            t0 = max(0.0, float(kf.get("t", 0.0)))
+            t1 = float(person_cfg[i + 1].get("t", duration)) if i + 1 < len(person_cfg) else duration
+            if t1 > t0 + 0.05:
+                person_intervals.append((t0, t1))
+        return _union_overlap(person_intervals, st_t, ed_t) >= 0.60 * sc_dur
+
     for idx, sc in enumerate(scenes):
         st = float(sc.get("start", 0.0))
         ed = float(sc.get("end", st + 1.0))
         dur = max(0.1, ed - st)
         sid = str(sc.get("id") or sc.get("renderer") or f"s{idx + 1:02d}")
-        is_no_edit = bool(sc.get("no_edit", False))
+        sid_meta = str(sc.get("id") or sc.get("renderer") or f"s{idx + 1:02d}").strip()
+        is_no_edit = bool(sc.get("no_edit", False)) or sid_meta in meta_no_edit_ids
         is_montage = bool(sc.get("montage", False))
-        is_continuous = bool(sc.get("is_continuous_3d", False) or sc.get("is_real_video", False))
+        is_real_dynamic = _scene_real_dynamic(sc, st, ed)
+        is_continuous = bool(sc.get("is_continuous_3d", False) or sc.get("is_real_video", False) or is_real_dynamic)
         cm = sc.get("camera_motion")
         cm_kind = str(cm.get("kind") if isinstance(cm, dict) else (cm or "")).strip().lower()
         has_directed_cam = (
@@ -1452,7 +1485,7 @@ def run_gates_2_and_3_runtime_audit(
                 cur_run = 0
         longest_hold_sec = best_run * dt_step
 
-        if not is_no_edit and dur >= 1.8 and max_d < 0.005:
+        if not is_no_edit and not is_real_dynamic and dur >= 1.8 and max_d < 0.005:
             dead_ppt_scenes.append(f"{sid}(全幕最大变化仅 {max_d:.2%})")
             viols.append("dead_ppt")
         elif not is_continuous and not is_montage and dur >= 2.2 and longest_hold_sec < 0.48:
@@ -1465,6 +1498,7 @@ def run_gates_2_and_3_runtime_audit(
             "scene_id": sid,
             "max_diff": round(max_d, 4),
             "longest_hold_sec": round(longest_hold_sec, 2),
+            "real_dynamic_scene": is_real_dynamic,
             "violations": viols,
         })
 
@@ -1473,7 +1507,12 @@ def run_gates_2_and_3_runtime_audit(
     opening_peak = max(opening_diffs) if opening_diffs else 0.0
 
     # 全局最长无变化死拖段（排除 no_edit 区间）
-    no_edit_ranges = [(float(sc.get("start", 0.0)), float(sc.get("end", 0.0))) for sc in scenes if sc.get("no_edit")]
+    no_edit_ranges = [
+        (float(sc.get("start", 0.0)), float(sc.get("end", 0.0)))
+        for sc in scenes
+        if sc.get("no_edit")
+        or str(sc.get("id") or sc.get("renderer") or "").strip() in meta_no_edit_ids
+    ]
     longest_dead_sec = 0.0
     dead_run = 0
     for i in range(1, len(sample_times)):
@@ -1698,12 +1737,18 @@ def run_acceptance_gate(
     fail_count = sum(1 for c in all_checks if c["severity"] == "fail")
     warn_count = sum(1 for c in all_checks if c["severity"] == "warn")
     status = "pass" if fail_count == 0 else "fail"
+    from .qa import compute_audio_hash, compute_visual_hash
+
+    visual_hash = compute_visual_hash(proj, storyboard)
+    audio_hash = compute_audio_hash(storyboard)
 
     report = {
         "project": proj.name,
         "project_dir": str(proj),
         "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "status": status,
+        "visual_hash": visual_hash,
+        "audio_hash": audio_hash,
         "fail_count": fail_count,
         "warn_count": warn_count,
         "gates": {

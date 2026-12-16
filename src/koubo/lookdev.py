@@ -83,23 +83,54 @@ def _extract_image_color_stats(img_bgr: np.ndarray, k: int = 4) -> dict[str, Any
     }
 
 
+def _project_no_presenter(proj: Path) -> bool:
+    """从 probe.json / tts_timing.json / storyboard.json 读取纯配音无出镜标记。"""
+    for name in ("probe.json", "tts_timing.json"):
+        fp = proj / name
+        if not fp.is_file():
+            continue
+        try:
+            data = json.loads(fp.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("no_presenter") is True:
+                return True
+        except Exception:
+            pass
+    sb_fp = proj / "storyboard.json"
+    if sb_fp.is_file():
+        try:
+            sb = json.loads(sb_fp.read_text(encoding="utf-8"))
+            if isinstance(sb, dict):
+                if sb.get("no_presenter") is True:
+                    return True
+                if isinstance(sb.get("meta"), dict) and sb["meta"].get("no_presenter") is True:
+                    return True
+        except Exception:
+            pass
+    return False
+
+
 def extract_material_palette(project_dir: str | Path) -> dict[str, Any]:
     """扫描项目真实出镜帧、实拍素材与口播字幕，输出供 AI 美术指导参考的真实素材色温档案。"""
     proj = Path(project_dir).resolve()
     out_dir = proj / "output" / "lookdev"
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    no_presenter = _project_no_presenter(proj)
     presenter_stats: dict[str, Any] | None = None
-    frame_mid = proj / "frame_mid.jpg"
-    cut_mp4 = proj / "cut.mp4"
-    if frame_mid.is_file():
-        img = _imread_unicode(frame_mid)
-        if img is not None:
-            presenter_stats = {"source": frame_mid.name, **_extract_image_color_stats(img)}
-    elif cut_mp4.is_file():
-        img = _sample_video_mid_frame(cut_mp4)
-        if img is not None:
-            presenter_stats = {"source": cut_mp4.name, **_extract_image_color_stats(img)}
+    presenter_note = ""
+    if no_presenter:
+        presenter_note = "纯配音无出镜，以真实视觉素材与设计合同定调"
+    else:
+        frame_mid = proj / "frame_mid.jpg"
+        cut_mp4 = proj / "cut.mp4"
+        if frame_mid.is_file():
+            img = _imread_unicode(frame_mid)
+            if img is not None:
+                presenter_stats = {"source": frame_mid.name, **_extract_image_color_stats(img)}
+        elif cut_mp4.is_file():
+            img = _sample_video_mid_frame(cut_mp4)
+            if img is not None:
+                presenter_stats = {"source": cut_mp4.name, **_extract_image_color_stats(img)}
 
     asset_samples: list[dict[str, Any]] = []
     assets_root = proj / "assets"
@@ -138,15 +169,22 @@ def extract_material_palette(project_dir: str | Path) -> dict[str, Any]:
         except Exception:
             pass
 
+    guidance_prefix = (
+        f"{presenter_note}，请基于真实口播语境与实拍素材主色，"
+        if presenter_note
+        else "请基于上述真实口播语境、出镜画面色温与实拍素材主色，"
+    )
     report = {
         "project": proj.name,
         "mode": "free_canvas",
         "presenter_color_profile": presenter_stats,
+        "presenter_color_profile_note": presenter_note,
         "material_samples": asset_samples,
         "opening_copy_lines": subtitles_preview,
         "art_direction_guidance": (
-            "严禁套用任何固定预设模板或默认皮肤色板。请基于上述真实口播语境、出镜画面色温与实拍素材主色，"
-            "原创设计 2-3 套风格鲜明的概念画面 HTML（如 lookdev_concepts/dir_a.html, dir_b.html），"
+            "严禁套用任何固定预设模板或默认皮肤色板。"
+            + guidance_prefix
+            + "原创设计 2-3 套风格鲜明的概念画面 HTML（如 lookdev_concepts/dir_a.html, dir_b.html），"
             "随后运行 render_concept_previews 生成 output/style_preview.jpg 交用户拍板。"
         ),
     }

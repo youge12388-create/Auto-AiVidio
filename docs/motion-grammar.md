@@ -18,7 +18,7 @@
    - 可选 `KouboCanvas.defineOverlay(ctx => ...)` 绘制自由前景装饰；
    - 可选 `KouboCanvas.setFrameRenderer((t, ctx) => ...)` 彻底接管整片逐帧渲染。
 2. **单幕独立 HTML 自由页面**：在 `storyboard.json` 的某幕写 `"html": "scenes/s03_arch.html"`（或内联 `"html_code"`），该页面暴露 `window.renderAt(localT, globalT, scene, ctx)` 或 `window.renderScene(ctx)` 即可 100% 独立样式锁帧渲染。
-3. **多源视觉混排**：结合高清自有实拍 `media_clips`（通过 `ctx.mediaBox` 精确避让与前景标注）、文生图定制视觉图、Lottie（`ctx.lottie(...)` / `scene.lottie_overlays`）、Manim 与 Cloud3D 光追镜头。
+3. **多源视觉混排**：结合高清自有实拍 `media_clips`（通过 `ctx.mediaBox` 精确避让与前景标注）、文生图定制视觉图、独立 HTML/Canvas/WebGL 场景页与外部生成的 Manim 等动态素材。
 
 ## 2. 确定性物理与缓动铁律
 
@@ -28,8 +28,8 @@
 ## 3. 转场与相机运镜语法
 
 - 换镜 **87%–95% 使用硬切**；大章节或强空间反转可使用 `scene.enter_transition`（`fade` / `radial_wipe` / `curtain_up` / `camera_pan` / `shared_zoom`）；
-- 舞台级柔和推拉支持 `scene.camera_motion`（`push_in` / `pull_out` / `settle_push` / `macro_focus`）；
-- 需要突然平移放大聚焦画面局部细节（小字、按钮、代码行）时，在 `storyboard.camera_track` 或 `scene.focus_zooms` 配置字幕前焦点急推（`src/koubo/camera.py`）。
+- 舞台级 `scene.camera_motion` 默认 `"none"` 稳态；确需观察具体细节时使用聚焦式 `{"kind": "directed", "stops": [...]}`（只在 `moveDur` 内干脆到位，停稳后纹丝不动），严禁无观察目标的整屏慢推与无聚焦点的盲目推拉；
+- 需要字幕前焦点急推/链式漫游（小字、按钮、代码行、柱图细节）时，在 `storyboard.camera_track` 或 `scene.focus_zooms` 配置（`src/koubo/camera.py`，输出 `at` / `in_s` / `t_in_end` / `t_hold_end` / `t_out_end` / `tx` / `ty` / `ax` / `ay`）。
 
 ## 4. 层级与透明叠合契约
 

@@ -3,7 +3,7 @@
 > **定位**：指导从口播稿/字幕（`subtitles.json`）或纯音乐节拍（`timeline.json`）到高完播率成片分镜（`storyboard.json` / `film.js`）的叙事编排、视觉留存与声画同步逻辑。
 > **必须联动阅读**：口播剪辑决策、词锚点时机与 27 类语义手法映射见 [`skills/editing-craft/SKILL.md`](../skills/editing-craft/SKILL.md)；原创电影级与平面视觉审美指导见 [`docs/aesthetic-bible.md`](aesthetic-bible.md)；自由画布动效与镜头语法见 [`docs/motion-grammar.md`](motion-grammar.md)；峰值对齐与微音效克制细则见 [`skills/sound/SKILL.md`](../skills/sound/SKILL.md)；**专业视觉黑话词典（264 条动效/运镜/布光/画风 + 48 套影像史流派）用 `make_video.py lexicon` 检索，声画同步导演画面稿工作流见 `make_video.py script init/validate/compile` + `output/speech_skeleton.json` 语音骨架**。
 >
-> **§二 的“原语路由表”为旧固定模板架构遗留参考，现引擎已零模板化**：自由画布下画面实现 100% 由 AI 按《声画同步导演画面稿》从零原创（原生 HTML/CSS/SVG/Canvas/Three.js/Lottie/Manim/文生图/Cloud3D），下表中的旧原语名仅作叙事语义的参考性构图提示，不得当作固定组件套用。
+> **零模板自由画布实现路径**：画面实现 100% 由 AI 按《声画同步导演画面稿》在 `scenes.js`（原生 HTML/CSS/SVG/Canvas/WebGL 或独立 HTML 场景页）从零原创；实存运行时 API 一律以 `templates/canvas_kit.js` 与 `skills/visual-attention/references/canvas-api.md` 为准，不套用固定模板或旧模板 ID。
 
 ---
 
@@ -23,8 +23,8 @@
 
 ### 1. 黄金 0–3 秒三段式强钩子（Hook Engineering）
 - **开头直入正文**：严禁加独立封面片头、静音字卡、空白等待或慢吞吞自我介绍（封面单独导出，不进时间线）！0–3 秒必须完成 **“感官冲击 → 反常识/痛点揭秘 → 利他承诺”** 三拍动作：
-  - **战绩/数字型**：`0.0–1.1s` 极速数字滚停（`easeOutQuart`）→ `1.2–2.8s` `kinetic_stamp_pop` 语素盖章砸屏 → `3.3s` 标题左让 + 实体证据卡飞入；
-  - **体量/热点型**：`0.0–1.5s` `parallax_wall_hero` 双向视差贴片墙或极速 4–5 镜预告闪切 → 镜头直推进入第一条核心内容；
+  - **战绩/数字型**：`0.0–1.1s` 极速数字滚停（`easeOutQuart`）→ `1.2–2.8s` 中心大字卡词盖章落定（`ctx.cueRaw(..., { finishAt: true })` + `KC.settle`）→ `3.3s` 标题左让 + 实体证据卡飞入；
+  - **体量/热点型**：`0.0–1.5s` `scenes.js` 分层双向视差贴片墙或极速 4–5 镜预告闪切 → 镜头直推进入第一条核心内容；
   - **第一视角共鸣型**：用真实高频场景交互（打字候选、通知刷屏、传统工作流痛点）在 0.5 秒内唤起肌肉记忆，紧接一键解药反转。
 - 声音配合：`0ms` 零前导空白推入轻柔立体声开屏 Swell（`bgm_fade_in_sec: 0.15`）+ 紧实人声立即进场。
 
@@ -41,20 +41,20 @@
 - 翻转优先用 `curtain_up`（明暗幕布抽离）、`radial_wipe`（原点圆形擦除）或 1.1s `chapter_bumper` 衔接，前置 **`0.45–0.60s` 干净气口让 BGM 自然顶起**，让黑白转换丝滑无突兀。
 
 ### 4. 中段留存钩子与开放式闭环结尾（Retention & Conversion）
-- **中段防跳出**：在 30–90 秒注意力低谷前穿插高频交互感句式——① **眼位锁死快速蒙太奇（Eyeline Match-Cut）**（多媒介 `0.20–0.30s` 快切但核心词锁死屏幕同一点）；② **A/B 互动发问**（双屏对比停顿 1.5s 再砸落答案）；③ **双卡不对称焦点形变（`asymmetric_focus_morph`）**同屏切换主角。
+- **中段防跳出**：在 30–90 秒注意力低谷前穿插高频交互感句式——① **眼位锁死快速蒙太奇（Eyeline Match-Cut）**（多媒介 `0.20–0.30s` 快切但核心词锁死屏幕同一点）；② **A/B 互动发问**（双屏对比停顿 1.5s 再砸落答案）；③ **双卡不对称焦点切换**（`scenes.js` 自绘同屏双栏按词切换主角）。
 - **双信任锚点**：把“AI 做得假”的疑虑转化为信任溢价——① 资讯与数据一律附左下角灰色 **`source_note` 来源标注**；② 在压暗播放中的实拍视频之上叠半透明“活图表”或真实代码/工作台窗口。
 - **高转化收尾（绝不戛然而止）**：采用 **首尾呼应复盘**（拉回开场贴片墙/九宫格总结）或 **开放闭环预告**（下一期直观演示/开源进度槽），把最后 5 秒变成收藏与关注转化高地。
 
 ### 5. 破立反差三段式（Setup → Strike → Punchline）
 - 遇到“以前以为 vs 真实情况”的反转逻辑，禁止平铺文字对比：
-  - 路线 A（经典破立）：`myth_buster` 亮痛点（`setup_at`）→ 否定瞬间红线划除 + 印章（`strike_at`）→ 弹出结论横幅（`punch_at`）；
-  - 路线 B（高级 3D 翻转）：`card_flip_reveal` 正面炭黑写误区 + 破框 `×` → 400ms 真 3D 翻转至背面**活体实拍视频/动态组件** + 破框 `✓` → 主卡放大接管下一幕（`zoom_handoff`）。
+  - 路线 A（经典破立）：`scenes.js` 先立旧结论痛点 → `ctx.cueRaw` 卡词触发 `ctx.strikeFlip` 红线划除/盖章 → 结论横幅落稳；
+  - 路线 B（高级 3D 翻转）：`ctx.strikeFlip({ mode: "flip3d" })` 正面炭黑写误区 + 破框 `×` → 400ms 真 3D 翻转至背面**活体实拍视频/动态组件** + 破框 `✓` → 主卡放大接管下一幕。
 
 ### 6. 克制画框语义路由与素材精度铁律（Show, Don't Tell + Zero Low-Res Fullbleed）
 - **整屏“意思到了就行”，叠层“必须精确”**：整屏空镜 39%–41% 用泛指场景即可（点名人物/产品/新闻才按名找本尊），但叠上去的字/数字/图表/引文须 100% 精准对应口播原话；底部字幕负责逐字原话，主画面提炼结构，绝不抄字幕进大框。
 - **反平台限流与截图洁癖**：外部他人视频只做极短引用（防止占比接近 ~1/3 被判搬运限流），讲别人案例优先用舞台原语结构化重绘；截图/看板上露出的数字须与口播严格一致（对不上就裁掉/打码/说明），陌生人头像昵称与私人数据一律打码，定视频裁剪入出点前必须抽帧验画面。
 - 四类素材全部走 **分辨率感知自适应画框（默认 `layout: "auto"`、`frame: "auto"`，硬放大上限 `≤ 1.25×`）**：
-  - **自有录屏 / 实拍（Own）**：优先 `framed_left` / `framed_center`（面积 `24%–46%`）+ `monitor` / `saas_window` 框，配合 `layer: "media_sandwich"` 与 `framed_media_callout` 在框外排版标题、KPI 与批注气泡，或在框内上沿排布自动居中重排胶囊；
+  - **自有录屏 / 实拍（Own）**：优先 `media_clips(layout="auto")`（面积 `24%–46%`）+ `monitor` / `saas_window` 框，配合 `layer: "media_sandwich"` 与 `stage_fg` 前景层在框外按 `ctx.mediaBox` 排版标题、KPI 与批注气泡，或在框内上沿排布胶囊；
   - **普通摄影 / 新闻图（Photo）**：走 `framed_center`（`mat` / `glass` 框）或 `editorial_float`（`polaroid` 拍立得插卡），画框内亚像素推镜默认 `0.8%/s`（含推镜放大仍 `≤ 1.25×`）；
   - **竖屏录屏 / 竖图（Portrait `ar < 0.9`）**：自动路由至 `device_phone`（严禁左右模糊拉边充数）；
   - **真实网页证据（Receipts）**：`capture` 2× DPI 截取后装入 `browser` 框（全片 `≤ 22%`，上限 `35%`，左下角附 `source_note`）；
@@ -77,24 +77,24 @@
 
 ---
 
-## 二、 叙事语义 → 核心原语路由表（新语法原语 + 既有主力原语）
+## 二、 叙事语义 → 自由画布实现路径（零模板）
 
-> 全仓内置全量原语清单与精确字段请随时运行 `make_video.py catalog --count` 与 `make_video.py catalog --schema <id1,id2>` 查询；所有新原语均支持 `light` / `dark` 双极性及 10 套主题自动换肤。
+> 当前引擎无固定模板表：所有画面都在 `scenes.js` 里用 `templates/canvas_kit.js` 实存 API 从零搭建，或通过 `storyboard.json` 的 `media_clips` / `person` / `camera_track` / `focus_zooms` / `enter_transition` 调度真实素材与相机。实存 API 与签名只查 `skills/visual-attention/references/canvas-api.md` 与 `templates/canvas_kit.js`。
 
-| 文案语义场景 | 首选原语 (`template`) | 典型变体 / 模式 | 自动配对 SFX 配方（X5） |
+| 文案语义场景 | 自由画布构图思路 | 实存能力落点（`scenes.js` / 舞台） | 声音配合 |
 | :--- | :--- | :--- | :--- |
-| **开场强钩子 / 反常识金句砸屏** | `kinetic_stamp_pop` | `stamp` / `blur_focus` / `mask_up`（可选 `counter` + 低明度 `bg_strip`） | `kinetic_char_pop_burst` + `counter_roll_ticks` |
-| **体量冲击开场 / 作品墙 + 战绩 KPI 卡** | `parallax_wall_hero` | `marquee` / `grid_drift` + `shift` 左让 + 微倾 `kpi_card` | `hook_bg_drift_reveal` + `kinetic_char_pop_burst` |
-| **克制画框实拍/流动视频 + 框内胶囊或框外排版** | `framed_media_callout`（配 `layer: "media_sandwich"`） | `pills_inside` / `outer_editorial` / `monitor_split` / `ratio_bar` | `framed_media_glide` + `micro_tick` + `bubble_soft` |
-| **误区文字 → 真相画面 3D 双面翻牌反转** | `card_flip_reveal` | `pair` / `single` / `triple` + 破框角标 + `zoom_handoff` | `card_flip_3d_compound` |
-| **架构分层 / 渲染管线 3D 轴测叠层** | `card_stack_3d` | `isometric` / `exploded_side` + 磨砂顶板透视 | `card_3d_lift_stack` |
-| **历史时间线 / 节点关系树 / 资金流 / 路径对比** | `timeline_graph_flow` | `rail` / `atlas` / `tree` / `flow` / `path_compare` + 跟随镜头 | `timeline_node_cascade` |
-| **双方案 / 双模型同屏动态焦点切换对比** | `asymmetric_focus_morph` | `duo` / `trio`（`63% ↔ 26%` 平滑伸缩） | `framed_media_glide`（低增益） |
-| **大章节明暗翻转 / 多皮肤热切换** | 任意原语 + `enter_transition` / `chapter_bumper` | `radial_wipe`（原点径向擦除）/ `curtain_up`（幕布上滑） | `section_riser_hit` / `news_pause_stinger` |
-| **痛点划除三段式反转** | `myth_buster` | `setup_at` → `strike_at` → `punch_at` | `pop_card` → `strike_slash` → `highlight_chime` |
-| **真人露脸呼出 / 结尾 CTA** | `person_callout` + `person(layout="card")` | 配合重音词微推镜（Punch Zoom） | `framed_media_glide`（克制） |
-| **浏览器自动化 / 社媒互动 / 扫描入表** | `browser_agent` / `social_feed_sim` / `radar_to_sheet` | 拟真界面交互与光标点击 | `ui_click` + `scan_ping` |
-| **效率赛跑 / 量化大数 / 多原则拆解** | `speed_race` / `counter_equation` / `split_showcase` | 数据可视化与节奏对照 | `counter_roll_ticks` + `highlight_chime` |
-| **WebGL 3D 空间奇观（口播内嵌）** | `ar_spatial_orbit_3d` / `bento_glass_stack_3d` / `spatial_carousel_deck_3d` | 60fps / AR 景深夹心（位于 `templates/koubo_3d.js`） | 随段落节奏自动匹配 |
+| **开场强钩子 / 反常识金句砸屏** | 首帧即出现单一中心大字或数字，提前起跑、卡词落定后停稳阅读 | `ctx.el` + `KC.settle` + `ctx.cueRaw(..., { finishAt: true })`；`camera_motion` 默认 `"none"` | 显式 `sfx_cues` 或画后 Sound Skill 精修 |
+| **体量冲击开场 / 作品墙 + 战绩 KPI** | 真实作品墙或实拍贴片 + 中心 KPI 大数字，锁定单一焦点后停稳 | `media_clips` + `scenes.js` 自绘 KPI 层 | 由 `audio.RECIPES` / 显式 cue 配对 |
+| **克制画框实拍/流动视频 + 框内胶囊或框外排版** | 实拍进 `media_sandwich` 画框，`stage_fg` 前景按 `ctx.mediaBox` 精确避让排版 | `media_clips` + `scene.layer: "media_sandwich"` + `ctx.mediaBox` | 峰值对齐短音效，切回主讲默认留白 |
+| **误区文字 → 真相画面反转** | 痛点旧项被红线划穿或 3D 双面翻牌，真相当场立住 | `ctx.strikeFlip({ mode: "strike" / "flip3d", progress })` | 划穿瞬间峰值对齐 `strike_slash` / `soft_thud` |
+| **架构分层 / 渲染管线轴测叠层** | 自由 CSS 3D / SVG 轴测分层，逐层按词揭示 | `ctx.el` / `ctx.svg` + `ctx.cueRaw` 分步进度 | 按揭示节点显式编排轻音效 |
+| **历史时间线 / 节点关系树 / 资金流 / 路径对比** | 超画幅连续空间，相机按观察目标平移或聚焦 | `ctx.el` / `ctx.svg` + `ctx.directedCamera`（聚焦停稳）或 `camera_track` | 节点到点短音效，避免全程铺满 |
+| **双方案 / 双模型同屏动态焦点切换对比** | 同屏双栏比例切换或焦点交替，单帧只留一个高亮主角 | `scenes.js` 自绘布局 + `ctx.directedCamera` / `ctx.cueRaw` | 切换点轻提示，禁用连续重复缩放 |
+| **大章节明暗翻转 / 章节切换** | 明暗极性硬切或径向擦除，给清晰翻章信号 | `enter_transition`（`radial_wipe` / `curtain_up`）+ `scenes.js` 换色 | 气口处章节引导音 |
+| **痛点划除三段式反转** | 建立 → 红线划除/盖章 → 结论横幅依次落稳 | `ctx.strikeFlip` + `ctx.cueRaw` 分拍 | `strike_slash` / `highlight_chime` 峰值对齐 |
+| **真人露脸呼出 / 结尾 CTA** | 切回 `person(mode="full")` 或左侧主讲舱，重音词克制微推 | `person[]` 关键帧（`full` / `panel` / `pip` / `hidden`） | 切回主讲默认不加音效 |
+| **浏览器自动化 / 社媒互动 / 扫描入表** | 真界面截图/录屏走横屏六招聚焦，光标动作与口播同拍 | `ctx.uiSliceRelay` / `ctx.cursorFocusZoom` / `ctx.uiCleanCloseup` | `ui_click` / `scan_ping` 等克制提示 |
+| **效率赛跑 / 量化大数 / 多原则拆解** | 数字在语义锚点滚停到终值，配柱图/进度对比 | `ctx.el` + `ctx.cueRaw` + `ctx.chartTrackTour` | `highlight_chime` 等点睛音效 |
+| **WebGL / 3D 空间演示** | 用 `scenes.js` 原生 Canvas/WebGL/Three.js 自建空间或 SVG 透视层，外部渲染素材按 `media_clips` 接入 | `scenes.js` 原生绘制 + `ctx.directedCamera`；无固定 3D 模板 | 按段落显式编排，留足停稳阅读窗 |
 
-> **本地交互式预览**：口播舞台可启动 `make_video.py studio projects/<name>` 实时微调；6 大经典 3D/聚合组件可打开 `templates/showcase_3d.html` 预览。
+> **本地预览与交付**：不做旧版交互式舞台预览；用 `make_video.py sheet` / `preflight` / `accept` / `sound preview` 检查接触表、手机缩略图、关键点验货单与局部带声小样；需要剪映二次精修时用 `make_video.py draft` 导出多轨草稿。

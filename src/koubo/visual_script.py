@@ -21,7 +21,6 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .component_hub import recommend_hub_for_shots
 from .config import resolve_canvas_size
 from .lexicon import resolve_lexicon_refs, suggest_for_speech
 from .matcher import analyze_content_slots
@@ -123,8 +122,175 @@ def _merge_style(defaults: dict, overrides: dict) -> dict:
     return result
 
 
+_CN_DIGIT_MAP = {
+    "零": "0",
+    "一": "1",
+    "二": "2",
+    "两": "2",
+    "三": "3",
+    "四": "4",
+    "五": "5",
+    "六": "6",
+    "七": "7",
+    "八": "8",
+    "九": "9",
+}
+
+
+def _normalize_cn_numerals(text: str) -> str:
+    """把常用中文数词归一化为阿拉伯数字（二十→20、十五→15、十二→12、十→10、零一二两…→0-9）。"""
+    s = str(text or "")
+
+    def _repl_tens(m: re.Match[str]) -> str:
+        left, right = m.group(1), m.group(2)
+        tens = int(_CN_DIGIT_MAP[left]) if left else 1
+        ones = int(_CN_DIGIT_MAP[right]) if right else 0
+        return str(tens * 10 + ones)
+
+    s = re.sub(r"([一二两三四五六七八九])?十([一二两三四五六七八九])?", _repl_tens, s)
+    return "".join(_CN_DIGIT_MAP.get(ch, ch) for ch in s)
+
+
 def _norm_cn_alnum(text: str) -> str:
-    return re.sub(r"[^\u4e00-\u9fff0-9a-zA-Z]", "", str(text or "")).lower()
+    norm = _normalize_cn_numerals(str(text or ""))
+    return re.sub(r"[^\u4e00-\u9fff0-9a-zA-Z]", "", norm).lower()
+
+
+def _project_no_presenter_flag(proj: Path) -> bool:
+    """从 probe.json / tts_timing.json 继承纯配音无出镜标记。"""
+    for name in ("probe.json", "tts_timing.json"):
+        fp = proj / name
+        if not fp.is_file():
+            continue
+        try:
+            data = json.loads(fp.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("no_presenter") is True:
+                return True
+        except Exception:
+            pass
+    return False
+
+
+def _extract_color_list(raw: Any) -> list[str]:
+    colors: list[str] = []
+    if isinstance(raw, str):
+        for m in re.finditer(r"#[0-9a-fA-F]{6}\b|#[0-9a-fA-F]{3}\b", raw):
+            v = m.group(0)
+            if v not in colors:
+                colors.append(v)
+    elif isinstance(raw, dict):
+        hex_v = str(raw.get("hex") or raw.get("color") or "").strip()
+        if hex_v:
+            colors.append(hex_v)
+        else:
+            for v in raw.values():
+                for c in _extract_color_list(v):
+                    if c not in colors:
+                        colors.append(c)
+    elif isinstance(raw, list):
+        for it in raw:
+            for c in _extract_color_list(it):
+                if c not in colors:
+                    colors.append(c)
+    return colors
+
+
+def _load_lookdev_manifest_selection(proj: Path) -> dict[str, Any]:
+    """读取 output/lookdev/lookdev_manifest.json 中用户拍板选定的概念/色卡/极性摘要。"""
+    manifest_path = proj / "output" / "lookdev" / "lookdev_manifest.json"
+    if not manifest_path.is_file():
+        return {}
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    if not isinstance(manifest, dict):
+        return {}
+
+    selected = manifest.get("selected_concept")
+    concept: dict[str, Any] = {}
+    if isinstance(selected, str):
+        key = selected.strip().lower()
+        for c in manifest.get("concepts") or []:
+            if not isinstance(c, dict):
+                continue
+            names = [str(c.get(k) or "").strip().lower() for k in ("id", "title", "name", "slug")]
+            if any(n and (n == key or key in n or n in key) for n in names):
+                concept = dict(c)
+                break
+        if not concept:
+            concept = {"id": selected}
+    elif isinstance(selected, dict):
+        concept = dict(selected)
+        cid = str(concept.get("id") or concept.get("name") or concept.get("title") or "").strip().lower()
+        if cid:
+            for c in manifest.get("concepts") or []:
+                if not isinstance(c, dict):
+                    continue
+                if any(str(c.get(k) or "").strip().lower() == cid for k in ("id", "title", "name", "slug")):
+                    concept = {**c, **concept}
+                    break
+
+    out: dict[str, Any] = {"style_contract": {}, "art_direction": {}, "palette": {}, "polarity": "", "colors": []}
+    color_keys = (
+        "bg", "bg_light", "bg_dark", "ink", "ink_dark", "card", "surface", "surface_dark",
+        "accent", "accent_soft", "rim", "dominant_60", "structure_30", "accent_10",
+    )
+    for src in (manifest, concept):
+        if not isinstance(src, dict):
+            continue
+        sc = src.get("style_contract")
+        if not sc:
+            sc = src.get("selected_style_contract")
+        if isinstance(sc, dict):
+            out["style_contract"] = _merge_style(out["style_contract"], sc)
+        ad = src.get("art_direction")
+        if not ad:
+            ad = src.get("selected_art_direction")
+        if isinstance(ad, dict):
+            out["art_direction"] = _merge_style(out["art_direction"], ad)
+        for pk in ("palette", "selected_palette", "color_palette"):
+            pal = src.get(pk)
+            if isinstance(pal, dict):
+                out["palette"].update({k: v for k, v in pal.items() if str(v or "").strip()})
+            elif isinstance(pal, list):
+                cols = _extract_color_list(pal)
+                if cols:
+                    out["colors"].extend(c for c in cols if c not in out["colors"])
+        direct = {k: src[k] for k in color_keys if k in src and str(src[k] or "").strip()}
+        if direct:
+            out["palette"].update(direct)
+        for ck in ("dominant_colors", "colors", "swatches"):
+            cols = _extract_color_list(src.get(ck))
+            for c in cols:
+                if c not in out["colors"]:
+                    out["colors"].append(c)
+        pol = str(src.get("polarity") or "").strip().lower()
+        if pol in ("light", "dark"):
+            out["polarity"] = pol
+    if concept:
+        concept_txt = (
+            concept.get("concept")
+            or concept.get("desc_zh")
+            or concept.get("description")
+            or concept.get("notes")
+        )
+        if concept_txt and not out["art_direction"].get("concept"):
+            out["art_direction"]["concept"] = str(concept_txt).strip()
+        if concept.get("name") and not out["style_contract"].get("name"):
+            out["style_contract"]["name"] = str(concept["name"]).strip()
+    # 兼容只给了色值列表的选择：映射到 60-30-10 色板
+    if out["colors"] and not out["palette"]:
+        cols = out["colors"]
+        if len(cols) >= 1:
+            out["palette"]["dominant_60"] = cols[0]
+        if len(cols) >= 2:
+            out["palette"]["structure_30"] = cols[1]
+        if len(cols) >= 3:
+            out["palette"]["accent_10"] = cols[2]
+    if not any(out.values()):
+        return {}
+    return out
 
 
 def _load_project_director_notes(proj: Path) -> tuple[str, list[dict[str, Any]]]:
@@ -166,7 +332,7 @@ def _match_director_notes_for_slot(
         else:
             # 计算较短串在较长串中的字符命中率（兼容语音识别同音/拆句微小差异）
             shorter, longer = (ent_norm, slot_norm) if len(ent_norm) <= len(slot_norm) else (slot_norm, ent_norm)
-            if len(shorter) >= 4:
+            if len(shorter) >= 2:
                 # 滑动窗口 2-gram 重叠
                 grams = {shorter[i:i + 2] for i in range(len(shorter) - 1)}
                 if grams:
@@ -212,12 +378,21 @@ def init_visual_script(
 
     material_brief_path = proj / "output" / "lookdev" / "material_brief.json"
     material_mood = ""
+    material_dominant_colors: list[str] = []
     if material_brief_path.is_file():
         try:
             mb = json.loads(material_brief_path.read_text(encoding="utf-8"))
             pres = mb.get("presenter_color_profile") or {}
             if pres:
                 material_mood = f"出镜色温:{pres.get('warmth', '')}/{pres.get('luminance_mood', '')}"
+            for holder in [pres, *(mb.get("material_samples") or [])]:
+                if isinstance(holder, dict):
+                    for c in _extract_color_list(holder.get("dominant_colors")):
+                        if c not in material_dominant_colors:
+                            material_dominant_colors.append(c)
+            for c in _extract_color_list(mb.get("dominant_colors")):
+                if c not in material_dominant_colors:
+                    material_dominant_colors.append(c)
         except Exception:
             pass
 
@@ -343,40 +518,74 @@ def init_visual_script(
             shot_obj["director_note"] = dir_note
         shots.append(shot_obj)
 
-    plan = recommend_hub_for_shots(shots)
-    for shot, result in zip(shots, plan["shots"]):
-        shot.update(component="", hub_candidates=result["hub_candidates"])
+    for shot in shots:
+        shot.update(component="", hub_candidates=[])
 
     prod_mode = str(production_mode or "hybrid_talking_head").strip().lower() or "hybrid_talking_head"
     is_pure_motion = prod_mode in {"cinema_3d", "pure_motion", "motion_graphics"}
+    inherited_no_presenter = _project_no_presenter_flag(proj)
+    style_contract: dict[str, Any] = {
+        "name": "editorial_clean",
+        "polarity": "light_gallery_with_dark_hud",
+        "bg_light": "#F8F9FB",
+        "bg_dark": "#14161B",
+        "surface": "#FFFFFF",
+        "surface_dark": "rgba(20, 22, 27, 0.80)",
+        "ink": "#0F172A",
+        "ink_dark": "#F8FAFC",
+        "muted": "#64748B",
+        "accent": "#7C3AED",
+        "accent_soft": "rgba(124, 58, 237, 0.12)",
+        "radius": 20,
+        "shadow": "0 18px 42px rgba(15, 23, 42, 0.08)",
+        "stage_cadence_sec": [4.0, 6.0],
+        "subtitle_style": "capsule_dark",
+        "source_note_position": "bottom_left",
+        "optical_grain": 0.025,
+        "banned_effects": ["screen_shake", "white_flash", "slam_spam", "neon_rainbow"],
+    }
+    art_direction: dict[str, Any] = {
+        "concept": "待 AI 结合全片语音情绪与素材色温确立独一无二的美术世界观",
+        "film_style_refs": [s["id"] for s in global_hints["styles"][:1]],
+        "suggested_film_styles": [
+            f"{s['id']} {s['name_zh']} ({s['name_en']}) 色卡:{'/'.join(s['palette'])}"
+            for s in global_hints["styles"]
+        ],
+        "palette": {
+            "dominant_60": "",
+            "structure_30": "",
+            "accent_10": "",
+        },
+        "material_and_lighting": "待 AI 用专业材质与布光黑话定调（如暗房颗粒/蓝晒纸纹/磨砂玻璃/伦勃朗光）",
+        "typography": "待 AI 定字阶反差（标题:正文 >= 2.4x，留白 30%-45%）",
+        "motion_feel": "待 AI 定物理动效手感（如 3-4 帧干脆盖章弹簧 / 阻尼慢推）",
+    }
+    if material_dominant_colors:
+        art_direction["material_dominant_colors"] = list(material_dominant_colors)
+    lookdev_sel = _load_lookdev_manifest_selection(proj)
+    if lookdev_sel:
+        if lookdev_sel.get("style_contract"):
+            style_contract = _merge_style(style_contract, lookdev_sel["style_contract"])
+        if lookdev_sel.get("art_direction"):
+            art_direction = _merge_style(art_direction, lookdev_sel["art_direction"])
+        if lookdev_sel.get("palette"):
+            art_direction["palette"] = {
+                **(art_direction.get("palette") if isinstance(art_direction.get("palette"), dict) else {}),
+                **lookdev_sel["palette"],
+            }
+        if lookdev_sel.get("polarity"):
+            style_contract["polarity"] = lookdev_sel["polarity"]
+        if lookdev_sel.get("colors") and not art_direction.get("material_dominant_colors"):
+            art_direction["material_dominant_colors"] = list(lookdev_sel["colors"])
     script_data: dict[str, Any] = {
         "version": 1,
         "project": proj.name,
         "_draft": True,
-        "style_contract": {
-            "name": "editorial_clean",
-            "polarity": "light_gallery_with_dark_hud",
-            "bg_light": "#F8F9FB",
-            "bg_dark": "#14161B",
-            "surface": "#FFFFFF",
-            "surface_dark": "rgba(20, 22, 27, 0.80)",
-            "ink": "#0F172A",
-            "ink_dark": "#F8FAFC",
-            "muted": "#64748B",
-            "accent": "#7C3AED",
-            "accent_soft": "rgba(124, 58, 237, 0.12)",
-            "radius": 20,
-            "shadow": "0 18px 42px rgba(15, 23, 42, 0.08)",
-            "stage_cadence_sec": [4.0, 6.0],
-            "subtitle_style": "compact_dark_pill",
-            "source_note_position": "bottom_left",
-            "optical_grain": 0.025,
-            "banned_effects": ["screen_shake", "white_flash", "slam_spam", "neon_rainbow"],
-        },
-        "reuse_plan": plan["reuse_plan"],
+        "style_contract": style_contract,
+        "reuse_plan": {"target_ratio": 0.0, "matched_shots": 0, "total_shots": len(shots)},
         "meta": {
             "production_mode": prod_mode,
-            "no_presenter": is_pure_motion,
+            "no_presenter": bool(is_pure_motion or inherited_no_presenter),
             "aspect": "9:16" if is_portrait else "16:9",
             "width": cw,
             "height": ch,
@@ -387,23 +596,9 @@ def init_visual_script(
             "material_context": material_mood,
             "director_script_source": director_script_source,
             "director_notes_matched": director_notes_matched,
+            "material_dominant_colors": list(material_dominant_colors),
         },
-        "art_direction": {
-            "concept": "待 AI 结合全片语音情绪与素材色温确立独一无二的美术世界观",
-            "film_style_refs": [s["id"] for s in global_hints["styles"][:1]],
-            "suggested_film_styles": [
-                f"{s['id']} {s['name_zh']} ({s['name_en']}) 色卡:{'/'.join(s['palette'])}"
-                for s in global_hints["styles"]
-            ],
-            "palette": {
-                "dominant_60": "",
-                "structure_30": "",
-                "accent_10": "",
-            },
-            "material_and_lighting": "待 AI 用专业材质与布光黑话定调（如暗房颗粒/蓝晒纸纹/磨砂玻璃/伦勃朗光）",
-            "typography": "待 AI 定字阶反差（标题:正文 >= 2.4x，留白 30%-45%）",
-            "motion_feel": "待 AI 定物理动效手感（如 3-4 帧干脆盖章弹簧 / 阻尼慢推）",
-        },
+        "art_direction": art_direction,
         "audio_skeleton": {
             "bgm_style": "clean_minimal",
             "master_profile": "editorial_cinema" if editing_style in ("mediastorm", "hetongxue") else "viral_explainer",
@@ -592,9 +787,24 @@ def validate_visual_script(
                 warnings.append(f"{label}: 重复词默认第一次，建议指定 occurrence")
             elif not cue["at_word"] and cue["t"] is not None:
                 warnings.append(f"{label}: 使用手工时刻，未与语音匹配")
-            if cue["t"] is None or not st <= cue["t"] < ed or not 0 < dur <= ed - st:
+            lead_tol = float(dur) if dur > 0 else 0.0
+            for lead_key in ("lead_sec", "lead_ms"):
+                if cue.get(lead_key) is not None:
+                    try:
+                        lead_val = abs(float(cue[lead_key]))
+                        lead_tol = max(lead_tol, lead_val / 1000.0 if lead_key == "lead_ms" else lead_val)
+                    except (TypeError, ValueError):
+                        pass
+            try:
+                local_t_val = float(cue.get("local_t")) if cue.get("local_t") is not None else 0.0
+                if local_t_val < 0:
+                    lead_tol = max(lead_tol, abs(local_t_val))
+            except (TypeError, ValueError):
+                pass
+            near_head_ok = (st - min(1.0, max(0.35, lead_tol)) - 1e-6) <= cue["t"] < st if cue["t"] is not None else False
+            if cue["t"] is None or not (st <= cue["t"] < ed or near_head_ok) or not 0 < dur <= ed - st:
                 errors.append(f"{label}: 缺失时间、动作越界或时长无效")
-            elif cue["t"] + dur > ed - 0.5:
+            elif max(st, cue["t"]) + dur > ed - 0.5:
                 warnings.append(f"{label}: 动作后留白不足半秒，请检查是否被切断")
             c_lex = str(cue.get("lexicon") or "").strip()
             if c_lex:
@@ -646,7 +856,11 @@ def validate_visual_script(
             sc = actual[idx - 1]
             keys = ("id", "at_word", "t", "local_t", "action", "duration")
             def signature(items):
-                return [tuple(c.get(k) for k in keys) for c in items]
+                return [
+                    tuple(c.get(k) for k in keys)
+                    for c in items
+                    if str(c.get("source") or "") != "edit_plan_overlay"
+                ]
             if (any(sc.get(k) != sh.get(k) for k in ("id", "start", "end", "attention"))
                     or signature(sc.get("speech_cues") or []) != signature(expected)):
                 errors.append(f"{sid}: 实际分镜的时间、动作或视觉叙事与画面稿不同，请重新编译")
@@ -787,69 +1001,131 @@ def render_visual_script_markdown(
 
 
 def _build_guided_scenes_js(resolved: dict[str, Any]) -> str:
-    """根据编译后的《声画同步导演画面稿》，生成带画面描写、黑话物理参数与 ctx.cue(\"词\") 的起手脚本。"""
+    """根据编译后的《声画同步导演画面稿》，生成仅调用实存 API 的起手脚本。
+
+    每幕起手骨架只做“干脆入场 + 卡词落定 + 纹丝不动阅读窗”，不塞无观察目标的慢缩放；
+    画面构思、导演备注、黑话 spec_en 与声画锚点全部作为注释透传，供后续原创重写。
+    """
     art = resolved.get("art_direction") or {}
+
+    def _js_comment(value: Any) -> str:
+        return str(value or "").replace("*/", "* /").replace("\r", " ").replace("\n", " ").strip()
+
     lines = [
         "/**",
         f" * 项目自由画布场景脚本 · {resolved.get('project', '')}",
-        f" * 美术世界观: {str(art.get('concept') or '').replace('*/', '')}",
-        f" * 材质与布光: {str(art.get('material_and_lighting') or '').replace('*/', '')}",
-        " * 声画同步 API: ctx.cue(\"动作id\") 自动沿用画面稿时长（勿硬编码覆盖），ctx.beat(sceneId, cueId) 跨幕共享进度，",
-        " *              ctx.prop(sceneId, propName) 复用跨幕透明道具，ctx.speech.energy 读取 0..1 人声能量。",
-        " * 反 PPT 镜头/字幕 API: ctx.camera(stops) 多关键帧推拉摇移 · ctx.parallax(depth, cam) 层间视差 ·",
-        " *                      ctx.reflow(k) 舞台内空间重排 · ctx.stampText(tokens) 盖章砸落大字 · ctx.kineticSubtitle() 声画联动字幕。",
+        f" * 美术世界观: {_js_comment(art.get('concept'))}",
+        f" * 材质与布光: {_js_comment(art.get('material_and_lighting'))}",
+        " * 实存运行时 API: KC.defineScene / ctx.el / ctx.svg / ctx.cueRaw(..., { dur: 0.45, finishAt: true }) / KC.settle",
+        " * 节奏铁律: 干脆入场 → 卡词落定 → 纹丝不动阅读窗；禁止无观察目标的整屏慢缩放或飘忽特效。",
         " */",
         "(function () {",
         '  "use strict";',
         "  const KC = window.KouboCanvas;",
         "  if (!KC) return;",
-        "  const M = KC.math;",
         "",
     ]
     for sh in (resolved.get("shots") or []):
         sid = str(sh.get("id") or "s01")
-        vision = str(sh.get("visual_vision") or "").replace("*/", "").replace("\n", " ")
-        cam = str(sh.get("camera_and_lighting") or "").replace("*/", "").replace("\n", " ")
+        vision = _js_comment(sh.get("visual_vision"))
+        cam = _js_comment(sh.get("camera_and_lighting"))
+        director_note = _js_comment(sh.get("director_note"))
         att = sh.get("attention") if isinstance(sh.get("attention"), dict) else {}
         lex_motions = (sh.get("lexicon_resolved") or {}).get("motions") or []
         cues = sh.get("speech_cues") or []
         lines.append(f"  // ── {sid} [{sh['start']:.2f}s - {sh['end']:.2f}s] ──")
-        lines.append(f"  // 语音: {str(sh.get('said') or '').replace('*/', '')[:64]}")
-        lines.append(f"  // 画面构思: {vision[:96]}")
+        lines.append(f"  // 语音: {_js_comment(sh.get('said'))[:120]}")
+        lines.append(f"  // 画面构思: {vision[:160]}")
+        if director_note:
+            lines.append(f"  // 导演备注: {director_note}")
         if any(att.values()):
             lines.append(
-                f"  // 注意力闭环: 预期「{str(att.get('expect') or '')[:28]}」| 焦点「{str(att.get('focus') or '')[:24]}」"
-                f"| 前态「{str(att.get('before') or '')[:24]}」-> 动作({att.get('cue') or '-'}) -> 后态「{str(att.get('after') or '')[:24]}」"
-                f"| 衔接「{str(att.get('handoff') or '')[:24]}」"
+                f"  // 注意力闭环: 预期「{_js_comment(att.get('expect'))[:40]}」| 焦点「{_js_comment(att.get('focus'))[:36]}」"
+                f"| 前态「{_js_comment(att.get('before'))[:36]}」-> 动作({att.get('cue') or '-'}) -> 后态「{_js_comment(att.get('after'))[:36]}」"
+                f"| 衔接「{_js_comment(att.get('handoff'))[:36]}」"
             )
         if cam:
-            lines.append(f"  // 运镜/布光: {cam[:88]}")
-        for m in lex_motions[:3]:
-            spec_preview = " | ".join((m.get("spec_en") or [])[:2])
-            lines.append(f"  // 黑话 {m['id']} {m['name_zh']} ({m['name_en']}): {spec_preview[:110]}")
+            lines.append(f"  // 运镜/布光: {cam[:140]}")
+        for m in lex_motions:
+            lines.append(
+                f"  // 黑话 {m.get('id', '')} {m.get('name_zh', '')} ({m.get('name_en', '')})"
+            )
+            for spec_line in m.get("spec_en") or []:
+                lines.append(f"  //   spec_en: {_js_comment(spec_line)}")
         for c in cues:
             if isinstance(c, dict):
                 dur_note = f", dur={float(c['duration']):.2f}s" if c.get("duration") is not None else ""
                 lines.append(
-                    f"  // 语音锚点 ctx.cue({json.dumps(c.get('id') or c.get('at_word') or '', ensure_ascii=False)}) "
-                    f"@ localT={float(c.get('local_t') or 0):.2f}s{dur_note} -> {str(c.get('action') or '')[:56]}"
+                    f"  // 语音锚点 ctx.cueRaw({json.dumps(c.get('id') or c.get('at_word') or '', ensure_ascii=False)}, "
+                    f"{{ dur: 0.45, finishAt: true }}) @ localT={float(c.get('local_t') or 0):.2f}s{dur_note} -> "
+                    f"{_js_comment(c.get('action'))[:96]}"
                 )
+
         primary_cue_key = str(att.get("cue") or "").strip()
-        if not primary_cue_key and cues and isinstance(cues[0], dict):
-            primary_cue_key = str(cues[0].get("id") or cues[0].get("at_word") or "")
+        primary_cue_obj: dict[str, Any] | None = None
+        for c in cues:
+            if not isinstance(c, dict):
+                continue
+            if not primary_cue_key:
+                primary_cue_key = str(c.get("id") or c.get("at_word") or "").strip()
+            if (
+                primary_cue_key
+                and str(c.get("id") or "").strip() == primary_cue_key
+            ) or (
+                primary_cue_key
+                and str(c.get("at_word") or "").strip() == primary_cue_key
+            ):
+                primary_cue_obj = c
+                break
+        if primary_cue_obj is None and cues and isinstance(cues[0], dict):
+            primary_cue_obj = cues[0]
+            if not primary_cue_key:
+                primary_cue_key = str(primary_cue_obj.get("id") or primary_cue_obj.get("at_word") or "").strip()
+
+        focus_label = ""
+        if primary_cue_obj is not None:
+            focus_label = str(primary_cue_obj.get("at_word") or primary_cue_obj.get("id") or "").strip()
+        if not focus_label:
+            focus_label = primary_cue_key or str(att.get("focus") or sh.get("anchor_word") or "核心结论")
+
+        cue_key_js = json.dumps(primary_cue_key, ensure_ascii=False)
+        focus_label_js = json.dumps(focus_label, ensure_ascii=False)
+        if primary_cue_key:
+            cue_progress_line = f"    const cueP = ctx.cueRaw({cue_key_js}, {{ dur: 0.45, finishAt: true }});"
+        else:
+            cue_progress_line = "    const cueP = KC.settle(ctx.localT, 0.12, 0.45);"
+
         lines.extend([
             f'  KC.defineScene("{sid}", function (ctx) {{',
-            "    // 请按上方【画面构思 / 注意力闭环 / 黑话】自由编写本幕原创画面，勿保留静态居中占位",
-            f"    const hit = {('ctx.cue(' + json.dumps(primary_cue_key, ensure_ascii=False) + ', undefined, M.easeOutCubic)') if primary_cue_key else 'M.easeOutCubic(M.clamp(ctx.localT / 0.45, 0, 1))'};",
-            "    const cam = KC.evalCamera([",
-            "      { t: 0, zoom: 1.0, x: 0, y: 0 },",
-            "      { t: Math.max(0.6, ctx.duration * 0.85), zoom: 1.08, x: -24, y: -12 },",
-            "    ], ctx.localT);",
-            "    return KC.cameraFrame(cam, { className: \"scene-shell\" },",
-            "      KC.parallaxLayer(0.35, cam, { className: \"scene-bg\" }),",
-            "      KC.parallaxLayer(1.0, cam, { className: \"scene-main\", style: { display: \"flex\", alignItems: \"center\", justifyContent: \"center\" } },",
-            "        KC.stampText([ctx.data.title || ctx.scene.said || \"\"], ctx.localT, { startAt: 0, accentScale: 1.15, progressOverride: hit })",
-            "      )",
+            "    // 请按上方【画面构思 / 导演备注 / 注意力闭环 / 黑话 spec_en】自由重写本幕原创画面",
+            "    // 起手骨架：干脆入场（≤0.45s）→ 卡词落定 → 停稳阅读窗（后续不再加任何慢缩放/漂移）",
+            "    const enterP = KC.settle(ctx.localT, 0.04, 0.45);",
+            cue_progress_line,
+            "    const hitP = Math.max(0, Math.min(1, cueP));",
+            "    const title = (ctx.data && ctx.data.title) || (ctx.scene && ctx.scene.said) || \"\";",
+            "    return ctx.el(\"div\", {",
+            "      className: \"scene-shell\",",
+            "      style: {",
+            "        position: \"absolute\", inset: \"0\", display: \"flex\", flexDirection: \"column\",",
+            "        alignItems: \"center\", justifyContent: \"center\", gap: \"28px\", padding: \"72px 120px 180px\",",
+            "        background: \"#10131A\", color: \"#F8FAFC\", overflow: \"hidden\",",
+            "        fontFamily: \"KouboSans, MiSans, sans-serif\",",
+            "      },",
+            "    },",
+            "      ctx.el(\"div\", {",
+            "        style: {",
+            "          maxWidth: \"1480px\", textAlign: \"center\", fontSize: \"40px\", fontWeight: \"600\", lineHeight: \"1.3\",",
+            "          color: \"#CBD5E1\", opacity: enterP.toFixed(3),",
+            "          transform: `translate3d(0, ${((1 - enterP) * 18).toFixed(1)}px, 0)`,",
+            "        },",
+            "      }, title),",
+            "      ctx.el(\"div\", {",
+            "        style: {",
+            "          maxWidth: \"1560px\", textAlign: \"center\", fontSize: \"112px\", fontWeight: \"900\", lineHeight: \"1.12\",",
+            "          letterSpacing: \"-0.02em\", color: \"#FFFFFF\", opacity: hitP.toFixed(3),",
+            "          transform: `translate3d(0, ${((1 - hitP) * 24).toFixed(1)}px, 0)`,",
+            "        },",
+            f"      }}, {focus_label_js}),",
             "    );",
             "  });",
             "",
@@ -857,6 +1133,79 @@ def _build_guided_scenes_js(resolved: dict[str, Any]) -> str:
     lines.append("})();")
     lines.append("")
     return "\n".join(lines)
+
+
+def _hex_luminance(value: Any) -> float | None:
+    s = str(value or "").strip()
+    if not s.startswith("#"):
+        return None
+    hx = s[1:]
+    if len(hx) == 3:
+        hx = "".join(ch * 2 for ch in hx)
+    if len(hx) < 6:
+        return None
+    try:
+        r, g, b = int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16)
+    except ValueError:
+        return None
+    return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
+
+
+def _bridge_storyboard_palette(
+    existing_palette: Any,
+    style_contract: Any,
+    art_palette: Any,
+) -> dict[str, Any]:
+    """把 style_contract / art_direction.palette 桥接为 media/compose 可消费的标准色板键。"""
+    out: dict[str, Any] = dict(existing_palette) if isinstance(existing_palette, dict) else {}
+    sc = style_contract if isinstance(style_contract, dict) else {}
+    ap = art_palette if isinstance(art_palette, dict) else {}
+    for k, v in ap.items():
+        if str(v or "").strip():
+            out[k] = v
+
+    polarity = str(sc.get("polarity") or "").strip().lower()
+    dark_pol = polarity.startswith("dark") or (polarity == "dark")
+
+    def _pick(*vals: Any) -> str:
+        for v in vals:
+            if v is not None and str(v).strip():
+                return str(v).strip()
+        return ""
+
+    def _pick_variant(light_key: str, dark_key: str, is_dark: bool) -> str:
+        return _pick(sc.get(dark_key) if is_dark else sc.get(light_key), sc.get(light_key), sc.get(dark_key))
+
+    bg = _pick(ap.get("bg"), ap.get("dominant_60"), _pick_variant("bg_light", "bg_dark", dark_pol), out.get("bg"))
+    bg_lum = _hex_luminance(bg)
+    is_dark_bg = dark_pol if bg_lum is None else bg_lum < 0.45
+    ink = _pick(ap.get("ink"), _pick_variant("ink", "ink_dark", is_dark_bg), out.get("ink"))
+    card = _pick(
+        ap.get("card"),
+        ap.get("structure_30"),
+        _pick_variant("surface", "surface_dark", is_dark_bg),
+        out.get("card"),
+    )
+    accent = _pick(ap.get("accent"), ap.get("accent_10"), sc.get("accent"), out.get("accent"))
+    rim = _pick(ap.get("rim"), sc.get("rim"), sc.get("accent_soft"), accent, out.get("rim"))
+    if bg:
+        out["bg"] = bg
+    if ink:
+        out["ink"] = ink
+    if card:
+        out["card"] = card
+    if accent:
+        out["accent"] = accent
+    if rim:
+        out["rim"] = rim
+    # 保留 60-30-10 兼容键
+    if bg and not out.get("dominant_60"):
+        out["dominant_60"] = bg
+    if card and not out.get("structure_30"):
+        out["structure_30"] = card
+    if accent and not out.get("accent_10"):
+        out["accent_10"] = accent
+    return out
 
 
 def compile_visual_script(
@@ -943,14 +1292,26 @@ def compile_visual_script(
                         nd_entry["prompt_en_full"] = f"{nd_entry['prompt_en']}, {style_prompt_en_suffix}"
                 asset_build_list.append(nd_entry)
 
+    resolved_meta: dict[str, Any] = {
+        **(script_data.get("meta") or {}),
+        "duration": round(duration, 3),
+        "word_timing_source": skeleton.get("word_timing_source", ""),
+    }
+    polarity_plan = [
+        {
+            "start": round(float(sh["start"]), 3),
+            "end": round(float(sh["end"]), 3),
+            "polarity": str(sh.get("polarity") or "").strip().lower(),
+        }
+        for sh in resolved_shots
+        if str(sh.get("polarity") or "").strip().lower() in ("light", "dark")
+    ]
+    if polarity_plan:
+        resolved_meta["polarity_plan"] = polarity_plan
     resolved: dict[str, Any] = {
         "version": 1,
         "project": proj.name,
-        "meta": {
-            **(script_data.get("meta") or {}),
-            "duration": round(duration, 3),
-            "word_timing_source": skeleton.get("word_timing_source", ""),
-        },
+        "meta": resolved_meta,
         "art_direction": art,
         "no_edit": script_data.get("no_edit") or [],
         "shots": resolved_shots,
@@ -989,7 +1350,7 @@ def compile_visual_script(
         ex_meta = dict(existing_sb.get("meta") or {})
         if resolved["style_contract"]:
             ex_meta["style_contract"] = _merge_style(
-                resolved["style_contract"], ex_meta.get("style_contract") or {})
+                ex_meta.get("style_contract") or {}, resolved["style_contract"])
         # 只撤销上次编译自动加入的依赖，保留用户主动预载的插件。
         previous = (ex_meta.get("visual_script") or {}).get("added_components") or []
         preload = ex_meta.get("components") or []
@@ -1025,8 +1386,42 @@ def compile_visual_script(
                 ex_meta["no_presenter"] = True
         if "no_presenter" in vs_meta:
             ex_meta["no_presenter"] = bool(vs_meta["no_presenter"])
-        if isinstance(art.get("palette"), dict) and any(art["palette"].values()):
-            ex_meta["palette"] = art["palette"]
+        if "broll_waiver" in vs_meta:
+            ex_meta["broll_waiver"] = vs_meta.get("broll_waiver")
+        if vs_meta.get("polarity_plan"):
+            ex_meta["polarity_plan"] = vs_meta.get("polarity_plan")
+        bridged_palette = _bridge_storyboard_palette(
+            ex_meta.get("palette"),
+            ex_meta.get("style_contract"),
+            art.get("palette"),
+        )
+        if bridged_palette:
+            ex_meta["palette"] = bridged_palette
+
+        audio_sk = script_data.get("audio_skeleton") or {}
+        audio_sk_dict = audio_sk if isinstance(audio_sk, dict) else {}
+        silence_scene_ids = {
+            str(x).strip()
+            for x in (audio_sk_dict.get("silence_scenes") or audio_sk_dict.get("sfx_silence_scenes") or [])
+            if str(x).strip()
+        }
+        vs_no_edit_ids: set[str] = set()
+        for item in (script_data.get("no_edit") or []):
+            if isinstance(item, dict):
+                for id_key in ("shot_id", "scene_id", "id"):
+                    val = str(item.get(id_key) or "").strip()
+                    if val:
+                        vs_no_edit_ids.add(val)
+                        break
+        ep_path = proj / "edit_plan.resolved.json"
+        ep_data: dict[str, Any] = {}
+        if ep_path.is_file():
+            try:
+                loaded_ep = json.loads(ep_path.read_text(encoding="utf-8"))
+                if isinstance(loaded_ep, dict):
+                    ep_data = loaded_ep
+            except Exception:
+                ep_data = {}
 
         # 保留已有场景中人工精修好的 data/media_clip_id/layer/enter_transition/camera_motion/html 等字段
         old_scene_map = {
@@ -1066,7 +1461,7 @@ def compile_visual_script(
                 "no_edit": bool(sh.get("no_edit")),
                 "speech_cues": [
                     {
-                        **{k: c[k] for k in ("matched_speech", "occurrence", "duration") if k in c},
+                        **{k: c[k] for k in ("matched_speech", "occurrence", "duration", "lead_sec", "lead_ms", "finish_at", "source", "why") if k in c},
                         "id": c["id"],
                         "at_word": c["at_word"],
                         "t": c["t"],
@@ -1080,6 +1475,18 @@ def compile_visual_script(
             })
             if "no_edit" not in sh and "no_edit" in old_scene_map.get(sid, {}):
                 base["no_edit"] = old_scene_map[sid]["no_edit"]
+            if sid in vs_no_edit_ids:
+                base["no_edit"] = True
+            pol = str(sh.get("polarity") or "").strip().lower()
+            if pol in ("light", "dark"):
+                base["polarity"] = pol
+                base["theme"] = pol
+            if sh.get("director_note") is not None:
+                base["director_note"] = sh.get("director_note")
+            if sh.get("lexicon_resolved") is not None:
+                base["lexicon_resolved"] = sh.get("lexicon_resolved")
+            if bool(base.get("no_edit")) or bool(sh.get("no_edit")) or bool(sh.get("sfx_silence")) or sid in silence_scene_ids:
+                base["sfx_silence"] = True
             if sh.get("prop_refs"):
                 base["prop_refs"] = list(sh["prop_refs"])
             if sh.get("camera_motion"):
@@ -1092,11 +1499,142 @@ def compile_visual_script(
                 base.pop("_needs_polish", None)
             merged_scenes.append(base)
 
+        # 融合 edit_plan.resolved.json 的 overlay / host / camera / no_edit 层
+        ep_events = [e for e in (ep_data.get("events") or []) if isinstance(e, dict)]
+
+        def _find_scene_at(t_val: float) -> dict[str, Any] | None:
+            for sc_i in merged_scenes:
+                if float(sc_i.get("start", 0.0)) - 1e-4 <= t_val < float(sc_i.get("end", 0.0)) + 1e-4:
+                    return sc_i
+            if not merged_scenes:
+                return None
+            prior = [s for s in merged_scenes if float(s.get("start", 0.0)) <= t_val]
+            return prior[-1] if prior else merged_scenes[0]
+
+        for ev in ep_events:
+            if str(ev.get("layer") or "base").strip().lower() != "overlay":
+                continue
+            try:
+                ev_t = round(float(ev.get("t", 0.0)), 3)
+            except (TypeError, ValueError):
+                continue
+            sc_t = _find_scene_at(ev_t)
+            if sc_t is None:
+                continue
+            sc_st = float(sc_t.get("start", 0.0))
+            cues = list(sc_t.get("speech_cues") or [])
+            cue_id = str(ev.get("id") or f"{sc_t.get('id', '')}_ov_{len(cues) + 1}")
+            if any(isinstance(c, dict) and str(c.get("id") or "") == cue_id for c in cues):
+                continue
+            eff_t = max(ev_t, sc_st)
+            dur = 0.38
+            if ev.get("end") is not None:
+                try:
+                    dur = max(0.15, min(1.5, float(ev["end"]) - ev_t))
+                except (TypeError, ValueError):
+                    pass
+            cue = {
+                "id": cue_id,
+                "at_word": str(ev.get("at") or "").strip(),
+                "t": round(eff_t, 3),
+                "local_t": round(max(0.0, eff_t - sc_st), 3),
+                "action": str(ev.get("show") or ev.get("why") or ev.get("prim") or "叠加视觉变化"),
+                "lexicon": "",
+                "duration": round(dur, 3),
+                "matched_speech": False,
+                "source": "edit_plan_overlay",
+            }
+            if ev.get("why"):
+                cue["why"] = str(ev.get("why"))
+            cues.append(cue)
+            cues.sort(key=lambda c: float(c.get("t") if c.get("t") is not None else (sc_st + float(c.get("local_t") or 0))))
+            sc_t["speech_cues"] = cues
+
+        for ev in ep_events:
+            if str(ev.get("layer") or "base").strip().lower() != "camera":
+                continue
+            try:
+                ev_t = round(float(ev.get("t", 0.0)), 3)
+            except (TypeError, ValueError):
+                continue
+            sc_t = _find_scene_at(ev_t)
+            if sc_t is None:
+                continue
+            fzs = list(sc_t.get("focus_zooms") or [])
+            fz_id = str(ev.get("id") or f"fz_{len(fzs) + 1}")
+            if any(isinstance(x, dict) and str(x.get("id") or "") == fz_id for x in fzs):
+                continue
+            try:
+                zoom_val = float(ev.get("zoom", ev.get("zoom_to", ev.get("scale", 1.12))))
+            except (TypeError, ValueError):
+                zoom_val = 1.12
+            if zoom_val <= 1.0:
+                zoom_val = 1.12
+            target = ev.get("target") or ev.get("focus") or [0.5, 0.42]
+            fzs.append({
+                "id": fz_id,
+                "at": ev_t,
+                "zoom": round(zoom_val, 3),
+                "target": target,
+                "in_ms": int(ev.get("in_ms", 280) or 280),
+                "hold_ms": int(ev.get("hold_ms", 900) or 900),
+                "out_ms": int(ev.get("out_ms", 260) or 260),
+            })
+            sc_t["focus_zooms"] = fzs
+            if isinstance(ev.get("camera_motion"), (dict, str)):
+                sc_t["camera_motion"] = ev["camera_motion"]
+            elif ev.get("motion_kind") or ev.get("stops"):
+                sc_t["camera_motion"] = {
+                    "kind": ev.get("motion_kind") or "directed",
+                    "stops": ev.get("stops") or [],
+                }
+
+        generated_person: list[dict[str, Any]] = []
+        if not bool(ex_meta.get("no_presenter", False)):
+            for ev in ep_events:
+                if str(ev.get("layer") or "").strip().lower() != "host":
+                    continue
+                try:
+                    t_v = round(float(ev.get("t", 0.0)), 3)
+                except (TypeError, ValueError):
+                    continue
+                state = str(ev.get("state") or "").strip().lower()
+                mode = {
+                    "hidden": "hidden",
+                    "pip": "pip",
+                    "side": "panel",
+                    "panel": "panel",
+                    "full": "full",
+                }.get(state)
+                if not mode:
+                    continue
+                kf: dict[str, Any] = {"t": t_v, "mode": mode}
+                if ev.get("zoom") is not None:
+                    try:
+                        kf["zoom"] = float(ev["zoom"])
+                    except (TypeError, ValueError):
+                        pass
+                generated_person.append(kf)
+
+        ep_no_edit = ep_data.get("no_edit") if isinstance(ep_data.get("no_edit"), list) else []
+        meta_no_edit = list(ex_meta.get("no_edit") or [])
+        for item in ep_no_edit:
+            if item not in meta_no_edit:
+                meta_no_edit.append(item)
+            if isinstance(item, dict) and item.get("t") is not None:
+                try:
+                    sc_t = _find_scene_at(float(item["t"]))
+                    if sc_t is not None:
+                        sc_t["no_edit"] = True
+                        sc_t["sfx_silence"] = True
+                except (TypeError, ValueError):
+                    pass
+        ex_meta["no_edit"] = meta_no_edit
+
         if added or previous:
             ex_meta["components"] = preload + added
             ex_meta["visual_script"]["added_components"] = added
 
-        audio_sk = script_data.get("audio_skeleton") or {}
         audio_cfg = dict(existing_sb.get("audio") or {
             "bgm_style": str(audio_sk.get("bgm_style") or "clean_minimal"),
             "master_profile": str(audio_sk.get("master_profile") or "editorial_cinema"),
@@ -1107,6 +1645,8 @@ def compile_visual_script(
                 audio_cfg["bgm_style"] = str(audio_sk["bgm_style"])
             if audio_sk.get("master_profile") and not (existing_sb.get("audio") or {}).get("master_profile"):
                 audio_cfg["master_profile"] = str(audio_sk["master_profile"])
+            if audio_sk.get("silence_notes"):
+                audio_cfg["silence_notes"] = str(audio_sk["silence_notes"])
         existing_cues = list(audio_cfg.get("sfx_cues") or [])
         if derived_sfx_cues:
             # 仅当画面稿显式填写了 speech_cues[].sfx 时同步对应项；画后 Sound Skill 精修阶段留空不覆盖已精修音效
@@ -1117,11 +1657,41 @@ def compile_visual_script(
 
         cut_exists = (proj / "cut.mp4").is_file()
         default_person = [{"t": 0.0, "mode": "hidden"}] if (ex_meta.get("no_presenter") or not cut_exists) else [{"t": 0.0, "mode": "full"}]
+        existing_person = existing_sb.get("person")
+        person_is_placeholder = (
+            not isinstance(existing_person, list)
+            or len(existing_person) == 0
+            or (
+                len(existing_person) == 1
+                and isinstance(existing_person[0], dict)
+                and str(existing_person[0].get("mode") or "") == "full"
+                and abs(float(existing_person[0].get("t", 0.0))) < 1e-6
+            )
+        )
+        if bool(ex_meta.get("no_presenter")):
+            if person_is_placeholder:
+                person_out = [{"t": 0.0, "mode": "hidden"}]
+            else:
+                person_out = list(existing_person)  # type: ignore[arg-type]
+        elif generated_person:
+            merged_person: dict[float, dict[str, Any]] = {}
+            if isinstance(existing_person, list):
+                for kf in existing_person:
+                    if isinstance(kf, dict):
+                        merged_person[round(float(kf.get("t", 0.0)), 3)] = dict(kf)
+            for kf in generated_person:
+                key = round(float(kf.get("t", 0.0)), 3)
+                merged_person[key] = {**merged_person.get(key, {}), **kf}
+            person_out = [merged_person[k] for k in sorted(merged_person)] or list(default_person)
+        elif isinstance(existing_person, list) and existing_person:
+            person_out = list(existing_person)
+        else:
+            person_out = list(default_person)
         out_sb = {
             **existing_sb,
             "meta": ex_meta,
             "chapters": existing_sb.get("chapters") or [{"name": "开篇", "start": 0.0}],
-            "person": existing_sb.get("person") or default_person,
+            "person": person_out,
             "media_clips": existing_sb.get("media_clips") or [],
             "scenes": merged_scenes,
             "audio": audio_cfg,

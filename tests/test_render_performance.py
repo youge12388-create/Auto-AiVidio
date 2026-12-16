@@ -235,26 +235,6 @@ class RenderPerformanceTest(unittest.TestCase):
             self.assertEqual(fg_cached[1.5].shape, (360, 640, 4))
             self.assertGreater(int(np.sum(fg_cached[1.5][:, :, 3] > 200)), 100)
 
-    def test_vibe_over_bgra_and_encoder_probe(self) -> None:
-        spec = importlib.util.spec_from_file_location("vibe_mod", ROOT_DIR / "vibe.py")
-        assert spec is not None and spec.loader is not None
-        vibe_mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(vibe_mod)
-
-        rng = np.random.default_rng(404)
-        dst = rng.integers(0, 256, (240, 320, 3), dtype=np.uint8)
-        src = np.zeros((240, 320, 4), dtype=np.uint8)
-        src[30:180, 40:260, :3] = rng.integers(0, 256, (150, 220, 3), dtype=np.uint8)
-        src[30:180, 40:260, 3] = rng.integers(1, 256, (150, 220), dtype=np.uint8)
-
-        got = vibe_mod._over_bgra(dst, src)
-        ref = _ref_blend_stage_over_bg(dst, src)
-        self.assertLessEqual(int(np.max(np.abs(got.astype(np.int16) - ref.astype(np.int16)))), 1)
-
-        ff, _ = resolve_ffmpeg_binaries()
-        enc_name, enc_args = compose._resolve_h264_encoder(ff, fast=False)
-        self.assertTrue(enc_name)
-        self.assertIn("-c:v", enc_args)
 
 
 if __name__ == "__main__":

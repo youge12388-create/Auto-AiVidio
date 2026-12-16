@@ -764,7 +764,27 @@ def remap_storyboard_timings(
     scenes = sb.get("scenes") or []
     orig_scenes = storyboard.get("scenes") or []
     for idx, sc in enumerate(scenes):
+        orig_sc = orig_scenes[idx] if idx < len(orig_scenes) and isinstance(orig_scenes[idx], dict) else {}
+        old_sc_start = float(orig_sc.get("start", sc.get("start", 0.0)))
         _remap_span(sc)
+        new_sc_start = float(sc.get("start", 0.0))
+        for cue in sc.get("speech_cues") or []:
+            if not isinstance(cue, dict):
+                continue
+            if cue.get("t") is not None:
+                try:
+                    new_t = map_t(float(cue["t"]))
+                    cue["t"] = new_t
+                    cue["local_t"] = round(new_t - new_sc_start, 3)
+                except (TypeError, ValueError):
+                    pass
+            elif cue.get("local_t") is not None:
+                try:
+                    new_t = map_t(old_sc_start + float(cue["local_t"]))
+                    cue["t"] = new_t
+                    cue["local_t"] = round(new_t - new_sc_start, 3)
+                except (TypeError, ValueError):
+                    pass
         data = sc.get("data")
         if isinstance(data, dict):
             # 契约 X1：递归重映射全部主轴时间锚点（含嵌套 tokens[].at / nodes[].at / keys[].t 等）
@@ -824,6 +844,55 @@ def remap_storyboard_timings(
             aud["voice_denoise"] = "auto"
 
     return sb
+
+
+def remap_visual_script_timings(
+    script_data: dict[str, Any],
+    old_subs: list[dict[str, Any]],
+    new_subs: list[dict[str, Any]],
+    old_duration: float,
+    new_duration: float,
+) -> dict[str, Any]:
+    """按同一字符时间曲线重映射 visual_script.json 中每幕起止与 speech_cues 锚点。"""
+    vs = copy.deepcopy(script_data)
+    map_t = build_time_mapper(old_subs, new_subs, old_duration, new_duration)
+    new_dur = round(float(new_duration), 3)
+    orig_shots = list(script_data.get("shots") or [])
+    shots = list(vs.get("shots") or [])
+    for idx, sh in enumerate(shots):
+        if not isinstance(sh, dict):
+            continue
+        orig_sh = orig_shots[idx] if idx < len(orig_shots) and isinstance(orig_shots[idx], dict) else {}
+        old_start = float(orig_sh.get("start", sh.get("start", 0.0)))
+        old_end = float(orig_sh.get("end", sh.get("end", old_start)))
+        new_start = map_t(old_start)
+        new_end = map_t(old_end)
+        if idx == len(shots) - 1 and old_end >= float(old_duration) - 0.15:
+            new_end = new_dur
+        if new_end <= new_start:
+            new_end = round(min(new_dur, new_start + 0.15), 3)
+        sh["start"] = round(new_start, 3)
+        sh["end"] = round(new_end, 3)
+        for cue in sh.get("speech_cues") or []:
+            if not isinstance(cue, dict):
+                continue
+            if cue.get("t") is not None:
+                try:
+                    new_t = map_t(float(cue["t"]))
+                    cue["t"] = new_t
+                    cue["local_t"] = round(new_t - float(sh["start"]), 3)
+                except (TypeError, ValueError):
+                    pass
+            elif cue.get("local_t") is not None:
+                try:
+                    new_t = map_t(old_start + float(cue["local_t"]))
+                    cue["t"] = new_t
+                    cue["local_t"] = round(new_t - float(sh["start"]), 3)
+                except (TypeError, ValueError):
+                    pass
+    if isinstance(vs.get("meta"), dict):
+        vs["meta"]["duration"] = new_dur
+    return vs
 
 
 def _mux_voice_to_blank_video(
@@ -1060,6 +1129,8 @@ def generate_project_voiceover(
         _replace_video_audio_track(input_mp4, voice_wav, input_mp4)
         shutil.copy2(input_mp4, cut_mp4)
         info = probe_video(input_mp4)
+    if is_no_presenter:
+        info["no_presenter"] = True
 
     # 刷新 probe.json & cut_report.json
     (proj / "probe.json").write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -1106,12 +1177,15 @@ def generate_project_voiceover(
             for idx, s in enumerate(new_subs, start=1)
         ],
     }
+    if is_no_presenter:
+        timing_payload["no_presenter"] = True
     (proj / "tts_timing.json").write_text(
         json.dumps(timing_payload, ensure_ascii=False, indent=2), encoding="utf-8"
     )
 
     # 若项目已有 storyboard.json，自动把全部镜头、BGM 静音和 SFX 时间轴精准映射到新声音
     storyboard_remapped = False
+    visual_script_remapped = False
     if sync_storyboard and old_sb is not None and old_subs and old_duration > 0.1:
         remapped_sb = remap_storyboard_timings(
             old_sb,
@@ -1122,6 +1196,25 @@ def generate_project_voiceover(
         )
         sb_path.write_text(json.dumps(remapped_sb, ensure_ascii=False, indent=2), encoding="utf-8")
         storyboard_remapped = True
+        for vs_name in ("visual_script.json", "visual_script.resolved.json"):
+            vs_path = proj / vs_name
+            if not vs_path.is_file():
+                continue
+            try:
+                vs_data = json.loads(vs_path.read_text(encoding="utf-8"))
+                if isinstance(vs_data, dict) and isinstance(vs_data.get("shots"), list):
+                    remapped_vs = remap_visual_script_timings(
+                        vs_data,
+                        old_subs,
+                        new_subs,
+                        old_duration=old_duration,
+                        new_duration=float(info["duration"]),
+                    )
+                    vs_path.write_text(json.dumps(remapped_vs, ensure_ascii=False, indent=2), encoding="utf-8")
+                    if vs_name == "visual_script.json":
+                        visual_script_remapped = True
+            except Exception:
+                pass
 
     return {
         **synth_res,
@@ -1129,5 +1222,6 @@ def generate_project_voiceover(
         "video_duration_sec": round(float(info["duration"]), 3),
         "subtitles_count": int(asr_res["subtitles_count"]),
         "storyboard_remapped": storyboard_remapped,
+        "visual_script_remapped": visual_script_remapped,
         "backup_dir": str(backup_dir) if backup_dir else "",
     }

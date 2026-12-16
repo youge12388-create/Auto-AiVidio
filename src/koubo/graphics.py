@@ -19,7 +19,6 @@ import numpy as np
 from playwright.sync_api import sync_playwright
 
 from .config import DEFAULT_FPS, DEFAULT_HEIGHT, DEFAULT_WIDTH, ROOT_DIR, STAGE_HTML_PATH, TOP_BAR_HEIGHT, resolve_canvas_size
-from .ext_engines import inline_storyboard_lottie_assets
 from .framecache import collect_stage_video_refs, extract_video_frames, frame_uri_pattern
 from .speech_sync import build_stage_speech_payload
 from . import media as _media_mod
@@ -72,13 +71,9 @@ def resolve_stage_plugins(
     base_dir: Path | None,
     storyboard: dict[str, Any],
 ) -> tuple[list[Path], list[Path]]:
-    """解析全局自建组件库按需插件 + 项目级轻量舞台扩展插件（custom_stage.css / custom_stage.js）。
-
-    全局资产库插件排在前，项目私有插件排在后，支持在单个项目中覆盖同名全局渲染器。
-    """
-    from .component_hub import resolve_library_stage_plugins
-
-    lib_css, lib_js = resolve_library_stage_plugins(storyboard)
+    """解析项目级轻量舞台扩展插件（scenes.css / scenes.js / custom_stage.css / custom_stage.js）。"""
+    lib_css: list[Path] = []
+    lib_js: list[Path] = []
 
     proj_css: list[Path] = []
     proj_js: list[Path] = []
@@ -299,7 +294,7 @@ def prepare_storyboard_payload(
     meta["height"] = height
     fps = int(meta.get("fps", DEFAULT_FPS) or DEFAULT_FPS)
 
-    sb_payload = inline_storyboard_lottie_assets(dict(storyboard), base_dir)
+    sb_payload = dict(storyboard)
     sb_payload["meta"] = meta
 
     # 将单幕本地独立 HTML 文件安全内联到内存载荷 _inlined_html（保留 <base href> 解析相对图片/脚本，同时彻底规避 file:// iframe 跨源限制）
@@ -461,23 +456,6 @@ def _collect_animated_intervals(
     return intervals
 
 
-def collect_media_sandwich_intervals(
-    storyboard: dict[str, Any],
-) -> list[tuple[float, float]]:
-    """收集需要 stage_bg -> framed media -> stage_fg 三层夹心合成的镜头区间（契约 X2）。"""
-    intervals: list[tuple[float, float]] = []
-    for sc in storyboard.get("scenes", []):
-        st = float(sc.get("start", 0.0))
-        ed = float(sc.get("end", 0.0))
-        if ed <= st:
-            continue
-        layer = str(sc.get("layer", "")).strip().lower()
-        tpl = str(sc.get("template", "")).strip()
-        if layer == "media_sandwich" or (
-            tpl == "framed_media_callout" and layer not in ("stage", "over_person", "ar_sandwich")
-        ):
-            intervals.append((st, ed))
-    return intervals
 
 
 def collect_overlay_scene_intervals(

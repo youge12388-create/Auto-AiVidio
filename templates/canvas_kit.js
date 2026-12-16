@@ -299,8 +299,15 @@
     const start = Number(info.start || 0);
     const local = Math.max(0, Number(tSec || 0) - start);
     const idx = clamp(Math.floor(local * fps) + 1, 1, count);
-    const pad = String(idx).padStart(Number(info.pad || 5), "0");
-    return String(info.pattern).replace("{idx}", pad);
+    const defaultPad = Math.max(1, Number(info.pad || 5));
+    const pad = String(idx).padStart(defaultPad, "0");
+    const pattern = String(info.pattern);
+    if (pattern.includes("{idx}")) return pattern.replace(/\{idx\}/g, pad);
+    // 兼容 framecache.py 注入的 printf 风格占位符（如 frame_%05d.jpg），按指定位数补零，默认 5 位。
+    return pattern.replace(/%0?(\d*)d/, (_m, width) => {
+      const digits = Number(width || defaultPad) || 5;
+      return String(idx).padStart(digits, "0");
+    });
   }
 
   function _evalLayoutKeys(keys, tSec) {
@@ -381,7 +388,12 @@
     if (!sc || typeof sc !== "object") return out;
     const st = Number(sc.start || 0);
     const sp = _storyboard && _storyboard._speech;
-    const sid = String(sc.id || sc.renderer || "").trim();
+    let sid = String(sc.id || sc.renderer || "").trim();
+    if (!sid) {
+      const scenes = (_storyboard && Array.isArray(_storyboard.scenes)) ? _storyboard.scenes : [];
+      const idx = scenes.indexOf(sc);
+      if (idx >= 0) sid = `s${String(idx + 1).padStart(2, "0")}`;
+    }
     if (sp && sp.scene_cues && sid && sp.scene_cues[sid]) {
       Object.assign(out, sp.scene_cues[sid]);
     }
@@ -447,7 +459,14 @@
     if (!Number.isFinite(at)) return 0;
     const dur = Math.max(0, opts.dur ?? 0.55);
     if (!dur) return Number(localT >= at);
-    const p = (localT - at) / dur + (opts.finishAt ? 1 : 0);
+    let p;
+    if (opts.finishAt) {
+      // 触发词贴近幕首（at < dur）时默认把起跑钳位在幕内 0，避免动画掉进负时间直接消失
+      const startT = opts.allowNegativeStart === true ? (at - dur) : Math.max(0, at - dur);
+      p = (localT - startT) / dur;
+    } else {
+      p = (localT - at) / dur;
+    }
     return Math.round(clamp(p, 0, 1) * 1e12) / 1e12;
   }
 
@@ -473,12 +492,20 @@
     return { index: -1, localT: 0, progress: 0, id: null };
   }
 
-  function evalCue(sc, localT, keyOrWord, durSec, easeFn, fallbackLocalT) {
-    const at = getCueTime(sc, keyOrWord, fallbackLocalT ?? NaN);
+  function evalCue(sc, localT, keyOrWord, durSec, easeFn, fallbackLocalT, opts = {}) {
+    let at = getCueTime(sc, keyOrWord, fallbackLocalT ?? NaN);
     if (!Number.isFinite(at)) return 0;
+    const leadSec = Number(opts && opts.leadSec != null ? opts.leadSec : 0) || 0;
+    at -= leadSec;
     const list = Array.isArray(sc?.speech_cues) ? sc.speech_cues : [];
     const cue = list.find(c => c.id === keyOrWord) || list.find(c => c.at_word === keyOrWord);
-    return stepProgress(localT, at, durSec ?? cue?.duration ?? 0.38, easeFn);
+    const dur = Math.max(0.01, Number(durSec ?? cue?.duration ?? 0.38) || 0.38);
+    if (opts && opts.finishAt) {
+      const startT = opts.allowNegativeStart === true ? (at - dur) : Math.max(0, at - dur);
+      const raw = clamp((localT - startT) / dur, 0, 1);
+      return typeof easeFn === "function" ? easeFn(raw) : easeOutCubic(raw);
+    }
+    return stepProgress(localT, at, dur, easeFn);
   }
 
   // 共享同一次动作的全片进度。跨幕时仍用原始词的时间，随机抽帧不依赖上一帧。
@@ -652,359 +679,6 @@
   /**
    * 多速层间视差容器：depth < 1 为远景慢移层，depth = 1 为主体层，depth > 1 为前景快移层
    */
-  function parallaxLayer(depth, camState, attrs, ...children) {
-    const d = Number.isFinite(Number(depth)) ? Number(depth) : 1.0;
-    const cam = camState && typeof camState === "object" ? camState : { x: 0, y: 0, zoom: 1 };
-    const delta = d - 1.0;
-    const dx = delta * Number(cam.x || 0) * 0.55;
-    const dy = delta * Number(cam.y || 0) * 0.55;
-    const sc = 1.0 + delta * (Number(cam.zoom || 1) - 1.0) * 0.35;
-    const a = attrs && typeof attrs === "object" && !(attrs instanceof Node) ? attrs : {};
-    const kids = attrs instanceof Node || typeof attrs === "string" ? [attrs, ...children] : children;
-    const baseStyle = {
-      position: "absolute",
-      inset: "0",
-      transformOrigin: "50% 50%",
-      transform: `translate3d(${dx.toFixed(2)}px, ${dy.toFixed(2)}px, 0) scale(${sc.toFixed(4)})`,
-    };
-    return el("div", Object.assign({}, a, { style: Object.assign(baseStyle, a.style || {}) }), ...kids);
-  }
-
-  /**
-   * 舞台内空间重排（如 V13 开场：主主体平滑左移缩小让位，右侧滑入新证据卡片，避免生硬切 PPT）
-   */
-  function reflowSplit(progress, opts) {
-    const o = opts || {};
-    const k = clamp(Number(progress || 0), 0, 1);
-    const eased = _resolveEase(o.ease || "easeOutCubic")(k);
-    const shiftX = Number.isFinite(Number(o.shiftX)) ? Number(o.shiftX) : -24;
-    const shiftY = Number.isFinite(Number(o.shiftY)) ? Number(o.shiftY) : 0;
-    const heroScale = Number.isFinite(Number(o.heroScale)) ? Number(o.heroScale) : 0.78;
-    const incomingFromX = Number.isFinite(Number(o.incomingFromX)) ? Number(o.incomingFromX) : 140;
-    const incomingScaleFrom = Number.isFinite(Number(o.incomingScaleFrom)) ? Number(o.incomingScaleFrom) : 0.94;
-    return {
-      k: eased,
-      heroStyle: {
-        transformOrigin: "50% 50%",
-        transform: `translate3d(${(shiftX * eased).toFixed(2)}%, ${(shiftY * eased).toFixed(2)}%, 0) scale(${lerp(1.0, heroScale, eased).toFixed(4)})`,
-      },
-      incomingStyle: {
-        opacity: clamp(eased * 1.15, 0, 1).toFixed(3),
-        transformOrigin: "50% 50%",
-        transform: `translate3d(${((1 - eased) * incomingFromX).toFixed(2)}px, 0, 0) scale(${lerp(incomingScaleFrom, 1.0, eased).toFixed(4)})`,
-      },
-    };
-  }
-
-  /**
-   * 30fps 实测盖章砸落动态字（Stamp-Drop Spring：高位放大砸入 + 阻尼过冲 + 关键词撞色与语素气口）
-   */
-  function stampText(tokens, localT, opts) {
-    const o = opts || {};
-    const items = Array.isArray(tokens) ? tokens : [tokens];
-    const startAt = Number(o.startAt != null ? o.startAt : 0);
-    const staggerSec = Number(o.staggerSec != null ? o.staggerSec : 0.085);
-    const dropPx = Number(o.dropPx != null ? o.dropPx : 96);
-    const startScale = Number(o.startScale != null ? o.startScale : 1.28);
-    const accentScale = Number(o.accentScale != null ? o.accentScale : 1.14);
-    const accentColor = o.accentColor || "#D6C2FF";
-    const baseColor = o.color || "inherit";
-    const gap = o.gap != null ? (typeof o.gap === "number" ? `${o.gap}px` : String(o.gap)) : "0.14em";
-    const containerStyle = Object.assign({
-      display: "inline-flex",
-      flexWrap: "wrap",
-      alignItems: "baseline",
-      justifyContent: "center",
-      gap,
-      fontSize: o.fontSize != null ? (typeof o.fontSize === "number" ? `${o.fontSize}px` : String(o.fontSize)) : undefined,
-      fontWeight: o.fontWeight != null ? String(o.fontWeight) : "800",
-      lineHeight: o.lineHeight != null ? String(o.lineHeight) : "1.12",
-      color: baseColor,
-    }, o.style || {});
-
-    let cursorT = startAt;
-    const nodes = [];
-    for (let i = 0; i < items.length; i++) {
-      const raw = items[i];
-      const tok = (raw && typeof raw === "object") ? raw : { text: String(raw == null ? "" : raw) };
-      if (tok.pauseBefore) cursorT += Number(tok.pauseBefore);
-      const tokenT = tok.at != null ? Number(tok.at) : cursorT;
-      cursorT = tokenT + (tok.stepAfter != null ? Number(tok.stepAfter) : staggerSec);
-
-      let sp;
-      let op;
-      if (o.progressOverride != null) {
-        sp = clamp(Number(o.progressOverride), 0, 1.2);
-        op = clamp(Number(o.progressOverride) * 1.4, 0, 1);
-      } else {
-        const dt = Number(localT || 0) - tokenT;
-        if (dt <= 0) {
-          sp = 0;
-          op = 0;
-        } else {
-          sp = spring(dt, { stiffness: Number(o.stiffness || 280), damping: Number(o.damping || 16), mass: Number(o.mass || 0.85) });
-          op = clamp(dt / 0.08, 0, 1);
-        }
-      }
-      const isAcc = Boolean(tok.accent);
-      const targetScale = Number(tok.scale != null ? tok.scale : (isAcc ? accentScale : 1.0));
-      const curScale = lerp(startScale * targetScale, targetScale, sp);
-      const curY = (1 - sp) * -dropPx;
-      // 防止放大的关键词/数字与相邻字元发生视觉重叠，自动补水平呼吸留白
-      const extraPadEm = targetScale > 1.0 ? ((targetScale - 1.0) * 0.42).toFixed(3) + "em" : "0";
-      nodes.push(el("span", {
-        className: isAcc ? "koubo-stamp-token is-accent" : "koubo-stamp-token",
-        style: {
-          display: "inline-block",
-          marginLeft: extraPadEm,
-          marginRight: extraPadEm,
-          opacity: op.toFixed(3),
-          color: tok.color || (isAcc ? accentColor : undefined),
-          fontSize: tok.fontSize != null ? (typeof tok.fontSize === "number" ? `${tok.fontSize}px` : String(tok.fontSize)) : undefined,
-          transformOrigin: "50% 65%",
-          transform: `translate3d(0, ${curY.toFixed(2)}px, 0) scale(${curScale.toFixed(4)})`,
-        },
-      }, String(tok.text || "")));
-    }
-    return el("div", { className: o.className || "koubo-stamp-text", style: containerStyle }, ...nodes);
-  }
-
-  /**
-   * 滚停数字默认接 cueRaw；若传入已缓动的 cue，须设 alreadyEased: true。
-   */
-  function rollingNumber(fromVal, toVal, progress, opts) {
-    const o = opts || {};
-    const rawP = clamp(Number(progress || 0), 0, 1);
-    const eased = o.alreadyEased ? rawP : _resolveEase(o.ease || "easeOutCubic")(rawP);
-    const val = lerp(Number(fromVal || 0), Number(toVal || 0), eased);
-    const decimals = Math.max(0, Number(o.decimals || 0));
-    const fixed = decimals > 0 ? val.toFixed(decimals) : String(Math.round(val));
-    let formatted = fixed;
-    if (o.comma !== false) {
-      const parts = fixed.split(".");
-      parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-      formatted = parts.join(".");
-    }
-    const text = `${o.prefix || ""}${formatted}${o.suffix || ""}`;
-    if (o.asString) return text;
-    const settlePulse = rawP > 0.86 ? 1 + Math.sin(clamp((rawP - 0.86) / 0.14, 0, 1) * Math.PI) * Number(o.settlePop || 0.05) : 1;
-    return el("span", {
-      className: o.className || "koubo-rolling-number",
-      style: Object.assign({
-        display: "inline-block",
-        fontVariantNumeric: "tabular-nums",
-        transform: `scale(${settlePulse.toFixed(4)})`,
-      }, o.style || {}),
-    }, text);
-  }
-
-  /**
-   * 声画联动动态字幕/重点词高亮（直接读 ctx.speech.words，随人声实时缩放提亮当前出口词与数字）
-   */
-  function kineticSubtitle(ctx, opts) {
-    const o = opts || {};
-    const words = (ctx && ctx.speech && Array.isArray(ctx.speech.words)) ? ctx.speech.words : [];
-    const t = Number(ctx && ctx.t != null ? ctx.t : 0);
-    const emphSet = new Set((Array.isArray(o.emphasisWords) ? o.emphasisWords : []).map((w) => _normCueKey(w)));
-    const accentColor = o.accentColor || "#FACC15";
-    const activeScale = Number(o.activeScale != null ? o.activeScale : 1.18);
-    const emphScale = Number(o.emphasisScale != null ? o.emphasisScale : 1.24);
-    const autoNumbers = o.autoNumbers !== false;
-    const baseColor = o.color || "#F8FAFC";
-    const dimmedColor = o.dimmedColor || "rgba(248,250,252,0.52)";
-    const children = [];
-
-    for (let i = 0; i < words.length; i++) {
-      const w = words[i];
-      const ws = Number(w.s || 0);
-      const we = Number(w.e || ws + 0.2);
-      const txt = String(w.w || "");
-      const nk = _normCueKey(txt);
-      const isSpoken = t >= ws - 0.02;
-      const isCurrent = t >= ws - 0.02 && t <= we + 0.08;
-      const isEmph = emphSet.has(nk) || (autoNumbers && /\d/.test(txt));
-      const dt = t - ws;
-      const pop = dt > 0 ? spring(dt, { stiffness: 320, damping: 18, mass: 0.75 }) : 0;
-      let sc = 1.0;
-      if (isCurrent) {
-        sc = lerp(1.0, isEmph ? emphScale : activeScale, clamp(pop, 0, 1.15));
-      } else if (isSpoken && isEmph) {
-        sc = lerp(1.0, Math.min(emphScale, 1.14), clamp(pop, 0, 1));
-      }
-      const col = isCurrent || (isSpoken && isEmph) ? accentColor : (isSpoken ? baseColor : dimmedColor);
-      children.push(el("span", {
-        className: `koubo-ks-word${isCurrent ? " is-active" : ""}${isEmph ? " is-emph" : ""}`,
-        style: {
-          display: "inline-block",
-          color: col,
-          fontWeight: (isCurrent || isEmph) ? "900" : "700",
-          transformOrigin: "50% 70%",
-          transform: `scale(${sc.toFixed(4)})`,
-          marginRight: o.wordGap || "0.06em",
-        },
-      }, txt));
-    }
-
-    return el("div", {
-      className: o.className || "koubo-kinetic-subtitle",
-      style: Object.assign({
-        display: "inline-flex",
-        flexWrap: "wrap",
-        alignItems: "baseline",
-        justifyContent: "center",
-        fontSize: o.fontSize != null ? (typeof o.fontSize === "number" ? `${o.fontSize}px` : String(o.fontSize)) : "52px",
-        lineHeight: "1.28",
-      }, o.style || {}),
-    }, ...children);
-  }
-
-  /**
-   * 对话流上推退暗组件（如 V08 开场：新句在中心打出，历史句自动平滑上移降透明度形成视觉记忆链）
-   */
-  function dialogueStream(lines, localT, opts) {
-    const o = opts || {};
-    const list = Array.isArray(lines) ? lines : [];
-    const t = Number(localT || 0);
-    const stepY = Number(o.stepY != null ? o.stepY : 78);
-    const dimOpacity = Number(o.dimOpacity != null ? o.dimOpacity : 0.28);
-    const dimScale = Number(o.dimScale != null ? o.dimScale : 0.86);
-    const cursorColor = o.cursorColor || "#E86A42";
-    const accentColor = o.accentColor || "#E86A42";
-
-    let activeIdx = -1;
-    for (let i = 0; i < list.length; i++) {
-      if (t >= Number(list[i].at || 0)) activeIdx = i;
-    }
-    const items = [];
-    for (let i = 0; i <= activeIdx; i++) {
-      const ln = list[i];
-      const dt = Math.max(0, t - Number(ln.at || 0));
-      const dur = Math.max(0.15, Number(ln.dur || 0.7));
-      const text = String(ln.text || "");
-      const charCount = i < activeIdx ? text.length : Math.max(1, Math.min(text.length, Math.floor(clamp(dt / dur, 0, 1) * text.length) + 1));
-      const shown = text.slice(0, charCount);
-      const age = activeIdx - i;
-      const shiftProg = age === 0 ? 0 : easeOutCubic(clamp((t - Number(list[activeIdx].at || 0)) / 0.28, 0, 1));
-      const visualAge = age === 0 ? 0 : (age - 1) + shiftProg;
-      const y = -visualAge * stepY;
-      const op = age === 0 ? 1.0 : lerp(1.0, Math.max(0.08, dimOpacity / Math.max(1, age * 0.7)), shiftProg);
-      const sc = age === 0 ? 1.0 : lerp(1.0, dimScale, shiftProg);
-      const acc = String(ln.accentWord || "");
-      let contentNodes;
-      if (acc && shown.includes(acc)) {
-        const idxA = shown.indexOf(acc);
-        contentNodes = [
-          shown.slice(0, idxA),
-          el("span", { style: { color: ln.accentColor || accentColor, fontWeight: "800" } }, acc),
-          shown.slice(idxA + acc.length),
-        ];
-      } else {
-        contentNodes = [shown];
-      }
-      if (i === activeIdx && o.showCursor !== false) {
-        contentNodes.push(el("span", {
-          style: {
-            display: "inline-block",
-            width: "0.45em",
-            height: "0.95em",
-            marginLeft: "6px",
-            verticalAlign: "-0.12em",
-            background: cursorColor,
-            opacity: (Math.floor(t * 4) % 2 === 0 || charCount < text.length) ? "1" : "0.25",
-          },
-        }));
-      }
-      items.push(el("div", {
-        className: `koubo-dialogue-line${age === 0 ? " is-active" : " is-past"}`,
-        style: {
-          position: "absolute",
-          left: "0",
-          right: "0",
-          top: "50%",
-          textAlign: "center",
-          opacity: op.toFixed(3),
-          transform: `translate3d(0, calc(-50% + ${y.toFixed(1)}px), 0) scale(${sc.toFixed(4)})`,
-          whiteSpace: "nowrap",
-        },
-      }, ...contentNodes));
-    }
-    return el("div", {
-      className: o.className || "koubo-dialogue-stream",
-      style: Object.assign({
-        position: "relative",
-        width: "100%",
-        height: o.height || "320px",
-        fontSize: o.fontSize != null ? (typeof o.fontSize === "number" ? `${o.fontSize}px` : String(o.fontSize)) : "48px",
-        fontWeight: "700",
-        color: o.color || "#F4F4F5",
-      }, o.style || {}),
-    }, ...items);
-  }
-
-  /**
-   * 跨幕常驻进度锚点条（如 V13 顶部 4 步累计账单条 / V09 任务清单进度，制造持续未闭合悬念）
-   */
-  function progressRail(steps, activeIndex, opts) {
-    const o = opts || {};
-    const list = Array.isArray(steps) ? steps : [];
-    const active = Number(activeIndex != null ? activeIndex : 0);
-    const activeBg = o.activeBg || "#18181B";
-    const activeColor = o.activeColor || "#FFFFFF";
-    const idleBg = o.idleBg || "rgba(148,163,184,0.16)";
-    const idleColor = o.idleColor || "rgba(148,163,184,0.85)";
-    const accentColor = o.accentColor || "#A78BFA";
-    const pills = list.map((st, idx) => {
-      const obj = (st && typeof st === "object") ? st : { label: String(st || "") };
-      const isDone = idx < active;
-      const isCur = idx === active;
-      const num = obj.num || String(idx + 1).padStart(2, "0");
-      return el("div", {
-        className: `koubo-rail-step${isCur ? " is-active" : (isDone ? " is-done" : "")}`,
-        style: {
-          display: "inline-flex",
-          alignItems: "center",
-          gap: "8px",
-          padding: "7px 14px",
-          borderRadius: "999px",
-          fontSize: o.fontSize || "18px",
-          fontWeight: isCur ? "800" : "600",
-          background: isCur ? activeBg : idleBg,
-          color: isCur ? activeColor : idleColor,
-          border: isCur ? `1px solid ${accentColor}` : "1px solid transparent",
-        },
-      },
-        el("span", { style: { color: (isCur || isDone) ? accentColor : idleColor, fontWeight: "800" } }, isDone ? "✓" : num),
-        el("span", null, String(obj.label || "")),
-        obj.value != null ? el("span", { style: { color: isCur ? accentColor : idleColor, fontVariantNumeric: "tabular-nums" } }, String(obj.value)) : null,
-      );
-    });
-    if (o.totalLabel != null) {
-      pills.push(el("div", {
-        className: "koubo-rail-total",
-        style: {
-          marginLeft: "8px",
-          padding: "7px 16px",
-          borderRadius: "999px",
-          fontSize: o.fontSize || "18px",
-          fontWeight: "900",
-          color: accentColor,
-          background: activeBg,
-          fontVariantNumeric: "tabular-nums",
-        },
-      }, String(o.totalLabel)));
-    }
-    return el("div", {
-      className: o.className || "koubo-progress-rail",
-      style: Object.assign({
-        display: "inline-flex",
-        alignItems: "center",
-        flexWrap: "wrap",
-        gap: "10px",
-      }, o.style || {}),
-    }, ...pills);
-  }
-
-  /* ── 3. 轻量 DOM / SVG 构造助手 ─────────────────────────────────── */
   function el(tag, attrs, ...children) {
     const node = document.createElement(tag);
     if (attrs && typeof attrs === "object") {
@@ -1077,635 +751,12 @@
     ];
   }
 
-  function opticalTiltStage(o = {}, ...children) {
-    const s = theme(o);
-    const band = o.focusBand ?? [0.28, 0.72];
-    const lo = unit(Array.isArray(band) ? band[0] : (1 - band) / 2) * 100;
-    const hi = unit(Array.isArray(band) ? band[1] : (1 + band) / 2) * 100;
-    const grain = unit(o.grainOpacity ?? s.optical_grain);
-    const noise = '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160"><filter id="n"><feTurbulence type="fractalNoise" baseFrequency=".78" numOctaves="3" seed="17"/></filter><rect width="100%" height="100%" filter="url(#n)"/></svg>';
-    return surface(o, s, {
-      width: "100%", height: "100%", transformOrigin: o.origin || "center",
-      transform: `perspective(${px(o.perspective ?? 1400)}) rotateX(${o.tiltX ?? 0}deg) rotateY(${o.tiltY ?? 0}deg)`,
-    }, children,
-    o.dofBlurPx > 0 && box({ ...fill, pointerEvents: "none", backdropFilter: `blur(${o.dofBlurPx}px)`,
-      maskImage: `linear-gradient(black,transparent ${lo}%,transparent ${hi}%,black)` }),
-    grain > 0 && box({ ...fill, pointerEvents: "none", opacity: grain,
-      background: `url("data:image/svg+xml,${encodeURIComponent(noise)}") repeat`, mixBlendMode: o.grainBlend || "multiply" }));
-  }
-
-  /**
-   * 多关键帧 3D 虚拟摄影机轨迹采样器（100% 确定性）
-   * keyframes: [{ t, x, y, z, zoom, rotX, rotY, rotZ, perspective, focusY, focusBand, focusAngle, dofPx, ease }]
-   */
-  function sampleCameraTrack(keyframes, t) {
-    const kfs = Array.isArray(keyframes) ? keyframes.slice().sort((a, b) => Number(a.t || 0) - Number(b.t || 0)) : [];
-    const base = {
-      x: 0, y: 0, z: 0, zoom: 1,
-      rotX: 0, rotY: 0, rotZ: 0,
-      perspective: 820,
-      focusY: 0.5, focusBand: 0.24, focusAngle: 0, dofPx: 16,
-      vx: 0, vy: 0,
-    };
-    if (!kfs.length) return base;
-    const tt = Number(t || 0);
-    const mergePose = (kf) => Object.assign({}, base, kf || {});
-    if (tt <= Number(kfs[0].t || 0)) return mergePose(kfs[0]);
-    if (tt >= Number(kfs[kfs.length - 1].t || 0)) return mergePose(kfs[kfs.length - 1]);
-    let idx = 0;
-    for (let i = 0; i < kfs.length - 1; i++) {
-      if (tt >= Number(kfs[i].t || 0) && tt <= Number(kfs[i + 1].t || 0)) { idx = i; break; }
-    }
-    const a = mergePose(kfs[idx]);
-    const b = mergePose(kfs[idx + 1]);
-    const dt = Math.max(1e-4, Number(b.t || 0) - Number(a.t || 0));
-    const u = clamp((tt - Number(a.t || 0)) / dt, 0, 1);
-    const eFn = _resolveEase(b.ease || a.ease || "easeInOutCubic");
-    const k = eFn(u);
-    const numKeys = ["x", "y", "z", "zoom", "rotX", "rotY", "rotZ", "perspective", "focusY", "focusBand", "focusAngle", "dofPx"];
-    const out = Object.assign({}, base);
-    for (const nk of numKeys) out[nk] = lerp(Number(a[nk]), Number(b[nk]), k);
-    // 瞬时速度估算（用于甩镜动态模糊）
-    const eps = 0.016;
-    const kNext = eFn(clamp((tt + eps - Number(a.t || 0)) / dt, 0, 1));
-    out.vx = ((Number(b.x) - Number(a.x)) * (kNext - k)) / eps;
-    out.vy = ((Number(b.y) - Number(a.y)) * (kNext - k)) / eps;
-    return out;
-  }
-
-  /**
-   * 电影级 3D 光学微距摄影机舞台：
-   * - 超画幅真实物理平面（纸张/亮屏显示器/暗房显示器/裸空间）置于暗房影棚空间，大倾角时自然露出真实物理边缘/边框
-   * - 支持子元素 preserve-3d + translateZ 真实立体视差与投射阴影
-   * - 屏幕空间 4 层渐进移轴浅景深虚化（零断层鬼影）+ 影棚顶光/暗角/反光/胶片微粒
-   */
-  function cinemaCameraRig(o = {}, ...worldChildren) {
-    const s = theme(o);
-    const cam = o.cam || {};
-    const persp = Number(o.perspective ?? cam.perspective ?? 820);
-    const camX = Number(o.x ?? cam.x ?? 0);
-    const camY = Number(o.y ?? cam.y ?? 0);
-    const camZ = Number(o.z ?? cam.z ?? 0);
-    const zoom = Number(o.zoom ?? cam.zoom ?? 1.0);
-    const rotX = Number(o.rotX ?? o.tiltX ?? cam.rotX ?? 0);
-    const rotY = Number(o.rotY ?? o.tiltY ?? cam.rotY ?? 0);
-    const rotZ = Number(o.rotZ ?? o.rollZ ?? cam.rotZ ?? 0);
-    const worldW = Number(o.worldW ?? 1440);
-    const worldH = Number(o.worldH ?? 1920);
-    const surfaceKind = String(o.surfaceKind || "bare");
-    const dofPx = Math.max(0, Number(o.dofPx ?? cam.dofPx ?? 16));
-    const focusY = clamp(Number(o.focusY ?? cam.focusY ?? 0.50), 0.05, 0.95);
-    const focusBand = clamp(Number(o.focusBand ?? cam.focusBand ?? 0.24), 0.04, 0.85);
-    const focusAngle = Number(o.focusAngle ?? cam.focusAngle ?? 0);
-    const vignette = clamp(Number(o.vignette ?? 0.46), 0, 0.92);
-    const glare = clamp(Number(o.glare ?? (surfaceKind.includes("monitor") ? 0.16 : 0.0)), 0, 0.65);
-    const grain = unit(o.grainOpacity ?? 0.062);
-    const mBlur = Math.max(0, Number(o.motionBlurPx ?? 0));
-
-    // 物理平面外观
-    let worldStyle = {
-      position: "absolute",
-      left: "50%",
-      top: "50%",
-      width: `${worldW}px`,
-      height: `${worldH}px`,
-      marginLeft: `${-worldW / 2}px`,
-      marginTop: `${-worldH / 2}px`,
-      transformStyle: "preserve-3d",
-      boxSizing: "border-box",
-    };
-    if (surfaceKind === "paper") {
-      Object.assign(worldStyle, {
-        background: o.worldBg || "linear-gradient(108deg, #e7e3da 0%, #f3f0e8 36%, #f0ece3 70%, #e1dcd1 100%)",
-        borderRadius: "4px",
-        boxShadow: "0 46px 130px rgba(0,0,0,0.88), 0 8px 28px rgba(0,0,0,0.55), inset 0 0 0 1px rgba(255,255,255,0.65)",
-      });
-    } else if (surfaceKind === "monitor") {
-      Object.assign(worldStyle, {
-        background: o.worldBg || "linear-gradient(155deg, #f6f5f1 0%, #efeee9 58%, #e4e2dc 100%)",
-        borderRadius: "28px",
-        border: "18px solid #161619",
-        boxShadow: "0 54px 140px rgba(0,0,0,0.92), 0 0 0 2px rgba(255,255,255,0.12), 0 0 85px rgba(255,248,235,0.14)",
-      });
-    } else if (surfaceKind === "dark_monitor") {
-      Object.assign(worldStyle, {
-        background: o.worldBg || "linear-gradient(155deg, #17171a 0%, #0f0f12 62%, #0a0a0d 100%)",
-        borderRadius: "28px",
-        border: "18px solid #1c1d21",
-        boxShadow: "0 54px 140px rgba(0,0,0,0.95), 0 0 0 2px rgba(255,255,255,0.10), 0 0 95px rgba(120,160,255,0.08)",
-      });
-    } else {
-      Object.assign(worldStyle, {
-        background: o.worldBg || "transparent",
-      });
-    }
-    if (o.worldStyle) Object.assign(worldStyle, o.worldStyle);
-
-    // 物理平面内嵌的细微 LCD 像素纹 / 纸面顶光
-    const surfaceExtras = [];
-    if (surfaceKind === "monitor" || surfaceKind === "dark_monitor") {
-      surfaceExtras.push(box({
-        ...fill, pointerEvents: "none", borderRadius: "inherit",
-        backgroundImage: "repeating-linear-gradient(0deg, rgba(0,0,0,0.03) 0px, rgba(0,0,0,0.03) 1px, transparent 1px, transparent 3px)",
-        opacity: surfaceKind === "monitor" ? 0.55 : 0.45,
-      }));
-    }
-    if (glare > 0) {
-      surfaceExtras.push(box({
-        ...fill, pointerEvents: "none", borderRadius: "inherit",
-        background: `linear-gradient(125deg, rgba(255,255,255,${(glare * 0.85).toFixed(3)}) 0%, rgba(255,255,255,${(glare * 0.22).toFixed(3)}) 24%, transparent 52%, rgba(255,255,255,${(glare * 0.14).toFixed(3)}) 100%)`,
-      }));
-    }
-
-    const worldNode = box(worldStyle, ...worldChildren, ...surfaceExtras);
-
-    const camContainer = box({
-      ...fill,
-      transformStyle: "preserve-3d",
-      perspective: `${persp.toFixed(1)}px`,
-      perspectiveOrigin: `${Number(o.perspX ?? 50).toFixed(1)}% ${Number(o.perspY ?? 50).toFixed(1)}%`,
-      filter: mBlur > 0.2 ? `blur(${mBlur.toFixed(2)}px)` : undefined,
-    },
-      box({
-        ...fill,
-        transformStyle: "preserve-3d",
-        transformOrigin: "50% 50%",
-        transform: `translate3d(${camX.toFixed(2)}px, ${camY.toFixed(2)}px, ${camZ.toFixed(2)}px) scale(${zoom.toFixed(4)}) rotateX(${rotX.toFixed(3)}deg) rotateY(${rotY.toFixed(3)}deg) rotateZ(${rotZ.toFixed(3)}deg)`,
-      }, worldNode)
-    );
-
-    // 屏幕空间 4 层渐进移轴浅景深虚化（随 focusAngle 贴合倾斜焦平面）
-    const dofLayers = [];
-    if (dofPx > 0.3) {
-      const half = focusBand * 0.5;
-      const tiers = [
-        { b: Math.max(1.8, dofPx * 0.16), pad: 0.00, feather: 0.13 },
-        { b: Math.max(4.0, dofPx * 0.38), pad: 0.08, feather: 0.18 },
-        { b: Math.max(8.0, dofPx * 0.70), pad: 0.18, feather: 0.20 },
-        { b: dofPx,                       pad: 0.30, feather: 0.22 },
-      ];
-      for (const tr of tiers) {
-        const topFull = clamp((focusY - half - tr.pad - tr.feather) * 100, -10, 100);
-        const topClear = clamp((focusY - half - tr.pad) * 100, 0, 100);
-        const botClear = clamp((focusY + half + tr.pad) * 100, 0, 100);
-        const botFull = clamp((focusY + half + tr.pad + tr.feather) * 100, 0, 110);
-        const grad = `linear-gradient(180deg, rgba(0,0,0,1) ${topFull.toFixed(1)}%, rgba(0,0,0,0) ${topClear.toFixed(1)}%, rgba(0,0,0,0) ${botClear.toFixed(1)}%, rgba(0,0,0,1) ${botFull.toFixed(1)}%)`;
-        dofLayers.push(box({
-          position: "absolute",
-          left: "-22%", top: "-22%", width: "144%", height: "144%",
-          pointerEvents: "none",
-          transform: `rotate(${focusAngle.toFixed(2)}deg)`,
-          backdropFilter: `blur(${tr.b.toFixed(2)}px)`,
-          WebkitBackdropFilter: `blur(${tr.b.toFixed(2)}px)`,
-          maskImage: grad,
-          WebkitMaskImage: grad,
-        }));
-      }
-    }
-
-    // 影棚光学暗角与顶光层次
-    const lampLayer = o.studioLight !== false && box({
-      ...fill, pointerEvents: "none",
-      background: `radial-gradient(ellipse 78% 66% at 50% ${(focusY * 100).toFixed(1)}%, rgba(255,250,240,${(o.lampStrength ?? 0.07).toFixed(3)}) 0%, transparent 56%, rgba(8,7,6,${vignette.toFixed(3)}) 100%)`,
-    });
-
-    const noiseSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="180" height="180"><filter id="g"><feTurbulence type="fractalNoise" baseFrequency=".82" numOctaves="3" seed="29"/></filter><rect width="100%" height="100%" filter="url(#g)"/></svg>';
-    const grainLayer = grain > 0 && box({
-      ...fill, pointerEvents: "none", opacity: grain,
-      background: `url("data:image/svg+xml,${encodeURIComponent(noiseSvg)}") repeat`,
-      mixBlendMode: o.grainBlend || "overlay",
-    });
-
-    const rootNode = surface(o, s, {
-      position: "absolute",
-      inset: 0,
-      overflow: "hidden",
-      background: o.studioBg || "radial-gradient(ellipse 92% 84% at 50% 48%, #1d1a17 0%, #090807 100%)",
-    }, camContainer, ...dofLayers, lampLayer, grainLayer, o.screenOverlay || null);
-    if (rootNode && rootNode.dataset) rootNode.dataset.kouboOwnsCamera = "1";
-    return rootNode;
-  }
-
-  /**
-   * 极速匹配剪辑快闪蒙太奇原语（0.20s–0.40s/镜，锁定视觉锚点并自带微推镜/快门闪切）
-   * shots: [{ dur, microZoom, microPanX, microPanY, rotZ, render(sCtx) }]
-   */
-  function flashMontage(shots, localT, o = {}) {
-    const list = Array.isArray(shots) ? shots : [];
-    if (!list.length) return box({ ...fill });
-    const defaultDur = Math.max(0.06, Number(o.shotDur ?? 0.26));
-    let acc = 0;
-    let activeIdx = list.length - 1;
-    let shotT = 0;
-    let shotDur = defaultDur;
-    const t = Math.max(0, Number(localT || 0));
-    for (let i = 0; i < list.length; i++) {
-      const d = Math.max(0.05, Number(list[i]?.dur ?? defaultDur));
-      if (t < acc + d || i === list.length - 1) {
-        activeIdx = i;
-        shotT = clamp(t - acc, 0, d);
-        shotDur = d;
-        break;
-      }
-      acc += d;
-    }
-    const shot = list[activeIdx];
-    const shotP = clamp(shotT / shotDur, 0, 1);
-    const zStart = Number(shot?.zoomFrom ?? o.zoomFrom ?? 1.0);
-    const zEnd = Number(shot?.zoomTo ?? o.zoomTo ?? 1.055);
-    const sc = lerp(zStart, zEnd, shotP);
-    const pxShift = lerp(Number(shot?.panFromX ?? 0), Number(shot?.panToX ?? 0), shotP);
-    const pyShift = lerp(Number(shot?.panFromY ?? 0), Number(shot?.panToY ?? 0), shotP);
-    const rot = lerp(Number(shot?.rotFrom ?? 0), Number(shot?.rotTo ?? 0), shotP);
-    const shutterPop = (o.shutterFlash !== false && shotT < 0.045) ? (1 + (1 - shotT / 0.045) * 0.08) : 1.0;
-
-    const content = typeof shot?.render === "function"
-      ? shot.render({ idx: activeIdx, shotT, shotDur, shotP, total: list.length })
-      : (shot?.node || null);
-
-    return box({
-      ...fill,
-      overflow: "hidden",
-      background: "#08080a",
-    },
-      box({
-        ...fill,
-        transformOrigin: "50% 50%",
-        transform: `translate3d(${pxShift.toFixed(1)}px, ${pyShift.toFixed(1)}px, 0) scale(${sc.toFixed(4)}) rotate(${rot.toFixed(2)}deg)`,
-        filter: shutterPop > 1.005 ? `brightness(${shutterPop.toFixed(3)})` : undefined,
-      }, content)
-    );
-  }
-
-  function spotlightDeck(items, activeIndexOrMix, o = {}) {
-    const s = theme(o);
-    const mix = clamp(Number(activeIndexOrMix ?? o.activeMix) || 0, 0, Math.max(0, items.length - 1));
-    return surface(o, s, { display: "flex", gap: px(o.gap ?? 24), height: "100%",
-      flexDirection: o.direction || "row" }, items.map((item, i) => {
-      const k = smoothstep(0, 1, 1 - Math.abs(i - mix));
-      return box({ ...center, overflow: "hidden", position: "relative", minWidth: 0, minHeight: 0,
-        flex: `${lerp(1, o.weight ?? 2.2, k)} 1 0%`, borderRadius: px(s.radius), background: s.surface,
-        opacity: lerp(o.dim ?? 0.55, 1, k), transform: `scale(${lerp(0.94, 1, k)})`,
-        filter: `grayscale(${1 - k})`, boxShadow: s.shadow, ...o.cardStyle, ...item?.cardStyle },
-      cardContent(item), box({ ...fill, borderRadius: "inherit", opacity: k, pointerEvents: "none",
-        boxShadow: `inset 0 0 0 ${px(o.stroke ?? 3)} ${o.accent || s.accent}` }));
-    }));
-  }
-
-  function radialRing(value, rawProgress, o = {}) {
-    const s = theme(o);
-    const p = _resolveEase(o.ease)(unit(rawProgress));
-    const size = o.size ?? 340;
-    const fraction = unit(value / (o.max || 100)) * p;
-    const circle = { cx: 50, cy: 50, r: 44, fill: "none", "stroke-width": o.stroke ?? 6 };
-    return surface(o, s, { ...center, width: px(size), gap: "0.5em", textAlign: "center" },
-      box({ ...center, width: "100%", aspectRatio: "1", position: "relative" },
-        svg("svg", { viewBox: "0 0 100 100", style: { ...fill, width: "100%", height: "100%" } },
-          svg("circle", { ...circle, stroke: o.track || s.accent_soft }),
-          svg("circle", { ...circle, stroke: o.accent || s.accent, pathLength: 1,
-            "stroke-dasharray": `${fraction} 1`, "stroke-linecap": "round", opacity: fraction ? 1 : 0,
-            transform: "rotate(-90 50 50)" })),
-        box({ ...center, gap: "0.2em" },
-          rollingNumber(0, value, p, { alreadyEased: true, decimals: o.decimals,
-            suffix: o.suffix ?? "%", prefix: o.prefix, settlePop: 0,
-            style: { fontSize: px(o.fontSize ?? size * 0.19), fontWeight: 700, ...o.numberStyle } }),
-          o.subtitle && box({ color: s.muted, fontSize: px(size * 0.058), ...o.subtitleStyle }, o.subtitle))),
-      o.note && box({ color: s.muted, fontSize: px(size * 0.05), ...o.noteStyle }, o.note));
-  }
-
-  function metricBarCompare(rows, rawProgress, o = {}) {
-    const s = theme(o);
-    const p = _resolveEase(o.ease)(unit(rawProgress));
-    const max = o.max || Math.max(1, ...rows.map(row => Number(row.value ?? row) || 0));
-    return surface(o, s, { display: "grid", gap: px(o.gap ?? 16), fontVariantNumeric: "tabular-nums" },
-      rows.map((row, i) => {
-        const value = Number(row.value ?? row) || 0;
-        const high = row.highlight ?? (i === o.highlightIndex);
-        const color = row.color || (high ? o.accent || s.accent : s.muted);
-        return box({ display: "grid", gridTemplateColumns: o.columns || "1fr 4fr 1fr", alignItems: "center",
-          gap: "0.7em", ...o.rowStyle }, row.label ?? "",
-          box({ background: s.accent_soft, borderRadius: px(s.radius), overflow: "hidden" },
-            box({ width: unit(value / max) * p * 100 + "%", height: px(o.height ?? 16), background: color })),
-          rollingNumber(0, value, p, { alreadyEased: true, settlePop: 0, decimals: o.decimals,
-            suffix: row.suffix ?? o.suffix ?? "%", style: { color, textAlign: "right" } }));
-      }));
-  }
-  function odometerNumber(fromVal, toVal, rawProgress, o = {}) {
-    const s = theme(o);
-    const raw = unit(rawProgress);
-    const ease = _resolveEase(o.ease);
-    const p = ease(raw);
-    const decimals = clamp(Math.trunc(o.decimals || 0), 0, 12);
-    const scale = 10 ** decimals;
-    const from = Math.round(fromVal * scale), to = Math.round(toVal * scale);
-    const current = lerp(from, to, p);
-    const value = Math.abs(current);
-    const whole = Math.floor(value);
-    const digits = Math.max(decimals + 1, o.minDigits || 1, String(whole).length);
-    const velocity = raw > 0 && raw < 1 && from !== to
-      ? Math.abs(ease(unit(raw + 0.001)) - ease(unit(raw - 0.001))) / 0.002 : 0;
-    const blur = Math.round(unit(velocity / 2) * (o.blurY ?? 1.8) * 100) / 100;
-    const filterId = o.filterId || "koubo-roll-" + Math.round(blur * 100);
-    const wheels = [];
-    // 高位只在低位即将进位时转动，倒放与负数也只由当前值决定。
-    for (let i = digits - 1; i >= 0; i--) {
-      const place = 10 ** i;
-      const digit = Math.floor(whole / place) % 10;
-      const offset = whole % place === place - 1 ? value - whole : 0;
-      if (i === decimals - 1) wheels.push(".");
-      else if (o.comma !== false && i < digits - 1 && (i + 1 - decimals) % 3 === 0 && i >= decimals) wheels.push(",");
-      wheels.push(box({ overflow: "hidden", height: "1.2em", width: "1ch" },
-        box({ transform: `translateY(${-1.2 * offset}em)`,
-          filter: blur && offset ? `url(#${filterId})` : "none" },
-        box({}, digit), box({}, (digit + 1) % 10))));
-    }
-    return surface(o, s, { display: "inline-flex", alignItems: "center", fontVariantNumeric: "tabular-nums",
-      lineHeight: 1.2, fontWeight: 700, fontSize: px(o.fontSize ?? 96) },
-    blur > 0 && svg("svg", { width: 0, height: 0, style: { position: "absolute" } },
-      svg("defs", {}, svg("filter", { id: filterId }, svg("feGaussianBlur", { stdDeviation: "0 " + blur })))),
-    o.prefix, current < 0 ? "−" : "", wheels, o.suffix);
-  }
-
   function typedText(text, progress, t, color) {
     const chars = Array.from(text || "");
     return box({ whiteSpace: "pre-wrap", overflowWrap: "anywhere" },
       chars.slice(0, Math.floor(chars.length * unit(progress))).join(""),
       el("span", { style: { display: "inline-block", height: "1em", width: "0.08em",
         verticalAlign: "text-bottom", background: color, opacity: t % 0.9 < 0.52 ? 1 : 0 } }));
-  }
-
-  function livePromptCursor(o = {}) {
-    const s = theme(o);
-    const p = unit(o.progress);
-    const t = o.localT ?? p * 5;
-    const accent = o.accent || s.accent;
-    const sent = p >= (o.clickAt ?? 0.84);
-    const clickAt = o.clickAt ?? 0.84;
-    const press = unit(1 - Math.abs(p - clickAt) / 0.055);
-    const move = smoothstep(o.moveAt ?? 0.36, clickAt, p);
-    const path = o.path || [[12, 15], [35, 98], [72, 12], [87, 72]];
-    const coord = i => {
-      const [a, b, c, d] = path.map(pt => pt[i]);
-      const u = 1 - move;
-      return u ** 3 * a + 3 * u ** 2 * move * b + 3 * u * move ** 2 * c + move ** 3 * d;
-    };
-    const fly = easeOutCubic(unit(o.fileProgress ?? p / 0.3));
-    const bars = Array.from({ length: o.bars ?? 18 }, (_, i) => {
-      const wave = o.waveform?.[i] ?? Math.abs(Math.sin(i * 1.72 + t * 6) * Math.cos(i * 0.3 - t * 4));
-      return box({ width: "0.12em", height: (0.12 + unit(wave) * (sent ? 0.2 : 0.95)) + "em",
-        borderRadius: "1em", background: accent });
-    });
-    return surface(o, s, { background: s.surface, boxShadow: s.shadow, borderRadius: px(s.radius),
-      padding: "1em 26% 1em 1em", fontSize: px(o.fontSize ?? 30), display: "grid", gap: "0.6em" },
-    o.file && box({ width: "fit-content", padding: ".18em .6em", background: s.accent_soft, fontSize: ".72em",
-      borderRadius: px(s.radius), opacity: fly, transform: `translate(${(1 - fly) * -30}%,${(fly - 1) * 200}%)` }, o.file),
-    typedText(o.text, o.typeProgress ?? p / 0.65, t, accent),
-    box({ display: "flex", gap: "0.1em", alignItems: "center", height: "1.2em" }, bars),
-    box({ ...center, position: "absolute", right: "3%", top: "55%", width: "20%", height: "34%",
-      fontSize: ".78em", background: sent ? s.accent_soft : accent, color: sent ? s.ink : s.ink_dark,
-      borderRadius: px(s.radius), transform: `scale(${1 - press * 0.1})`, ...o.buttonStyle },
-      sent ? o.sentLabel ?? "已发送 ✓" : o.sendLabel ?? "发送"),
-    svg("svg", { viewBox: "0 0 30 36", style: { position: "absolute", width: "1.1em",
-      left: coord(0) + "%", top: coord(1) + "%", transform: `scale(${1 - press * 0.2})` } },
-      svg("path", { d: "M2 2L26 21L15 22L10 33Z", fill: s.ink, stroke: s.surface, "stroke-width": 2 })));
-  }
-
-  function mediaHudOverlay(o = {}) {
-    const s = theme(o);
-    const p = unit(o.progress);
-    const items = o.items || [];
-    const active = o.activeIndex ?? p * items.length - 1;
-    const accent = o.accent || s.accent;
-    return surface(o, s, { position: "absolute", left: "8%", right: "8%", bottom: "14%",
-      background: s.surface_dark, color: s.ink_dark, backdropFilter: `blur(${o.blur ?? 20}px)`,
-      borderRadius: px(s.radius), padding: ".85em 1.2em", fontSize: px(o.fontSize ?? 32),
-      boxShadow: s.shadow, display: "grid", gap: "0.7em" },
-    items.length > 0 && box({ display: "flex", gap: "1.4em", flexWrap: "wrap", ...o.rowStyle },
-      items.map((item, i) => box({ opacity: lerp(0.35, 1, unit(active + 1 - i)), fontVariantNumeric: "tabular-nums",
-        display: "flex", gap: ".45em", alignItems: "baseline" },
-      box({ width: ".28em", height: ".28em", background: accent, borderRadius: "50%", alignSelf: "center" }),
-      el("span", { style: { fontWeight: 800 } }, typeof item === "object" ? item.label : item),
-      typeof item === "object" && item.value != null && el("span", { style: { fontSize: ".72em", opacity: 0.78 } }, item.value)))),
-    o.text && typedText(o.text, o.typeProgress ?? p, o.localT ?? p * 5, accent));
-  }
-
-  function perspectiveFilmstrip(cards, progress, o = {}) {
-    const s = theme(o);
-    const current = unit(progress) * Math.max(0, cards.length - 1);
-    const width = o.widthPct ?? 40;
-    return surface(o, s, { height: "100%", overflow: "hidden", perspective: px(o.perspective ?? 1200) },
-      cards.map((item, i) => {
-        const d = i - current;
-        return box({ ...center, position: "absolute", left: (50 - width / 2) + "%", top: "6%",
-          width: width + "%", height: "74%", overflow: "hidden", borderRadius: px(s.radius),
-          background: s.surface, boxShadow: s.shadow, opacity: unit(1 - Math.abs(d) * 0.26),
-          transform: `translateX(${d * (o.stepPct ?? 108)}%) rotateY(${clamp(-d, -1, 1) * (o.tilt ?? 18)}deg)`,
-          ...o.cardStyle, ...item?.cardStyle }, cardContent(item));
-      }),
-      box({ position: "absolute", bottom: "4%", width: "100%", display: "flex", justifyContent: "center",
-        gap: ".5em", ...o.rankStyle }, cards.map((card, i) => {
-        const active = i === Math.round(current);
-        return box({ padding: ".2em .65em", borderRadius: "2em", color: active ? s.ink_dark : s.muted,
-          background: active ? o.accent || s.accent : s.surface }, card.rank ?? "#" + (i + 1));
-      })));
-  }
-
-  function bentoRecapWall(items, progress, o = {}) {
-    const s = theme(o);
-    const cols = Math.max(1, o.columns ?? 3);
-    const rows = Math.max(1, Math.ceil(items.length / cols));
-    return surface(o, s, { display: "grid", height: "100%", gap: px(o.gap ?? 20),
-      gridTemplateColumns: `repeat(${cols}, minmax(0,1fr))`, gridTemplateRows: `repeat(${rows}, minmax(0,1fr))` },
-    items.map((item, i) => {
-      const k = easeOutCubic(unit((unit(progress) - (i / Math.max(1, items.length - 1)) * 0.68) / 0.32));
-      return box({ ...center, position: "relative", overflow: "hidden", background: s.surface,
-        boxShadow: s.shadow, borderRadius: px(s.radius), opacity: k,
-        transform: `translateY(${(1 - k) * 15}%) scale(${lerp(0.9, 1, k)})`,
-        ...o.cardStyle, ...item?.cardStyle }, cardContent(item));
-    }));
-  }
-
-  function editorialMark(text, rawProgress, o = {}) {
-    const s = theme(o);
-    const p = easeOutCubic(unit(rawProgress));
-    return el("span", { style: { display: "inline-block", fontFamily: o.fontFamily || s.fontFamily,
-      color: s.ink, padding: o.sticker ? ".14em .4em" : "0 .04em", boxShadow: o.sticker ? s.shadow : "none",
-      background: `linear-gradient(${o.color || s.accent_soft} 0 0) left bottom / ${p * 100}% ${o.sticker ? 100 : o.heightPct ?? 42}% no-repeat`,
-      transform: `rotate(${o.rotate ?? (o.sticker ? -3 : 0)}deg)`, ...o.style } }, text);
-  }
-
-  function editorialChrome(o = {}) {
-    const s = theme(o);
-    const at = o.sourcePosition || s.source_note_position || "bottom_left";
-    const inset = o.inset ?? "4%";
-    return surface(o, s, { ...fill, pointerEvents: "none", fontSize: px(o.fontSize ?? 18), color: s.muted },
-      o.sourceNote && box({ position: "absolute", [at.includes("right") ? "right" : "left"]: inset,
-        [at.includes("top") ? "top" : "bottom"]: inset, ...o.sourceStyle }, o.sourceNote),
-      o.brandTag && box({ position: "absolute", top: inset, right: inset, letterSpacing: ".08em",
-        ...o.brandStyle }, o.brandTag));
-  }
-
-  // 概率表的表头与数值格共用坐标系，光标可用小数行列跨格移动。
-  function probabilityMatrix(rows, cols, values, o = {}) {
-    const s = theme(o), dark = o.polarity === "dark";
-    const ink = dark ? s.ink_dark : s.ink;
-    const accent = o.accentColor || s.vermilion, heat = o.heatColor || s.amber;
-    const n = cols.length, m = rows.length, head = 1.55;
-    const scan = unit(o.scanProgress), reveal = unit(o.revealProgress ?? 1);
-    const grid = { display: "grid", gridTemplateColumns: `${head}fr repeat(${Math.max(1,n)},minmax(0,1fr))`,
-      position: "relative", minHeight: 0 };
-    const cell = { ...center, position: "relative", minWidth: 0, textAlign: "center",
-      borderBottom: "1px solid currentColor", borderColor: "color-mix(in srgb,currentColor 14%,transparent)" };
-    const header = { ...cell, fontSize: ".91em", fontWeight: 600 };
-    const [r, c] = o.cursorAt || [];
-    const cursor = Number.isFinite(r) && Number.isFinite(c);
-    return surface(o, s, {
-      width: "100%", height: "100%", display: "grid", gridTemplateRows: `repeat(${m+1},1fr)`,
-      background: dark ? s.bg_dark : s.paper, color: ink, fontVariantNumeric: "tabular-nums",
-      fontSize: `${Math.min(3.25, 21/(n+head), 25/(m+1))}vmin`,
-    }, box(grid, box({ ...header, fontSize: ".72em", padding: "0 .5em", color: s.muted },
-      o.cornerLabel ?? "当前词 / 下一个词"), cols.map(col => box(header, col))),
-    rows.map((row, i) => {
-      const active = i === o.activeRow;
-      const opacity = smoothstep(0, 1, reveal * (m + 1) - i);
-      return box({ ...grid, opacity, transform: `translateY(${(1-opacity)*.45}em)` },
-        box({ ...header, opacity: dark && !active ? .4 : 1, color: active ? (dark ? heat : accent) : ink }, row),
-        cols.map((_, j) => {
-          const p = unit(values?.[i]?.[j]);
-          const hit = o.hitCell?.[0] === i && o.hitCell[1] === j;
-          const x = scan * n - j;
-          const glow = active && scan > 0 && scan < 1 ? 1 - unit(Math.abs(x - .5) / 1.5) : 0;
-          const tint = dark ? 4 + 12 * p + 22 * glow : p ? 7 + 65 * Math.sqrt(p) : 0;
-          return box({ ...cell, opacity: !dark || active || hit ? 1 : .27,
-            background: hit && dark ? accent : `color-mix(in srgb,${heat} ${tint}%,transparent)`,
-            boxShadow: hit ? `inset 0 0 0 .08em ${accent},0 0 .8em color-mix(in srgb,${accent} 35%,transparent)` : "none",
-            color: hit && dark ? s.ink_dark : ink, fontWeight: hit ? 750 : 500,
-          }, p.toFixed(o.decimals ?? 4));
-        }),
-        dark && active && scan > 0 && scan < 1 && box({ position: "absolute", top: 0, bottom: 0,
-          left: `${100*(head + scan*n)/(n+head)}%`, width: ".065em", background: heat,
-          boxShadow: `0 0 .6em .08em ${heat}` }));
-    }),
-    cursor && svg("svg", { viewBox: "0 0 24 28", style: { position: "absolute", width: "1.05em",
-      left: `${100*(head+c+.85)/(n+head)}%`, top: `${100*(r+1.73)/(m+1)}%`,
-      transform: `scale(${1-.18*unit(o.clickProgress)})`, transformOrigin: "top left",
-      filter: "drop-shadow(0 .08em .09em #0005)" } },
-      svg("path", { d: "M2 2L21 15L13 16L18 24L14 26L9 17L3 23Z", fill: s.ink,
-        stroke: s.ink_dark, "stroke-width": 1.4, "stroke-linejoin": "round" })));
-  }
-
-  // 只生成视窗内的刻度。速度为每秒移动的数值，按可视跨度换算快门拖影。
-  function precisionRuler(ticks, currentVal, o = {}) {
-    const s = theme(o), accent = o.accentColor || s.vermilion;
-    const { min = 0, max = 100, majorStep = 10, minorPerMajor = 5, highlights = [] } = ticks;
-    const span = Math.max(.001, Number(o.span) || 80);
-    const count = Math.max(1, Math.trunc(minorPerMajor) || 1);
-    const step = majorStep > 0 ? majorStep / count : span / 10;
-    const start = currentVal - span / 2;
-    const blur = Math.min(5, Math.abs(o.velocity || 0) * 2 / span).toFixed(2);
-    const id = "koubo-pan-" + blur.replace(".", "-");
-    const filter = +blur ? `url(#${id})` : "none";
-    const marks = [];
-    function mark(value, major, special) {
-      const x = (value - start) / span;
-      if (x < 0 || x > 1 || value < min || value > max) return;
-      marks.push(box({ position: "absolute", left: `${100*x}%`, top: 0,
-        height: major ? "29%" : "16%", width: special ? ".08em" : "1px",
-        background: special ? accent : "currentColor", opacity: major ? 1 : .48 },
-      // 近邻年份分层，避免 1838 与 1840 的字面重叠。
-      major && box({ position: "absolute", top: special ? "220%" : "115%", left: 0, transform: "translateX(-50%)",
-        color: special ? accent : "inherit", fontFamily: s.serif, whiteSpace: "nowrap" },
-      o.labelFormat ? o.labelFormat(value) : value)));
-    }
-    const first = Math.max(0, Math.ceil((start-min)/step));
-    const last = Math.min(Math.floor((max-min)/step), Math.floor((start+span-min)/step));
-    for (let i = first; i <= last && i-first < 2000; i++) {
-      const val = +(min + i*step).toPrecision(12);
-      if (highlights.includes(val)) continue;
-      mark(val, i % count === 0, false);
-    }
-    highlights.forEach(h => mark(h, true, true));
-    return surface(o, s, { width: `${o.widthPct ?? 100}%`, height: "13vmin", margin: "0 auto",
-      color: o.polarity === "light" ? s.ink : s.ink_dark, fontSize: "3.1vmin", fontVariantNumeric: "tabular-nums" },
-    +blur > 0 && svg("svg", { width: 0, height: 0, style: { position: "absolute" } },
-      svg("defs", {}, svg("filter", { id }, svg("feGaussianBlur", { stdDeviation: blur + " 0" })))),
-    box({ ...fill, maskImage: "linear-gradient(90deg,transparent,#000 14%,#000 86%,transparent)" },
-      box({ ...fill, borderTop: "1px solid currentColor", filter }, marks)),
-    box({ position: "absolute", left: "50%", top: "-15%", height: "46%", background: accent,
-      width: ".06em", transform: "translateX(-50%)" },
-    box({ position: "absolute", left: "50%", transform: "translateX(-50%)", width: ".29em", height: ".29em",
-      borderRadius: "50%", background: accent, boxShadow: `0 0 .48em ${accent}` })),
-    o.panel && box({ position: "absolute", top: "124%", width: "100%", filter }, o.panel));
-  }
-
-  function distributionSliderChart(items, temperature, o = {}) {
-    const s = theme(o), accent = o.accentColor || s.vermilion, gold = o.heatColor || s.amber;
-    const t = clamp(Number(temperature) || 0, 0, 3);
-    const probs = items.map(item => unit(item.prob));
-    const peak = Math.max(0, ...probs), winner = peak ? probs.indexOf(peak) : -1;
-    // 除以最大值等价于在 log 空间减去最大 logit，低温下不会整行下溢。
-    const weights = probs.map((p,i) => t <= .03 ? Number(i === winner) : peak ? (p / peak) ** (1 / t) : 0);
-    const sum = weights.reduce((a, b) => a+b, 0);
-    const normalized = weights.map(w => w / (sum || 1));
-    // 候选列表可能截断。仅在显示层连续还原 T=1 时的概率质量。
-    const raw = o.displayMode === "raw_at_1";
-    const mass = raw ? lerp(probs.reduce((a,b) => a+b, 0), 1, smoothstep(0, .97, Math.abs(1-t))) : 1;
-    const cold = 1 - smoothstep(.03, .6, t);
-    const top = normalized[winner] || 1;
-    const rows = items.map((item, i) => {
-      const prob = normalized[i], displayed = raw && t === 1 ? probs[i] : prob * mass;
-      const chosen = o.selectedIndex === i;
-      const color = i === winner ? `color-mix(in srgb,${accent} ${100*cold}%,${gold})` : gold;
-      return el("div", { dataset: { probability: prob, displayed, selected: chosen }, style: {
-        display: "grid", alignItems: "center", gridTemplateColumns: "19% 1fr 5.6em", gap: "2%",
-        padding: ".28em .55em", borderRadius: ".4em", border: `.055em solid ${chosen ? gold : "transparent"}`,
-        boxShadow: chosen ? `0 0 .7em color-mix(in srgb,${gold} 35%,transparent)` : "none",
-      } }, box({ whiteSpace: "nowrap" }, item.label,
-        item.tag && el("small", { style: { fontSize: ".53em", marginLeft: ".5em", opacity: .68 } }, item.tag)),
-      box({ position: "relative", height: ".84em", background: "#ffffff10", borderRadius: ".12em" },
-        box({ background: color, width: `${100*prob/top}%`, height: "100%", minWidth: "1px", borderRadius: "inherit" }),
-        i === winner && cold > 0 && box({ position: "absolute", top: "50%", left: ".5em", opacity: cold,
-          transform: "translateY(-50%)", fontSize: ".68em", fontWeight: 700, color: s.ink_dark }, "argmax")),
-      box({ textAlign: "right", fontWeight: 600 }, displayed.toFixed(o.decimals ?? 4)));
-    });
-    return surface(o, s, { color: s.ink_dark, fontSize: `${Math.min(3.3, 25/(rows.length+1))}vmin`,
-      fontVariantNumeric: "tabular-nums", display: "grid", gap: ".4em" },
-    rows, box({ display: "flex", justifyContent: "space-between", margin: ".7em .55em 0" },
-      box({ fontSize: ".82em", letterSpacing: ".04em" }, o.sliderLabel ?? "温度 Temperature"),
-      box({ color: gold }, t.toFixed(2))),
-    box({ position: "relative", margin: ".2em .7em 1.45em", height: ".09em",
-      background: `linear-gradient(90deg,${gold} ${100*t/3}%,#ffffff38 0)` },
-      [0,1,2,3].map(i => box({ position: "absolute", left: `${100*i/3}%`, fontSize: ".7em",
-        top: ".45em", transform: "translateX(-50%)", opacity: .75 }, i)),
-      box({ position: "absolute", left: `${100*t/3}%`, top: "50%", transform: "translate(-50%,-50%)",
-        borderRadius: "50%", background: s.ink_dark, width: ".56em", height: ".56em",
-        boxShadow: `0 0 .48em ${gold},0 0 .08em .06em ${gold}` })),
-    o.caption && box({ justifySelf: "center", borderRadius: "2em", padding: ".45em 1.2em",
-      border: "1px solid #ffffff29", background: s.surface_dark, fontSize: ".76em" }, o.caption));
-  }
-
-  function vennOverlapDiagram(labelA, labelB, progress, o = {}) {
-    const s = theme(o), accent = o.accentColor || s.vermilion;
-    const p = unit(progress), hatch = unit(o.hatchProgress ?? smoothstep(.68, 1, p));
-    // 对称圆交点 (300, 136 ± sqrt(116² − 72²))，两段圆弧构成精确透镜。
-    const dy = Math.sqrt(116**2 - 72**2);
-    const lens = `M300 ${136-dy}a116 116 0 0 1 0 ${2*dy}a116 116 0 0 1 0 ${-2*dy}Z`;
-    const id = "koubo-hatch-" + (o.id || accent).replace(/[^a-z0-9_-]/gi, "");
-    const label = (x, y, text, opacity, size) => svg("text", { x, y, opacity, fill: s.ink,
-      "text-anchor": "middle", "font-family": s.serif, "font-size": size, "font-weight": 600 }, text);
-    return surface(o, s, { width: "100%", height: "100%" },
-      svg("svg", { viewBox: "0 0 600 320", width: "100%", height: "100%" },
-        svg("defs", {}, svg("pattern", { id, patternUnits: "userSpaceOnUse", width: 10, height: 10 },
-          svg("path", { d: "M0 0L10 10M10 0L0 10", stroke: accent, "stroke-width": 1.3 }))),
-        svg("path", { d: lens, fill: `url(#${id})`, opacity: hatch }),
-        [228,372].map((cx, i) => svg("circle", { cx, cy: 136, r: 116, stroke: s.ink,
-          fill: accent, "fill-opacity": i ? 0 : .14*unit(o.focusA)*p, "stroke-width": 1.8,
-          pathLength: 1, "stroke-dasharray": 1, "stroke-dashoffset": 1-smoothstep(.21*i,.5+.21*i,p),
-          transform: `rotate(-90 ${cx} 136)` })),
-        label(187, 143, labelA, smoothstep(.05,.35,p), 21),
-        label(413, 143, labelB, smoothstep(.25,.55,p), 21),
-        svg("path", { d: "M300 201V270", stroke: accent, opacity: hatch, "stroke-width": 1.4 }),
-        label(300, 299, o.intersectionLabel ?? "P(AB)", hatch, 26)));
   }
 
   /* ── 3b. 十大对标级“注意力引擎”精工组件（100% 确定性，跨题材换皮不换工艺）── */
@@ -2560,7 +1611,7 @@
           opacity: coP.toFixed(3),
           transform: `translate3d(0, ${lerp(18, 0, coP).toFixed(1)}px, 0)`,
           zIndex: "70",
-          fontFamily: "var(--kb-font-sans)",
+          fontFamily: "var(--kb-font-sans, \"KouboSans\", sans-serif)",
         }, co.style || {}),
       },
         co.eyebrow ? el("div", {
@@ -2621,7 +1672,7 @@
           border: `1px solid ${isDark ? "rgba(255,255,255,0.14)" : "rgba(15,23,42,0.10)"}`,
           boxShadow: "0 10px 28px rgba(0,0,0,0.14)",
           zIndex: "68",
-          fontFamily: "var(--kb-font-sans)",
+          fontFamily: "var(--kb-font-sans, \"KouboSans\", sans-serif)",
         },
       }, ...stops.map((stItem, idx) => {
         const isAct = idx === activeIdx;
@@ -2743,7 +1794,7 @@
           gap: "28px",
           opacity: rowOpacity.toFixed(3),
           transform: `translate3d(0, ${lerp(22, 0, p).toFixed(1)}px, 0) scale(${rowScale.toFixed(4)})`,
-          fontFamily: "var(--kb-font-sans)",
+          fontFamily: "var(--kb-font-sans, \"KouboSans\", sans-serif)",
         },
       },
         el("div", { style: { display: "flex", flexDirection: "column", gap: "8px", minWidth: "0" } },
@@ -2825,7 +1876,7 @@
         height: `${h}px`,
         overflow: "hidden",
         background: opts.background || (isLight ? "#F8FAFC" : "#0B1120"),
-        fontFamily: "var(--kb-font-sans)",
+        fontFamily: "var(--kb-font-sans, \"KouboSans\", sans-serif)",
       }, opts.style || {}),
     },
       backdropEl ? el("div", {
@@ -3254,208 +2305,43 @@
       );
     }
 
-    // 默认 top_rail（V13 同款顶部累计进度胶囊）
-    const rail = progressRail(list, active, Object.assign({
-      activeBg: dark ? "#FFFFFF" : "#19191C",
-      activeColor: dark ? "#19191C" : "#FFFFFF",
-      idleBg: dark ? "rgba(255,255,255,0.10)" : "rgba(25,25,28,0.06)",
-      idleColor: dark ? "rgba(255,255,255,0.58)" : "#6C6C72",
-      accentColor: accent,
-      fontSize: "22px",
-    }, opts));
-    rail.dataset.kouboLoopBar = "1";
-    Object.assign(rail.style, { position: "absolute", left: "64px", top: "38px", zIndex: "55" }, opts.style || {});
+    // 默认 top_rail（顶部累计进度胶囊）
+    const activeBg = dark ? "#FFFFFF" : "#19191C";
+    const activeColor = dark ? "#19191C" : "#FFFFFF";
+    const idleBg = dark ? "rgba(255,255,255,0.10)" : "rgba(25,25,28,0.06)";
+    const idleColor = dark ? "rgba(255,255,255,0.58)" : "#6C6C72";
+    const rail = el("div", {
+      className: "koubo-progress-rail",
+      "data-koubo-loop-bar": "1",
+      style: Object.assign({
+        position: "absolute", left: "64px", top: "38px", zIndex: "55",
+        display: "inline-flex", alignItems: "center", gap: "10px",
+        padding: "8px 12px", borderRadius: "999px",
+        background: dark ? "rgba(20,22,27,0.72)" : "rgba(255,255,255,0.88)",
+        border: dark ? "1px solid rgba(255,255,255,0.12)" : "1px solid rgba(15,23,42,0.08)",
+        backdropFilter: "blur(12px)", fontSize: "22px", fontWeight: "700",
+      }, opts.style || {}),
+    }, ...list.map((it, idx) => {
+      const obj = typeof it === "string" ? { label: it } : (it || {});
+      const cur = idx === active;
+      return el("div", {
+        style: {
+          display: "inline-flex", alignItems: "center", gap: "8px",
+          padding: "6px 16px", borderRadius: "999px",
+          background: cur ? activeBg : idleBg,
+          color: cur ? activeColor : idleColor,
+        },
+      },
+        obj.num ? el("span", { style: { opacity: "0.7" } }, String(obj.num)) : null,
+        el("span", null, String(obj.label || "")),
+      );
+    }));
     return rail;
   }
 
-  /**
-   * 8. MontageGridDive — 0.35s 蒙太奇锁中字 → 九宫格/四宫格炸开 → 镜头钻入目标格（V11 标志开场）
-   */
-  function montageGridDive(tiles, localT, opts = {}) {
-    const list = Array.isArray(tiles) ? tiles : [];
-    if (!list.length) return el("div", { style: { position: "absolute", inset: "0" } });
-    const cols = Number(opts.cols || (list.length >= 9 ? 3 : 2));
-    const rows = Math.ceil(list.length / cols);
-    const montageEnd = Number(opts.montageEnd != null ? opts.montageEnd : 1.35);
-    const gridHoldEnd = Number(opts.gridHoldEnd != null ? opts.gridHoldEnd : 2.15);
-    const diveDur = Number(opts.diveDur != null ? opts.diveDur : 0.62);
-    const targetIdx = clamp(Number(opts.targetIndex || 0), 0, list.length - 1);
-    const shotDur = Math.max(0.22, Number(opts.shotDur || 0.34));
-
-    if (localT < montageEnd) {
-      const idx = Math.floor(localT / shotDur) % list.length;
-      const tile = list[idx];
-      return el("div", { style: { position: "absolute", inset: "0", background: "#0B0C10", overflow: "hidden" } },
-        tile.render ? tile.render({ mode: "full", idx }) : (tile.src ? el("img", { src: resolveAsset(tile.src), style: { width: "100%", height: "100%", objectFit: "cover" } }) : null),
-        opts.centerText ? el("div", {
-          style: {
-            position: "absolute", inset: "0", display: "flex", alignItems: "center", justifyContent: "center",
-            background: "rgba(8,10,14,0.38)",
-          },
-        },
-          el("div", {
-            className: "kb-display",
-            style: {
-              fontSize: `${fitFontSize(opts.centerText, 1400, 148, 72)}px`,
-              color: "#FFFFFF", textShadow: "0 14px 40px rgba(0,0,0,0.6)", letterSpacing: "-0.02em",
-            },
-          }, String(opts.centerText)),
-        ) : null,
-      );
-    }
-
-    const expandP = settle(localT, montageEnd, 0.36);
-    const diveP = cameraEase(localT, gridHoldEnd, diveDur);
-    const tCol = targetIdx % cols;
-    const tRow = Math.floor(targetIdx / cols);
-    const sw = _stageW || 1920;
-    const sh = _stageH || 1080;
-    const targetCx = ((tCol + 0.5) / cols) * sw;
-    const targetCy = ((tRow + 0.5) / rows) * sh;
-    const zoom = lerp(1.0, cols, diveP);
-    const tx = lerp(0, (sw * 0.5 - targetCx) * zoom, diveP);
-    const ty = lerp(0, (sh * 0.5 - targetCy) * zoom, diveP);
-    const gap = lerp(24, 0, diveP);
-    const pad = lerp(42, 0, diveP);
-
-    return el("div", { style: { position: "absolute", inset: "0", background: opts.gridBg || "#FFFFFF", overflow: "hidden" } },
-      el("div", {
-        style: {
-          position: "absolute", inset: "0", padding: `${pad.toFixed(1)}px`,
-          display: "grid", gridTemplateColumns: `repeat(${cols}, 1fr)`, gridTemplateRows: `repeat(${rows}, 1fr)`,
-          gap: `${gap.toFixed(1)}px`,
-          transformOrigin: "50% 50%",
-          transform: `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${(lerp(0.86, 1.0, expandP) * zoom).toFixed(4)})`,
-        },
-      },
-        ...list.map((tile, i) => el("div", {
-          style: {
-            position: "relative", overflow: "hidden",
-            borderRadius: `${lerp(18, 0, diveP).toFixed(1)}px`,
-            boxShadow: diveP < 0.8 ? "0 12px 28px rgba(0,0,0,0.14)" : "none",
-            background: "#141519",
-          },
-        }, tile.render ? tile.render({ mode: "grid", idx: i, diveP }) : (tile.src ? el("img", { src: resolveAsset(tile.src), style: { width: "100%", height: "100%", objectFit: "cover" } }) : null))),
-      ),
-    );
-  }
-
-  /**
-   * 9. KineticHeadline — 100-180px 海报级超大字阶主视觉（常规稳落 / 光缝破黑 / 实心大胶囊）
-   */
-  function kineticHeadline(localT, opts = {}) {
-    const variant = String(opts.variant || "impact").toLowerCase();
-    const delay = Number(opts.delay || 0);
-    const dur = Number(opts.dur || 0.36);
-    const p = settle(localT, delay, dur);
-    const text = String(opts.text || "");
-    const accent = String(opts.accentText || "");
-    const accentColor = opts.accentColor || "#8554E8";
-    const dark = opts.polarity === "dark";
-    const color = opts.color || (dark ? "#FFFFFF" : "#19191C");
-    const fs = opts.fontSize || fitFontSize(text, Number(opts.maxWidth || 1520), Number(opts.maxFontSize || 156), 64);
-
-    function renderSpans() {
-      if (!accent || !text.includes(accent)) return [text];
-      const idx = text.indexOf(accent);
-      return [
-        text.slice(0, idx),
-        el("span", { style: { color: accentColor } }, accent),
-        text.slice(idx + accent.length),
-      ];
-    }
-
-    if (variant === "light_slit") {
-      const slitP = wipe(localT, delay, Number(opts.dur || 0.48));
-      return el("div", {
-        style: Object.assign({
-          position: "relative", display: "inline-flex", flexDirection: "column", alignItems: "center", justifyContent: "center",
-          padding: "24px 48px",
-        }, opts.style || {}),
-      },
-        el("div", { style: { width: `${(slitP * 100).toFixed(1)}%`, height: "3px", background: accentColor, marginBottom: "22px" } }),
-        el("div", {
-          className: opts.display ? "kb-display" : "",
-          style: {
-            fontSize: `${fs}px`, fontWeight: opts.display ? "400" : "900", color, lineHeight: "1.08",
-            letterSpacing: "-0.02em", clipPath: `inset(0 ${((1 - slitP) * 50).toFixed(2)}% 0 ${((1 - slitP) * 50).toFixed(2)}%)`,
-          },
-        }, ...renderSpans()),
-        el("div", { style: { width: `${(slitP * 100).toFixed(1)}%`, height: "3px", background: accentColor, marginTop: "22px" } }),
-      );
-    }
-
-    if (variant === "pill_slam") {
-      return el("div", {
-        className: "kb-pill",
-        dataset: { kouboSubject: "1" },
-        style: Object.assign({
-          padding: opts.padding || "28px 64px",
-          fontSize: `${fs}px`, lineHeight: "1.12",
-          background: opts.pillBg || "#19191C", color: "#FFFFFF",
-          opacity: clamp(p * 1.4, 0, 1).toFixed(3),
-          transform: `translate3d(0, ${lerp(24, 0, p).toFixed(1)}px, 0) scale(${lerp(0.94, 1.0, p).toFixed(4)})`,
-        }, opts.style || {}),
-      }, ...renderSpans());
-    }
-
-    return el("div", {
-      dataset: { kouboSubject: "1" },
-      className: opts.display ? "kb-display" : "",
-      style: Object.assign({
-        fontSize: `${fs}px`, fontWeight: opts.display ? "400" : "900", color,
-        lineHeight: "1.12", letterSpacing: "-0.02em", textAlign: opts.align || "center",
-        opacity: clamp(p * 1.4, 0, 1).toFixed(3),
-        transform: `translate3d(0, ${lerp(22, 0, p).toFixed(1)}px, 0)`,
-      }, opts.style || {}),
-    }, ...renderSpans());
-  }
-
-  /**
-   * 10. PullOut3D — 2D 界面破壁拉远进 3D 物理空间（V09 经典转折，可无缝衔接 vibe.py 3D 舞台）
-   */
-  function pullOut3D(content, opts = {}) {
-    const p = cameraEase(Number(opts.progress != null ? opts.progress : 0), 0, 1);
-    const sc = lerp(1.0, Number(opts.endScale != null ? opts.endScale : 0.66), p);
-    const rx = lerp(0, Number(opts.rotX != null ? opts.rotX : 12), p);
-    const ry = lerp(0, Number(opts.rotY != null ? opts.rotY : -14), p);
-    const tx = lerp(0, Number(opts.shiftX != null ? opts.shiftX : 120), p);
-    const ty = lerp(0, Number(opts.shiftY != null ? opts.shiftY : -16), p);
-    const bezel = lerp(0, 22, p);
-    const rad = lerp(0, 28, p);
-
-    return el("div", {
-      dataset: { kouboOwnsCamera: "1" },
-      style: Object.assign({
-        position: "absolute", inset: "0", overflow: "hidden",
-        background: opts.studioBg || "radial-gradient(ellipse 88% 80% at 55% 45%, #1E2436 0%, #090C14 100%)",
-        perspective: "1500px",
-      }, opts.style || {}),
-    },
-      el("div", {
-        style: {
-          position: "absolute", inset: "0", transformStyle: "preserve-3d",
-          transform: `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${sc.toFixed(4)}) rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg)`,
-          borderRadius: `${rad.toFixed(1)}px`,
-          border: bezel > 0.5 ? `${bezel.toFixed(1)}px solid #17191F` : "none",
-          boxShadow: p > 0.05 ? `0 ${(48 * p).toFixed(0)}px ${(120 * p).toFixed(0)}px rgba(0,0,0,${(0.75 * p).toFixed(3)})` : "none",
-          overflow: "hidden",
-        },
-      }, content),
-      opts.hud && p > 0.25 ? el("div", {
-        style: { position: "absolute", inset: "0", pointerEvents: "none", opacity: clamp((p - 0.25) / 0.45, 0, 1).toFixed(3) },
-      }, opts.hud) : null,
-    );
-  }
-
   const editorial = {
-    sampleCameraTrack, cinemaCameraRig, flashMontage,
-    directedCamera, cursorFocusZoom, uiCardPullout, uiCleanCloseup, uiSpotlightCrop, chartTrackTour, uiSliceRelay,
-    spotlight, handoff, materialVerdict, strikeFlip,
-    realUIStage, persistentLoopBar, montageGridDive, kineticHeadline, pullOut3D,
-    probabilityMatrix, precisionRuler, distributionSliderChart, vennOverlapDiagram,
-    opticalTiltStage, spotlightDeck, radialRing, metricBarCompare, odometerNumber,
-    livePromptCursor, mediaHudOverlay, perspectiveFilmstrip, bentoRecapWall, editorialMark, editorialChrome,
+    typedText, directedCamera, cursorFocusZoom, uiCardPullout, uiCleanCloseup, uiSpotlightCrop, chartTrackTour, uiSliceRelay,
+    spotlight, handoff, materialVerdict, strikeFlip, realUIStage, persistentLoopBar,
   };
 
   /* ── 4. 注册与状态管理 API ──────────────────────────────────────── */
@@ -3517,12 +2403,6 @@
     return _storyboard;
   }
 
-  function renderLottie(key, animData, localSec, opts) {
-    if (global.KouboLottie && typeof global.KouboLottie.renderLottieNode === "function") {
-      return global.KouboLottie.renderLottieNode(key, animData, localSec, opts);
-    }
-    return null;
-  }
 
   const math = {
     clamp,
@@ -3574,6 +2454,21 @@
     version: "3.0-free-canvas",
     math,
     helpers,
+    clamp,
+    lerp,
+    invLerp,
+    remap,
+    smoothstep,
+    easeInCubic,
+    easeOutCubic,
+    easeInOutCubic,
+    easeOutQuart,
+    easeOutExpo,
+    easeOutBack,
+    cubicBezier,
+    spring,
+    stagger,
+    stepProgress,
     el,
     svg,
     defineScene,
@@ -3614,17 +2509,10 @@
     beat,
     evalCamera,
     cameraFrame,
-    parallaxLayer,
-    reflowSplit,
-    stampText,
-    rollingNumber,
-    kineticSubtitle,
-    dialogueStream,
-    progressRail,
-    lottie: renderLottie,
   };
 
   global.KouboCanvas = KouboCanvas;
+  if (!global.KC) global.KC = KouboCanvas;
   global.defineScene ??= defineScene;
 
   // 轻量兼容别名（仅用于项目自建组件脚本的注册，不再携带固定主题/模板预设）

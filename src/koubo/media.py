@@ -732,10 +732,6 @@ def resolve_adaptive_frame(
     }
 
 
-def _probe_media_dimensions(path: Path) -> tuple[int, int, float]:
-    """探测图片或视频的 (width, height, duration_sec)。"""
-    w, h, dur, _ = _probe_media_info(path)
-    return w, h, dur
 
 
 def _probe_media_info(path: Path) -> tuple[int, int, float, bool]:
@@ -2058,9 +2054,6 @@ def _eval_enter_exit_transform(clip: dict[str, Any], t: float) -> tuple[float, f
     return _clamp(alpha, 0.0, 1.0), dx, dy, scale, reveal
 
 
-def _clip_envelope_alpha(clip: dict[str, Any], t: float) -> float:
-    a, _, _, _, _ = _eval_enter_exit_transform(clip, t)
-    return a
 
 
 _MASK_F32_LUT = np.arange(256, dtype=np.float32) / 255.0

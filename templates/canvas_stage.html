@@ -62,6 +62,12 @@
     font-display: block;
   }
 
+  :root {
+    --kb-font-sans: "KouboSans", "MiSans", sans-serif;
+    --kb-font-display: "KouboDisplay", "KouboSans", sans-serif;
+    --kb-font-mono: "KouboMono", monospace;
+  }
+
   * {
     box-sizing: border-box;
     margin: 0;
@@ -168,9 +174,7 @@
   }
 </style>
 <script src="./vendor/three.min.js"></script>
-<script src="./vendor/lottie.min.js"></script>
 <script src="./canvas_kit.js"></script>
-<script src="./lottie_plugin.js"></script>
 </head>
 <body>
 <div id="stage">
@@ -273,8 +277,8 @@
         cueRaw: (word, opts) => KC.cueRaw(sc, localT, word, opts),
         cueSpan: (from, to, opts) => KC.cueSpan(sc, localT, from, to, opts),
         stagePhase: beats => KC.stagePhase(localT, beats),
-        cue: (keyOrWord, durSec, easeFn, fallbackLocalT) =>
-          KC.evalCue ? KC.evalCue(sc, localT, keyOrWord, durSec, easeFn, fallbackLocalT) : M.stepProgress(localT, fallbackLocalT || 0, durSec, easeFn),
+        cue: (keyOrWord, durSec, easeFn, fallbackLocalT, opts) =>
+          KC.evalCue ? KC.evalCue(sc, localT, keyOrWord, durSec, easeFn, fallbackLocalT, opts) : M.stepProgress(localT, fallbackLocalT || 0, durSec, easeFn),
         beat: (sceneId, cueId, easeFn) => KC.beat(t, sceneId, cueId, easeFn),
         cueTime: (keyOrWord, fallbackLocalT) =>
           KC.getCueTime ? KC.getCueTime(sc, keyOrWord, fallbackLocalT) : Number(fallbackLocalT || 0),
@@ -292,26 +296,15 @@
         chartTrackTour: (opts) => KC.chartTrackTour(Object.assign({ localT }, opts || {})),
         uiSliceRelay: (opts) => KC.uiSliceRelay(opts),
         cameraFrame: KC.cameraFrame,
-        parallax: KC.parallaxLayer,
-        reflow: KC.reflowSplit,
         handoff: (node, opts) => KC.handoff(node, localT, duration, opts),
         spotlight: (opts) => KC.spotlight(opts),
         materialVerdict: (opts) => KC.materialVerdict(opts),
         strikeFlip: (opts) => KC.strikeFlip(opts),
         realUIStage: (opts, ...children) => KC.realUIStage(opts, ...children),
         persistentLoopBar: (items, activeIdx, opts) => KC.persistentLoopBar(items, activeIdx, opts),
-        montageGridDive: (tiles, opts) => KC.montageGridDive(tiles, localT, opts),
-        kineticHeadline: (opts) => KC.kineticHeadline(localT, opts),
-        pullOut3D: (content, opts) => KC.pullOut3D(content, opts),
         fitFontSize: KC.fitFontSize,
         presetContract: KC.getPresetContract,
-        stampText: (tokens, opts) => KC.stampText(tokens, localT, opts),
-        rollingNumber: KC.rollingNumber,
-        kineticSubtitle: (opts) => KC.kineticSubtitle({ t, localT, speech }, opts),
-        dialogueStream: (lines, opts) => KC.dialogueStream(lines, localT, opts),
-        progressRail: KC.progressRail,
         getVideoFrame: KC.getStageVideoFrame,
-        lottie: KC.lottie,
       },
       extra || {}
     );
@@ -609,14 +602,44 @@
     const stageArea = Math.max(1, sw * sh);
     const root = document.getElementById("scenes-layer");
     if (!root) return { ok: true, text_count: 0 };
+    const inspectRoots = [root];
+    const htmlLayer = document.getElementById("html-scenes-layer");
+    if (htmlLayer) {
+      for (const iframe of htmlLayer.querySelectorAll("iframe")) {
+        const host = iframe.closest ? iframe.closest(".koubo-html-host") : null;
+        if (host) {
+          if (host.style && host.style.display === "none") continue;
+          try {
+            const hcs = window.getComputedStyle(host);
+            if (hcs.display === "none" || hcs.visibility === "hidden") continue;
+          } catch (_) {}
+        }
+        try {
+          const doc = iframe.contentDocument;
+          if (doc && doc.body) inspectRoots.push(doc.body);
+        } catch (_) {}
+      }
+    }
+    const queryAllRoots = (sel) => {
+      const out = [];
+      for (const r of inspectRoots) {
+        try {
+          for (const n of r.querySelectorAll(sel)) out.push(n);
+        } catch (_) {}
+      }
+      return out;
+    };
 
     const loadedFonts = [];
-    if (document.fonts) {
-      try {
-        for (const f of document.fonts) {
-          if (f.status === "loaded") loadedFonts.push(String(f.family || "").replace(/["']/g, ""));
-        }
-      } catch (_) {}
+    for (const r of inspectRoots) {
+      const doc = r.ownerDocument || document;
+      if (doc.fonts) {
+        try {
+          for (const f of doc.fonts) {
+            if (f.status === "loaded") loadedFonts.push(String(f.family || "").replace(/["']/g, ""));
+          }
+        } catch (_) {}
+      }
     }
 
     const textBoxes = [];
@@ -630,8 +653,10 @@
     function isNodeVisible(el) {
       let cur = el;
       let effOpacity = 1.0;
-      while (cur && cur.nodeType === 1 && cur !== document.body) {
-        const cs = window.getComputedStyle(cur);
+      const ownerDoc = (el && el.ownerDocument) || document;
+      const ownerWin = ownerDoc.defaultView || window;
+      while (cur && cur.nodeType === 1 && cur !== ownerDoc.body && cur !== ownerDoc.documentElement) {
+        const cs = ownerWin.getComputedStyle(cur);
         if (cs.display === "none" || cs.visibility === "hidden") return { vis: false, op: 0 };
         effOpacity *= parseFloat(cs.opacity || "1");
         if (effOpacity < 0.08) return { vis: false, op: effOpacity };
@@ -641,9 +666,13 @@
     }
 
     // 1. 收集所有叶级可见文字框（精确到 Text 节点 Range 矩形，排除容器误判）
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
-    let tn;
-    while ((tn = walker.nextNode())) {
+    const allTextNodes = [];
+    for (const inspectRoot of inspectRoots) {
+      const walker = document.createTreeWalker(inspectRoot, NodeFilter.SHOW_TEXT, null);
+      let tn;
+      while ((tn = walker.nextNode())) allTextNodes.push(tn);
+    }
+    for (const tn of allTextNodes) {
       const txt = String(tn.nodeValue || "").replace(/\s+/g, " ").trim();
       if (!txt) continue;
       const parent = tn.parentElement;
@@ -651,9 +680,10 @@
       if (parent.closest && parent.closest("[data-koubo-bg-deco='1']")) continue;
       const vState = isNodeVisible(parent);
       if (!vState.vis) continue;
-      const cs = window.getComputedStyle(parent);
+      const parentDoc = parent.ownerDocument || document;
+      const cs = (parentDoc.defaultView || window).getComputedStyle(parent);
       const fs = parseFloat(cs.fontSize || "16") || 16;
-      const range = document.createRange();
+      const range = parentDoc.createRange();
       range.selectNodeContents(tn);
       const r = range.getBoundingClientRect();
       if (r.width < 2 || r.height < 2) continue;
@@ -693,7 +723,7 @@
     }
 
     // 2. 同时统计可见图片/SVG/实体卡片覆盖面积（计算主体占比）
-    const mediaNodes = root.querySelectorAll("img, svg, canvas, video, .kb-surface, .kb-surface-dark-bg, .kb-pill, [data-koubo-subject='1']");
+    const mediaNodes = queryAllRoots("img, svg, canvas, video, .kb-surface, .kb-surface-dark-bg, .kb-pill, [data-koubo-subject='1']");
     for (const mn of mediaNodes) {
       if (mn.closest && mn.closest("[data-koubo-bg-deco='1']")) continue;
       const vState = isNodeVisible(mn);
@@ -719,8 +749,8 @@
         if (b.op < 0.25) continue;
         // 仅跳过同一元素；普通流内并排 inline span 若有显著重叠仍需检测，absolute 叠放必拦
         if (a.el === b.el) continue;
-        const posA = window.getComputedStyle(a.el).position;
-        const posB = window.getComputedStyle(b.el).position;
+        const posA = ((a.el.ownerDocument && a.el.ownerDocument.defaultView) || window).getComputedStyle(a.el).position;
+        const posB = ((b.el.ownerDocument && b.el.ownerDocument.defaultView) || window).getComputedStyle(b.el).position;
         const isFlowInline = (posA === "static" || posA === "relative") && (posB === "static" || posB === "relative") && a.el.parentElement === b.el.parentElement;
         const ix0 = Math.max(a.x0, b.x0);
         const iy0 = Math.max(a.y0, b.y0);
@@ -753,7 +783,7 @@
     // 4. 横屏界面与图表物理光学可读性体检（覆盖图片 + 录屏视频，严打 1.0x 假聚光框、双鼠标打架与底部字幕压盖）
     const uiFocusModes = new Set();
     let maxFocusZoom = 1.0;
-    const focusNodes = root.querySelectorAll("[data-koubo-ui-focus], [data-koubo-cursor-zoom='1']");
+    const focusNodes = queryAllRoots("[data-koubo-ui-focus], [data-koubo-cursor-zoom='1']");
     const subtitleZoneCollisions = [];
     const subtitleSafeY = sw > sh ? sh - 138 : sh - 290;
     for (const fn of focusNodes) {
@@ -766,7 +796,7 @@
     }
 
     // 检查前景聚焦框/关键读数卡是否侵入底部字幕安全区
-    const focusBoxes = root.querySelectorAll("[data-koubo-focus-box='1']");
+    const focusBoxes = queryAllRoots("[data-koubo-focus-box='1']");
     for (const fb of focusBoxes) {
       if (fb.matches && fb.matches("[data-koubo-ui-focus]")) continue; // 外层全屏容器本身除外
       const vs = isNodeVisible(fb);
@@ -785,15 +815,15 @@
 
     // 检查原录屏自带光标与合成假鼠标冲突（双鼠标打架拦截）
     const hasNativeCursor = Boolean(
-      root.querySelector("[data-koubo-native-cursor='1']")
+      queryAllRoots("[data-koubo-native-cursor='1']").length > 0
       || (Array.isArray(SB.scenes) && SB.scenes.some((sc) => sc && Number(sc.start || 0) <= _lastT && _lastT <= Number(sc.end || 0) && Boolean(sc.has_native_cursor || (sc.data && sc.data.has_native_cursor))))
     );
-    const syntheticCursors = Array.from(root.querySelectorAll(".kb-cursor, .kb-focus-cursor, [data-koubo-synthetic-cursor='1']")).filter((n) => isNodeVisible(n).vis);
+    const syntheticCursors = queryAllRoots(".kb-cursor, .kb-focus-cursor, [data-koubo-synthetic-cursor='1']").filter((n) => isNodeVisible(n).vis);
     const doubleCursorConflict = hasNativeCursor && syntheticCursors.length > 0;
 
     const rawUnfocusedUiImgs = [];
-    const uiMediaNameRe = /(?:^|\/)(?:receipts\/|.*(?:ui|doc|pricing|menu|screen|dashboard|official_home|webpage|credits|panel|table|setting|chart|bench|workbudd|柱状图|评测|模型|列表|截图|录屏))/i;
-    const allUiMedia = root.querySelectorAll("img, video");
+    const uiMediaNameRe = /(?:^|\/)(?:receipts\/|.*(?:screenshot|screen|ui|app|dashboard|chart|table|list|record|柱状图|评测|列表|截图|录屏|界面|看板|报表))/i;
+    const allUiMedia = queryAllRoots("img, video");
     for (const im of allUiMedia) {
       if (im.closest && (im.closest("[data-koubo-bg-deco='1']") || im.closest("[data-koubo-ui-backdrop='1']"))) continue;
       const vs = isNodeVisible(im);
@@ -803,7 +833,9 @@
       const natH = Number(isVid ? (im.videoHeight || im.naturalHeight || 0) : (im.naturalHeight || 0));
       if (natW < 420 || natH < 180) continue;
       const srcStr = String(im.getAttribute("src") || im.currentSrc || "");
-      const isExplicitUi = im.dataset.kouboUiScreen === "1" || Boolean(im.closest && im.closest("[data-koubo-ui-screen='1']"));
+      const isExplicitUi = im.dataset.kouboUiScreen === "1"
+        || im.dataset.kouboUiMedia === "1"
+        || Boolean(im.closest && im.closest("[data-koubo-ui-screen='1'], [data-koubo-ui-media='1']"));
       const isUiImg = isExplicitUi || uiMediaNameRe.test(srcStr);
       if (!isUiImg) continue;
 
@@ -856,7 +888,7 @@
     const visibleTextSample = textBoxes.map((b) => b.text).join(" | ").slice(0, 600);
     const placeholderTokens = textBoxes
       .filter((b) => /^(?:0\.0+|0%|0x|\?\?x?|\?\?%|--|--%)$/i.test(String(b.text || "").trim()) && b.fs >= 32)
-      .map((b) => ({ text: b.text, fs: Math.round(b.fs), y: Math.round(b.y) }));
+      .map((b) => ({ text: b.text, fs: Math.round(b.fs), y: Math.round(b.y0) }));
 
     return {
       ok: true,
@@ -941,7 +973,13 @@
 
     // 2. 逐幕自由画面渲染
     const allScenes = Array.isArray(SB.scenes) ? SB.scenes : [];
-    const activeScenes = allScenes.filter((s) => s && t >= Number(s.start || 0) && t <= Number(s.end || 0));
+    const activeScenes = allScenes.filter((s, idx) => {
+      if (!s) return false;
+      const start = Number(s.start || 0);
+      const end = Number(s.end || 0);
+      const isLastScene = idx === allScenes.length - 1;
+      return t >= start && (t < end || (isLastScene && t <= end + 1e-4));
+    });
     const activeNodes = [];
 
     // 先隐藏所有独立 HTML 场景宿主（原地保留 DOM，绝不搬运卸载）
@@ -956,7 +994,12 @@
       const node = renderSingleScene(sc, t, i);
       if (!node) continue;
 
-      if (Array.isArray(sc.lottie_overlays) && sc.lottie_overlays.length && window.KouboLottie) {
+      if (
+        Array.isArray(sc.lottie_overlays)
+        && sc.lottie_overlays.length
+        && window.KouboLottie
+        && typeof window.KouboLottie.buildOverlayElement === "function"
+      ) {
         for (let li = 0; li < sc.lottie_overlays.length; li++) {
           const ov = sc.lottie_overlays[li];
           const ovKey = `ov:${sc.id || i}:${li}:${(ov && (ov.id || ov.src)) || "inline"}`;

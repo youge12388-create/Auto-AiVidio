@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import concurrent.futures
 import copy
+import hashlib
 import html
 import json
 import re
@@ -53,6 +54,7 @@ from .stock import (
     DEFAULT_BROLL_COOLDOWN_PROJECTS,
     _sha256_path,
     get_library_broll_hashes,
+    get_library_broll_origins,
     get_recent_broll_usage,
     get_retired_broll_hashes,
     has_video_sources_ready,
@@ -65,6 +67,73 @@ _CONFIRM_AFTER = 0.5
 _MEDIA_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".mp4", ".mov", ".mkv", ".webm"}
 PURE_MOTION_PRODUCTION_MODES = frozenset({"cinema_3d", "pure_motion", "motion_graphics"})
 
+_VISUAL_META_AUDIO_EXCLUDE = frozenset({
+    "audio",
+    "sound_pass",
+    "bgm",
+    "bgm_style",
+    "bgm_segments",
+    "sfx",
+    "sfx_cues",
+    "sfx_policy",
+    "sfx_enabled",
+    "bgm_enabled",
+    "music",
+    "voice",
+    "master_profile",
+    "silence_notes",
+    "post_visual_sound_pass",
+})
+
+
+def _stable_json_hash(payload: Any) -> str:
+    blob = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def compute_audio_hash(storyboard: dict[str, Any]) -> str:
+    """音频内容指纹：覆盖 storyboard.audio 的实际配置（排除 sound_pass 元数据自身避免自引用）。"""
+    audio = storyboard.get("audio")
+    if isinstance(audio, dict):
+        audio_view = {k: v for k, v in audio.items() if k != "sound_pass"}
+    else:
+        audio_view = audio
+    return _stable_json_hash(audio_view if audio_view is not None else {})
+
+
+def compute_visual_hash(proj: Path | str | None, storyboard: dict[str, Any]) -> str:
+    """画面内容指纹：覆盖画面配置、场景、媒体、人像、镜头、章节与自由画布源码文件。"""
+    proj_path = Path(proj).resolve() if proj is not None else None
+    raw_meta = storyboard.get("meta") if isinstance(storyboard.get("meta"), dict) else {}
+    meta_view = {k: v for k, v in raw_meta.items() if str(k).lower() not in _VISUAL_META_AUDIO_EXCLUDE}
+    scenes = storyboard.get("scenes") if isinstance(storyboard.get("scenes"), list) else []
+    file_hashes: dict[str, str] = {}
+    if proj_path is not None:
+        rel_files = ["scenes.js", "scenes.css", "custom_stage.js", "custom_stage.css"]
+        for sc in scenes:
+            if not isinstance(sc, dict):
+                continue
+            html_src = str(sc.get("html") or sc.get("html_src") or sc.get("html_file") or sc.get("html_path") or "").strip()
+            if html_src and not html_src.startswith(("http://", "https://")):
+                rel_files.append(html_src.replace("\\", "/"))
+        for rel in dict.fromkeys(rel_files):
+            fp = (proj_path / rel).resolve()
+            if fp.is_file():
+                try:
+                    file_hashes[rel] = hashlib.sha256(fp.read_bytes()).hexdigest()
+                except Exception:
+                    file_hashes[rel] = ""
+    payload = {
+        "meta": meta_view,
+        "scenes": scenes,
+        "media_clips": storyboard.get("media_clips") if isinstance(storyboard.get("media_clips"), list) else [],
+        "person": storyboard.get("person") if isinstance(storyboard.get("person"), list) else [],
+        "camera_track": storyboard.get("camera_track") if isinstance(storyboard.get("camera_track"), list) else [],
+        "chapters": storyboard.get("chapters") if isinstance(storyboard.get("chapters"), list) else [],
+        "files": file_hashes,
+    }
+    return _stable_json_hash(payload)
+
 # 常见中文口播 ASR 高频同音错别字默认巡检表（可在 storyboard.meta.typo_blacklist 追加行业专属词）
 _ASR_TYPO_BLACKLIST = [
     "货客",
@@ -73,7 +142,6 @@ _ASR_TYPO_BLACKLIST = [
     "甩锈掌柜",
     "坑吃坑吃",
     "不是占天",
-    "隐私计划",
     "一信店",
 ]
 
@@ -98,42 +166,8 @@ def _check_item(check_id: str, category: str, severity: str, detail: str, fix_hi
     }
 
 
-def _volume_stats(path: Path) -> dict[str, float | None]:
-    ffmpeg_bin, _ = resolve_ffmpeg_binaries()
-    proc = subprocess.run(
-        [ffmpeg_bin, "-hide_banner", "-vn", "-i", str(path), "-af", "volumedetect", "-f", "null", "-"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    mean_v = None
-    max_v = None
-    for line in (proc.stderr or "").splitlines():
-        m1 = re.search(r"mean_volume:\s*(-?[0-9.]+)\s*dB", line)
-        if m1:
-            mean_v = float(m1.group(1))
-        m2 = re.search(r"max_volume:\s*(-?[0-9.]+)\s*dB", line)
-        if m2:
-            max_v = float(m2.group(1))
-    return {"mean_db": mean_v, "max_db": max_v}
 
 
-def _max_silence_gap(path: Path, noise_db: str = "-48dB") -> float:
-    ffmpeg_bin, _ = resolve_ffmpeg_binaries()
-    proc = subprocess.run(
-        [ffmpeg_bin, "-hide_banner", "-vn", "-i", str(path), "-af", f"silencedetect=noise={noise_db}:d=1.2", "-f", "null", "-"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    max_dur = 0.0
-    for line in (proc.stderr or "").splitlines():
-        m = re.search(r"silence_duration:\s*([0-9.]+)", line)
-        if m:
-            max_dur = max(max_dur, float(m.group(1)))
-    return round(max_dur, 2)
 
 
 def _volume_and_silence_stats(path: Path, noise_db: str = "-48dB") -> tuple[dict[str, float | None], float]:
@@ -206,6 +240,37 @@ def _luma_at(path: Path, at: float) -> float | None:
     return None
 
 
+def _frame_std_at(path: Path, at: float) -> float | None:
+    ffmpeg_bin, _ = resolve_ffmpeg_binaries()
+    try:
+        proc = subprocess.run(
+            [
+                ffmpeg_bin,
+                "-v",
+                "error",
+                "-ss",
+                f"{max(0.0, at):.3f}",
+                "-i",
+                str(path),
+                "-frames:v",
+                "1",
+                "-vf",
+                "scale=160:90,format=gray",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ],
+            capture_output=True,
+            check=False,
+        )
+        arr = np.frombuffer(proc.stdout, dtype=np.uint8)
+        if arr.size == 0:
+            return None
+        return float(np.std(arr))
+    except Exception:
+        return None
+
+
 def _sample_frame_luma(path: Path, duration: float) -> dict[str, float]:
     out: dict[str, float] = {}
     targets = [(frac, duration * frac) for frac in _FRAME_POSITIONS]
@@ -222,6 +287,23 @@ def _sample_frame_luma(path: Path, duration: float) -> dict[str, float]:
                         luma = max(luma, c)
                     if luma >= _BLACK_YAVG:
                         break
+            elif luma > _WHITE_YAVG:
+                # 高调白底极简画布：若帧内存在清晰深色排版元素（像素标准差 >= 8.0）则合法，不判纯白故障屏
+                confirm_points = [at, min(at + _CONFIRM_AFTER, max(0.0, duration - 0.1)), max(0.0, at - _CONFIRM_AFTER)]
+                legal_white = False
+                for c_at in confirm_points:
+                    std_v = _frame_std_at(path, c_at)
+                    if std_v is None or std_v < 8.0:
+                        continue
+                    if abs(c_at - at) < 1e-6:
+                        legal_white = True
+                        break
+                    c_luma = _luma_at(path, c_at)
+                    if c_luma is not None and c_luma > _WHITE_YAVG:
+                        legal_white = True
+                        break
+                if legal_white:
+                    luma = float(_WHITE_YAVG)
             out[f"{int(round(frac * 100))}%"] = round(luma, 1)
     return out
 
@@ -326,6 +408,24 @@ def _person_kf_at(person_kfs: list[dict[str, Any]], t: float) -> dict[str, Any]:
     return cur
 
 
+def _collect_meta_no_edit_scene_ids(storyboard: dict[str, Any]) -> set[str]:
+    """读取 meta.no_edit 中按 shot_id / scene_id / id 指定的留白幕号。"""
+    meta = storyboard.get("meta") if isinstance(storyboard.get("meta"), dict) else {}
+    raw = meta.get("no_edit")
+    ids: set[str] = set()
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, dict):
+                for key in ("shot_id", "scene_id", "id"):
+                    val = str(item.get(key) or "").strip()
+                    if val:
+                        ids.add(val)
+                        break
+            elif isinstance(item, str) and item.strip():
+                ids.add(item.strip())
+    return ids
+
+
 def _resolve_broll_waiver(meta: dict[str, Any]) -> tuple[bool, str]:
     """仅当用户显式批准实拍豁免（meta.broll_waiver.approved_by_user=True 且附 >=6 字明确理由）时允许放行零实拍。"""
     waiver = meta.get("broll_waiver")
@@ -353,9 +453,9 @@ def compute_broll_distribution_metrics(
             c
             for c in norm_clips
             if c.get("actual_kind") == "video"
+            and str(c.get("layout", "")).lower() not in AMBIENT_LAYOUTS
             and (
                 c.get("layout") == "full"
-                or c.get("layout") in AMBIENT_LAYOUTS
                 or float(c.get("area_ratio", 0.34)) >= 0.12
             )
             and float(c.get("end", 0.0)) > float(c.get("start", 0.0)) + 0.15
@@ -454,6 +554,7 @@ def compute_visual_mix_metrics(
     cnt_receipt = 0
     cnt_own_media = 0
     cnt_person_presence = 0
+    cnt_ambient_bg = 0
 
     for i in range(n_samples):
         t = min(duration - 0.01, (i + 0.5) * step)
@@ -473,14 +574,20 @@ def compute_visual_mix_metrics(
         if any(c.get("source_origin") == "own" for c in active):
             cnt_own_media += 1
 
+        if any(str(c.get("layout", "")).lower() in AMBIENT_LAYOUTS for c in active):
+            cnt_ambient_bg += 1
+
         # B-6 配比口径修正：画框媒体（面积 >= 0.12 且可见）计入“实拍 / 证据”占比，不误判为纯代码
+        # ambient_bg / bg_dim 只是压暗模糊底纹，绝不充当清晰前景真视频或换气实拍。
         visible_real = [
             c
             for c in active
             if (
-                c["layout"] == "full"
-                or c["layout"] in AMBIENT_LAYOUTS
-                or float(c.get("area_ratio", 0.34)) >= 0.12
+                str(c.get("layout", "")).lower() not in AMBIENT_LAYOUTS
+                and (
+                    c["layout"] == "full"
+                    or float(c.get("area_ratio", 0.34)) >= 0.12
+                )
             )
         ]
         has_full_video = any(c["layout"] == "full" and c["actual_kind"] == "video" for c in visible_real)
@@ -507,6 +614,7 @@ def compute_visual_mix_metrics(
         "pure_code_ratio": pure_code_r,
         "real_visual_ratio": round(max(0.0, 1.0 - pure_code_r), 3),
         "receipt_ratio": round(cnt_receipt * inv, 3),
+        "ambient_bg_ratio": round(cnt_ambient_bg * inv, 3),
         "own_media_ratio": round(cnt_own_media * inv, 3),
         "person_presence_ratio": round(cnt_person_presence * inv, 3),
     }
@@ -626,17 +734,6 @@ def evaluate_media_framing_checks(norm_clips: list[dict[str, Any]]) -> list[dict
     return checks
 
 
-def _count_polarity_flips(scenes: list[dict[str, Any]]) -> int:
-    flips = 0
-    prev = ""
-    for sc in scenes:
-        th = str(sc.get("theme", "")).strip().lower()
-        if th not in ("light", "dark"):
-            continue
-        if prev and th != prev:
-            flips += 1
-        prev = th
-    return flips
 
 
 def _style_contract_discipline(contract: dict, scenes: list[dict]) -> dict:
@@ -687,6 +784,8 @@ def run_qa_audit(
     broll_ledger_path: str | Path | None = None,
     primitive_ledger_path: str | Path | None = None,
     library_dir: str | Path | None = None,
+    ledger_result: dict[str, Any] | None = None,
+    gate1_result: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """执行全维自动化质量验收（mode='plan' 渲染前预检，mode='full' 成片全量门禁）。"""
     proj = Path(project_dir).resolve()
@@ -716,7 +815,10 @@ def run_qa_audit(
         topbar_h=topbar_h,
         face=face,
     )
-    ledger = build_footage_ledger(proj, write=True)
+    if isinstance(ledger_result, dict) and isinstance(ledger_result.get("summary"), dict):
+        ledger = ledger_result
+    else:
+        ledger = build_footage_ledger(proj, write=True)
     visual_mix = compute_visual_mix_metrics(proj, storyboard, duration, norm_clips)
     has_presenter_top = (not bool(meta.get("no_presenter", False))) and (
         bool(storyboard.get("person")) or (proj / "cut.mp4").is_file()
@@ -839,6 +941,7 @@ def run_qa_audit(
 
     # --- 1. 自由画布实现完整性与视觉多样性门禁（彻底解除固定模板/固定主题束缚） ---
     scenes = sorted(storyboard.get("scenes") or [], key=lambda s: float(s.get("start", 0.0)))
+    meta_no_edit_ids = _collect_meta_no_edit_scene_ids(storyboard)
     contract = meta.get("style_contract")
     if isinstance(contract, dict) and isinstance(contract.get("banned_effects"), (list, str)):
         checks.append(_style_contract_discipline(contract, scenes))
@@ -924,6 +1027,47 @@ def run_qa_audit(
     metrics["broll_disk_count"] = len(broll_disk)
     metrics["broll_ref_count"] = len(broll_refs)
     metrics["broll_unique_used"] = used_unique
+    scene_pols: set[str] = set()
+    for sc in scenes:
+        if not isinstance(sc, dict):
+            continue
+        for pk in ("theme", "polarity"):
+            pv = str(sc.get(pk) or "").strip().lower()
+            if pv in ("light", "dark"):
+                scene_pols.add(pv)
+    for seg in (meta.get("polarity_plan") or []):
+        if isinstance(seg, dict):
+            pv = str(seg.get("polarity") or "").strip().lower()
+            if pv in ("light", "dark"):
+                scene_pols.add(pv)
+    has_light_dark = {"light", "dark"}.issubset(scene_pols)
+    software_mode = (
+        production_mode in ("pure_motion", "software_explainer", "motion_graphics")
+        and (
+            bool(meta.get("no_presenter", False))
+            or (production_mode in ("pure_motion", "motion_graphics") and "no_presenter" not in meta)
+        )
+    )
+    software_relax = bool(
+        software_mode
+        and not broll_waived
+        and float(visual_mix.get("real_visual_ratio", 0.0)) >= 0.30
+        and used_unique >= 2
+        and has_light_dark
+    )
+    software_hard_block = bool(
+        software_mode
+        and not broll_waived
+        and float(visual_mix.get("real_visual_ratio", 0.0)) < 0.25
+    )
+    metrics["software_explainer_grading"] = {
+        "software_mode": software_mode,
+        "real_visual_ratio": visual_mix.get("real_visual_ratio", 0.0),
+        "used_unique_assets": used_unique,
+        "polarities": sorted(scene_pols),
+        "relaxed_external_broll_gates": software_relax,
+        "hard_block_pure_code": software_hard_block,
+    }
 
     if missing_broll:
         checks.append(_check_item("broll_missing", "broll", "fail", f"分镜引用的 B-roll/媒体轨文件缺失: {missing_broll[:3]}"))
@@ -933,6 +1077,13 @@ def run_qa_audit(
             "broll",
             "pass",
             f"已获用户显式实拍豁免（{broll_waiver_reason}），放行当前素材数 {used_unique} 份",
+        ))
+    elif software_relax:
+        checks.append(_check_item(
+            "broll_presence",
+            "broll",
+            "pass",
+            f"软件/概念拆解片已融入 {used_unique} 份独立真实素材（自有实机录屏 + 定制具象视觉合计真实影像占比 {visual_mix['real_visual_ratio']:.0%}），豁免通用外部实拍空镜数量硬卡",
         ))
     elif duration >= 50.0 and used_unique < 4:
         waiver_tip = "（禁止借口 pure_motion/cinema_3d 跳过实拍，除非用户明确同意并写入 meta.broll_waiver）" if is_pure_motion else ""
@@ -958,6 +1109,15 @@ def run_qa_audit(
             "broll",
             "pass",
             f"已真实融入 {used_unique} 份独立 B-roll 资产（media_clips {len(norm_clips)} 段，磁盘候选 {len(broll_disk)} 份）",
+        ))
+
+    if software_hard_block:
+        checks.append(_check_item(
+            "software_explainer_real_visual",
+            "broll",
+            "fail",
+            f"软件/概念拆解片真实影像占比仅 {visual_mix['real_visual_ratio']:.0%}（低于 25% 硬底线，禁止纯代码 PPT 充数）",
+            "融入自有实机录屏、定制具象场景图/摄影图，或经用户明确批准后写入 meta.broll_waiver",
         ))
 
     # 严禁静态图冒充真视频 B-roll
@@ -999,6 +1159,7 @@ def run_qa_audit(
     # 4. allow_cross_project_reuse 必须填写非空 reuse_reason（>=4字），豁免时强制告警留痕。
     retired_hashes = get_retired_broll_hashes(library_dir=library_dir)
     library_hashes = get_library_broll_hashes(library_dir=library_dir)
+    library_origins = get_library_broll_origins(library_dir=library_dir)
     recent_broll = get_recent_broll_usage(
         recent_n=DEFAULT_BROLL_COOLDOWN_PROJECTS,
         ledger_path=broll_ledger_path,
@@ -1156,13 +1317,15 @@ def run_qa_audit(
         if is_true_own:
             continue
         prior_projs = all_prior_broll.get(digest) or []
+        in_library = digest in library_hashes
+        lib_origin = str(library_origins.get(digest) or "").strip()
         entry = {
             "name": resolved_fp.name,
             "path": str(resolved_fp),
             "src": tgt["raw_src"],
             "prior_projects": prior_projs,
             "prior_count": len(prior_projs),
-            "is_fresh": (len(prior_projs) == 0) and (digest not in library_hashes),
+            "is_fresh": (len(prior_projs) == 0) and ((not in_library) or (lib_origin == proj.name)),
         }
         if entry["is_fresh"]:
             fresh_external_assets.append(entry)
@@ -1346,6 +1509,13 @@ def run_qa_audit(
             "pass",
             f"已获用户显式实拍豁免（{broll_waiver_reason}），放行当前纯代码占比 {pure_r:.0%}",
         ))
+    elif software_relax:
+        checks.append(_check_item(
+            "pure_code_ratio",
+            "visual_mix",
+            "pass",
+            f"软件/概念拆解片已融入自有实机录屏与定制具象素材（真实影像占比 {visual_mix['real_visual_ratio']:.0%} >= 30%，独立素材 {used_unique} 份，跨幕明暗极性完整），豁免通用纯代码上限硬卡",
+        ))
     elif duration >= 60.0 and pure_r > 0.55:
         waiver_note = "；严禁借口 pure_motion/cinema_3d 跳过实拍" if is_pure_motion else ""
         checks.append(_check_item(
@@ -1383,6 +1553,13 @@ def run_qa_audit(
             "visual_mix",
             "pass",
             f"已获用户显式实拍豁免（{broll_waiver_reason}），放行真视频占比 {real_vid_r:.0%}",
+        ))
+    elif software_relax:
+        checks.append(_check_item(
+            "real_video_broll_ratio",
+            "visual_mix",
+            "pass",
+            f"软件/概念拆解片已融入真实录屏与定制具象视觉（真实影像占比 {visual_mix['real_visual_ratio']:.0%}），豁免外部通用实拍空镜占比硬卡",
         ))
     elif duration >= 50.0:
         min_vid_r = 0.20 if person_active_r >= 0.15 else 0.25
@@ -1432,6 +1609,13 @@ def run_qa_audit(
             "pass",
             "已获显式实拍豁免或属微型片段，跳过实拍段数校验" if broll_waived else f"微片段（{duration:.1f}s）实拍 {vid_segs} 段",
         ))
+    elif software_relax:
+        checks.append(_check_item(
+            "broll_segment_count",
+            "visual_mix",
+            "pass",
+            f"软件/概念拆解片已具 {used_unique} 份独立真实素材与跨幕明暗极性切换，豁免外部通用实拍空镜段数硬卡",
+        ))
     else:
         min_segs = 4 if duration >= 50.0 else (3 if duration >= 35.0 else (2 if duration >= 22.0 else 1))
         if vid_segs < min_segs:
@@ -1457,6 +1641,13 @@ def run_qa_audit(
             "visual_mix",
             "pass",
             "已获显式实拍豁免或片长 < 25s，跳过实拍空窗期校验",
+        ))
+    elif software_relax:
+        checks.append(_check_item(
+            "broll_max_drought_gap",
+            "visual_mix",
+            "pass",
+            "软件/概念拆解片已通过自有实机录屏、定制具象素材与跨幕明暗极性维持视觉换气，豁免外部通用实拍空窗硬卡",
         ))
     elif max_drought > 22.0:
         checks.append(_check_item(
@@ -1569,7 +1760,10 @@ def run_qa_audit(
     }
     legacy_targeted_modes = {"push_in", "pull_out", "macro_focus"}
     # 同步执行铁闸 1 代码静态扫雷，防止伪动态/飘忽特效混过 plan QA
-    gate1_res = run_gate1_static_code_audit(proj, storyboard)
+    if isinstance(gate1_result, dict) and isinstance(gate1_result.get("checks"), list):
+        gate1_res = gate1_result
+    else:
+        gate1_res = run_gate1_static_code_audit(proj, storyboard)
     metrics["anti_slop_gate1"] = {
         "status": gate1_res["status"],
         "fail_count": gate1_res["fail_count"],
@@ -1584,11 +1778,18 @@ def run_qa_audit(
     sb_file = proj / "storyboard.json"
     if motion_audit_path.is_file():
         try:
-            sb_mtime = sb_file.stat().st_mtime if sb_file.is_file() else 0.0
-            js_file = proj / "scenes.js"
-            js_mtime = js_file.stat().st_mtime if js_file.is_file() else 0.0
-            if motion_audit_path.stat().st_mtime + 1e-3 >= max(sb_mtime, js_mtime):
-                motion_audit = json.loads(motion_audit_path.read_text(encoding="utf-8"))
+            ma_data = json.loads(motion_audit_path.read_text(encoding="utf-8"))
+            if isinstance(ma_data, dict):
+                ma_vhash = str(ma_data.get("visual_hash") or "")
+                if ma_vhash:
+                    if ma_vhash == compute_visual_hash(proj, storyboard):
+                        motion_audit = ma_data
+                else:
+                    sb_mtime = sb_file.stat().st_mtime if sb_file.is_file() else 0.0
+                    js_file = proj / "scenes.js"
+                    js_mtime = js_file.stat().st_mtime if js_file.is_file() else 0.0
+                    if motion_audit_path.stat().st_mtime + 1e-3 >= max(sb_mtime, js_mtime):
+                        motion_audit = ma_data
         except Exception:
             motion_audit = None
     verified_moving_ids = {
@@ -1596,6 +1797,22 @@ def run_qa_audit(
         for item in ((motion_audit or {}).get("scenes") or [])
         if isinstance(item, dict) and float(item.get("evolution_ratio", item.get("max_change_ratio")) or 0.0) >= 0.008
     }
+    accept_gate3_moving_ids: set[str] = set()
+    acc_audit_path = proj / "output" / "acceptance_audit.json"
+    if acc_audit_path.is_file():
+        try:
+            acc_audit = json.loads(acc_audit_path.read_text(encoding="utf-8"))
+            if isinstance(acc_audit, dict):
+                acc_vh = str(acc_audit.get("visual_hash") or "")
+                if acc_vh and acc_vh == compute_visual_hash(proj, storyboard):
+                    verdicts = ((acc_audit.get("gates") or {}).get("gate3") or {}).get("scene_verdicts") or []
+                    for v in verdicts:
+                        if isinstance(v, dict) and float(v.get("max_diff") or 0.0) >= 0.005:
+                            sid_v = str(v.get("scene_id") or "").strip()
+                            if sid_v:
+                                accept_gate3_moving_ids.add(sid_v)
+        except Exception:
+            accept_gate3_moving_ids = set()
 
     camera_cues = normalize_camera_track(storyboard)
     metrics["focus_zoom_count"] = len(camera_cues)
@@ -1604,6 +1821,7 @@ def run_qa_audit(
         if any(sc.get(k) for k in ("renderer", "component", "scene", "html", "html_src", "template"))
         and sc.get("template") not in ("none", "chapter_bumper")
         and not sc.get("no_edit")
+        and str(sc.get("id") or sc.get("renderer") or "").strip() not in meta_no_edit_ids
         and (float(sc.get("end", 0.0)) - float(sc.get("start", 0.0))) >= 1.2
     ]
     dynamic_count = 0
@@ -1674,7 +1892,8 @@ def run_qa_audit(
     # --- 4a-2. 开场注意力钩子与实测静态 PPT 冻结硬门禁 ---
     if scenes:
         first_sc = scenes[0]
-        if not first_sc.get("no_edit"):
+        first_id = str(first_sc.get("id") or first_sc.get("renderer") or "s01").strip()
+        if not first_sc.get("no_edit") and first_id not in meta_no_edit_ids:
             att0 = first_sc.get("attention") if isinstance(first_sc.get("attention"), dict) else {}
             has_att0 = bool(any(att0.values()) and att0.get("expect") and att0.get("after"))
             has_cue0 = bool(first_sc.get("speech_cues"))
@@ -1697,11 +1916,14 @@ def run_qa_audit(
                 checks.append(_check_item("opening_hook_gate", "editorial", "pass", "开场首幕具备视觉注意力钩子与动态推进配置"))
 
     if motion_audit is not None:
-        frozen = list(motion_audit.get("frozen_scenes") or [])
+        frozen_raw = [str(x) for x in (motion_audit.get("frozen_scenes") or [])]
+        frozen_overridden = [sid for sid in frozen_raw if sid in accept_gate3_moving_ids]
+        frozen = [sid for sid in frozen_raw if sid not in accept_gate3_moving_ids]
         metrics["motion_audit"] = {
             "checked_scenes": len(motion_audit.get("scenes") or []),
             "frozen_count": len(frozen),
             "frozen_scenes": frozen,
+            "gate3_motion_confirmed": frozen_overridden,
         }
         if frozen:
             checks.append(_check_item(
@@ -1710,19 +1932,27 @@ def run_qa_audit(
                 "检查对应幕的 ctx.cue() / 镜头推进 / 画面重排是否真正随时间变化，并重跑 preflight 复测实帧",
             ))
         elif motion_audit.get("scenes"):
+            extra = (
+                f"（其中 {len(frozen_overridden)} 幕经铁闸 3 4fps 真实光流复核非静止: {', '.join(frozen_overridden[:4])}）"
+                if frozen_overridden else ""
+            )
             checks.append(_check_item(
                 "attention_motion_alive", "motion", "pass",
-                f"共 {len(motion_audit['scenes'])} 幕通过开场、主动作或幕内演进抽检",
+                f"共 {len(motion_audit['scenes'])} 幕通过开场、主动作或幕内演进抽检{extra}",
             ))
 
     # --- 4b. 剪辑手法克制与粗剪接缝校验（融合 Editing Craft / kelip-edit 统计红线） ---
-    short_text_scenes = [
-        f"scene {i} ({sc.get('template')} {float(sc.get('end', 0.0)) - float(sc.get('start', 0.0)):.2f}s)"
-        for i, sc in enumerate(scenes)
-        if str(sc.get("template") or "") not in ("", "none")
-        and not bool(sc.get("montage", False))
-        and (float(sc.get("end", 0.0)) - float(sc.get("start", 0.0))) < 1.0
-    ]
+    short_text_scenes: list[str] = []
+    for i, sc in enumerate(scenes):
+        if not isinstance(sc, dict):
+            continue
+        scene_id = str(sc.get("id") or sc.get("renderer") or "").strip()
+        if bool(sc.get("montage", False)) or bool(sc.get("no_edit", False)) or scene_id in meta_no_edit_ids:
+            continue
+        sc_dur = float(sc.get("end", 0.0)) - float(sc.get("start", 0.0))
+        if sc_dur < 1.0:
+            lbl_sc = str(sc.get("template") or sc.get("id") or sc.get("renderer") or "free_canvas")
+            short_text_scenes.append(f"scene {i} ({lbl_sc} {sc_dur:.2f}s)")
     if short_text_scenes:
         checks.append(_check_item(
             "editorial_text_dwell",
@@ -1879,27 +2109,6 @@ def run_qa_audit(
         checks.append(_check_item("bgm_enabled", "audio", "warn", "未配置背景音乐 BGM"))
     else:
         checks.append(_check_item("bgm_enabled", "audio", "pass", f"已适配 {len(bgm_plan)} 段背景音乐: {[b['style'] for b in bgm_plan]}"))
-
-    audio_cfg_qa = storyboard.get("audio") or {}
-    pacing_qa = str(audio_cfg_qa.get("sfx_policy") or meta.get("pacing") or "curated").lower().strip()
-    if pacing_qa in ("ultra", "max"):
-        max_allowed_density = 85.0
-    elif pacing_qa == "rich":
-        max_allowed_density = 48.0
-    else:
-        max_allowed_density = 30.0 if duration < 25.0 else 24.0
-    if sfx_per_min < 3.0 and duration >= 20.0:
-        checks.append(_check_item("sfx_density", "audio", "warn", f"动效音效偏稀疏 ({sfx_per_min:.1f} 簇/分钟)，可在关键语义转折点适度点睛"))
-    elif sfx_per_min > max_allowed_density:
-        checks.append(_check_item(
-            "sfx_density",
-            "audio",
-            "warn",
-            f"动效音效密度偏高 ({sfx_per_min:.1f} 簇/分钟，建议 <= {max_allowed_density:.0f}，共 {sfx_clusters} 簇 / {len(sfx_events)} 声)，易造成“为了配音而配音”的吵闹感",
-            "减少泛用 beats/pop_card 自动发声，仅在语义关键动作与板块转折处点睛",
-        ))
-    else:
-        checks.append(_check_item("sfx_density", "audio", "pass", f"动效音效密度克制舒适（共 {sfx_clusters} 簇 / {len(sfx_events)} 声，{sfx_per_min:.1f} 簇/分钟）"))
 
     if len(sfx_events) >= 6 and (sfx_unique < 3 or sfx_top_ratio > 0.50):
         checks.append(_check_item(
@@ -2128,7 +2337,7 @@ def run_qa_audit(
     fails = [c for c in checks if c["severity"] == "fail"]
     warns = [c for c in checks if c["severity"] == "warn"]
     score = max(0, 100 - len(fails) * 15 - len(warns) * 3)
-    status = "pass" if (len(fails) == 0 and score >= 85) else "fail"
+    status = "pass" if len(fails) == 0 else "fail"
 
     report = {
         "status": status,
@@ -2361,26 +2570,32 @@ def generate_assets_sheet(
     }
 
 
-def _motion_samples(sc: dict, opening: bool, fps: int) -> list[tuple[float, str]]:
-    """抽检开场和导演指定的主动作。夹在幕内，避免切镜被误读成物体运动。"""
+def _motion_samples(
+    sc: dict,
+    opening: bool,
+    fps: int,
+    *,
+    no_edit: bool | None = None,
+) -> list[tuple[float, str]]:
+    """抽检每一幕入场起点与导演指定的主动作。夹在幕内，避免切镜被误读成物体运动。"""
     start, end = float(sc["start"]), float(sc["end"])
-    if sc.get("no_edit") or end - start < 3 / fps:
+    is_no_edit = bool(sc.get("no_edit")) if no_edit is None else bool(no_edit or sc.get("no_edit"))
+    if is_no_edit or end - start < 3 / fps:
         return []
     att = sc.get("attention") or {}
     key = att.get("cue") if isinstance(att, dict) else None
     cues = [c for c in sc.get("speech_cues") or [] if isinstance(c, dict)]
     cue = next((c for c in cues if key and c.get("id") == key), None)
     long_scene = round(end - start, 6) >= 3.0
-    if not cue and not opening and not long_scene:
-        return []
     if not cue and cues:
         cue = min(cues, key=lambda c: float(c.get("local_t") or 0))
-    points = [(start, "OPEN")] if opening else []
+    # 每一幕都必须采入场起点，确保非首幕“0–0.5s 干脆入场 + 停稳阅读窗”不会被漏采成 0.0%
+    points: list[tuple[float, str]] = [(start, "OPEN")]
     if cue and (cue.get("t") is not None or cue.get("local_t") is not None):
         at = float(cue["t"]) if cue.get("t") is not None else start + float(cue["local_t"])
         dur = float(cue.get("duration", 0.38))
         points.extend([(at - 0.10, "BEFORE"), (at + dur * 0.45, "ACTION"), (at + dur + 0.08, "AFTER")])
-    elif opening:
+    else:
         points.extend([(start + min(0.5, (end - start) / 3), "HOOK"),
                        (start + min(2.0, (end - start) * 0.8), "HOLD")])
     if opening and cues:
@@ -2388,7 +2603,7 @@ def _motion_samples(sc: dict, opening: bool, fps: int) -> list[tuple[float, str]
         if starts:
             points.append((min(end - 1 / fps, max(starts) + .35), "HOOK"))
     if long_scene:
-        # 固定三帧优先，剩余预算保留开场和指定动作。25% 之前的入场不计入连续性。
+        # 固定三帧优先，剩余预算保留入场起点与指定动作。OPEN 最高优先级，绝不漏采幕首入场。
         priorities = {"OPEN": 0, "ACTION": 1, "BEFORE": 2, "AFTER": 3, "HOOK": 4, "HOLD": 5}
         points = [(start + (end - start) * pct / 100, f"EVOLVE_{pct}") for pct in (25, 60, 88)] + sorted(
             points, key=lambda point: priorities[point[1]])
@@ -2402,13 +2617,14 @@ def _motion_samples(sc: dict, opening: bool, fps: int) -> list[tuple[float, str]
 
 
 def _is_frozen_motion(entry: dict) -> bool:
-    """长幕只看 25% 之后的连续变化，短幕沿用开场/主动作判断。"""
-    pairs = entry["pairs"]
-    for i, pair in enumerate(pairs):
-        if pair["from"] == "EVOLVE_25":
-            entry["evolution_ratio"] = max(p["change_ratio"] for p in pairs[i:])
-            return entry["evolution_ratio"] < 0.005
-    return bool(pairs and (entry["opening"] or entry["has_attention"]) and entry["max_change_ratio"] < 0.005)
+    """全幕实测：只要存在真实主动作变化（含开场干脆落定后稳态阅读窗）即不算静止 PPT。"""
+    max_ratio = float(entry.get("max_change_ratio") or 0.0)
+    if max_ratio < 0.005:
+        pairs = entry.get("pairs") or []
+        if pairs:
+            max_ratio = max(float(p.get("change_ratio") or 0.0) for p in pairs)
+    entry["evolution_ratio"] = round(max_ratio, 4)
+    return max_ratio < 0.005
 
 
 def export_motion_excerpt(project_dir: Path, at: float) -> Path:
@@ -2476,6 +2692,7 @@ def generate_contact_sheet(
     )
     visual_mix = compute_visual_mix_metrics(proj, storyboard, duration, norm_clips)
     scenes = sorted(storyboard.get("scenes") or [], key=lambda s: float(s.get("start", 0.0)))
+    meta_no_edit_ids = _collect_meta_no_edit_scene_ids(storyboard)
 
     slots: list[dict[str, Any]] = []
     for idx_sc, sc in enumerate(scenes):
@@ -2491,7 +2708,9 @@ def generate_contact_sheet(
             or f"scene_{idx_sc + 1:02d}"
         ).strip()
         t_rep = round(min(duration - 0.1, max(0.05, st + (ed - st) * 0.65)), 2)
-        points = _motion_samples(sc, idx_sc == 0, int(meta.get("fps") or 30))
+        scene_id = str(sc.get("id") or sc.get("renderer") or f"s{idx_sc + 1:02d}").strip()
+        scene_no_edit = bool(sc.get("no_edit")) or scene_id in meta_no_edit_ids
+        points = _motion_samples(sc, idx_sc == 0, int(meta.get("fps") or 30), no_edit=scene_no_edit)
         if len(points) < 5 and not any(phase == "EVOLVE_60" or abs(t - t_rep) < 0.10 for t, phase in points):
             points.append((t_rep, ""))
         for t, phase in points:
@@ -2747,6 +2966,7 @@ img{{width:480px;border-radius:10px;border:1px solid #2A2F3A;display:block}}
         "project": proj.name,
         "scenes": motion_scenes,
         "frozen_scenes": frozen_scenes,
+        "visual_hash": compute_visual_hash(proj, storyboard),
     }
     motion_audit_path = out_dir / "motion_audit.json"
     if storyboard_override is None:

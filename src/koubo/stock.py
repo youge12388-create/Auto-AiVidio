@@ -263,6 +263,37 @@ def get_library_broll_hashes(library_dir: str | Path | None = None) -> dict[str,
     return known
 
 
+def get_library_broll_origins(library_dir: str | Path | None = None) -> dict[str, str]:
+    """返回共享素材池 index.json 中每个 SHA-256 对应的首次入库项目 origin_project。"""
+    base_dir = Path(library_dir) if library_dir else ASSETS_BROLL_LIBRARY_DIR
+    idx_file = base_dir / "index.json"
+    if not idx_file.is_file():
+        return {}
+    try:
+        raw_idx = json.loads(idx_file.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    items = raw_idx.get("assets", []) if isinstance(raw_idx, dict) else raw_idx
+    if not isinstance(items, list):
+        return {}
+    origins: dict[str, str] = {}
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        rel = str(it.get("file", "")).replace("\\", "/").lstrip("./")
+        digest = str(it.get("sha256", "")).strip().lower()
+        if not digest and rel:
+            fp = base_dir / rel
+            if fp.is_file():
+                try:
+                    digest = _sha256_path(fp).lower()
+                except Exception:
+                    digest = ""
+        if digest:
+            origins[digest] = str(it.get("origin_project") or "").strip()
+    return origins
+
+
 def list_local_library_assets(kind: str = "all", *, include_retired: bool = False) -> list[dict[str, Any]]:
     """扫描全局共享素材池 assets/broll_library/，合并可选 index.json 元数据（默认跳过 retired 停用条目）。"""
     if not ASSETS_BROLL_LIBRARY_DIR.exists():
@@ -1359,6 +1390,7 @@ def promote_to_local_library(
     license_name: str = "free-stock",
     creator: str = "",
     source: str = "",
+    origin_project: str = "",
 ) -> dict[str, Any] | None:
     """将验证合格的外部视频/图片按 SHA-256 去重自动沉淀进全局共享池 assets/broll_library/。"""
     src = Path(file_path).resolve()
@@ -1404,6 +1436,8 @@ def promote_to_local_library(
         if existing.get("sha256") == digest:
             merged_tags = list(dict.fromkeys([*(existing.get("tags") or []), *clean_tags]))
             existing["tags"] = merged_tags
+            if origin_project and not str(existing.get("origin_project") or "").strip():
+                existing["origin_project"] = origin_project
             idx_file.write_text(json.dumps(idx_data, ensure_ascii=False, indent=2), encoding="utf-8")
             return existing
 
@@ -1425,6 +1459,8 @@ def promote_to_local_library(
         "creator": creator,
         "source": source,
     }
+    if origin_project:
+        rec["origin_project"] = origin_project
     idx_data["assets"].append(rec)
     idx_file.write_text(json.dumps(idx_data, ensure_ascii=False, indent=2), encoding="utf-8")
     return rec
@@ -1507,7 +1543,7 @@ def available_providers(
         local_fallback = ["local"] if include_local else []
         order = {
             "image": ["pexels", "pixabay"] + local_fresh + ["openverse", "wikimedia", "nasa"] + local_fallback,
-            "video": ["pexels", "pixabay", "mixkit"] + local_fresh + ["wikimedia", "nasa", "archive"] + local_fallback,
+            "video": ["pexels", "pixabay"] + local_fresh + ["mixkit", "wikimedia", "nasa", "archive"] + local_fallback,
         }.get(kind, [])
     else:
         order = {
@@ -1547,6 +1583,7 @@ def fetch_stock_assets(
     broll_ledger_path: str | Path | None = None,
     cooldown_projects: int = DEFAULT_BROLL_COOLDOWN_PROJECTS,
     allow_recent: bool = False,
+    origin_project: str = "",
 ) -> dict[str, Any]:
     """拉取指定主题的 B-roll 候选素材并写入 manifest.json（默认外部拉新优先，本地池跨片冷却兜底）。"""
     if kind not in ("image", "video", "sfx"):
@@ -1649,6 +1686,7 @@ def fetch_stock_assets(
                             license_name=str(item.get("license") or name),
                             creator=str(item.get("creator") or name),
                             source=str(item.get("source") or ""),
+                            origin_project=origin_project,
                         )
                     if len(entries) >= target_total:
                         break
@@ -1688,26 +1726,6 @@ def fetch_stock_assets(
     }
 
 
-def fetch_stock_batch(
-    project_dir: str | Path,
-    specs: list[dict[str, Any]],
-) -> dict[str, Any]:
-    """按来源批量拉取多组候选素材，单组失败不阻塞其余组。"""
-    results: list[dict[str, Any]] = []
-    failures: list[dict[str, Any]] = []
-    for sp in specs:
-        q = str(sp.get("query", "")).strip()
-        if not q:
-            continue
-        kind = str(sp.get("kind", "image"))
-        count = int(sp.get("count", 4))
-        prov = sp.get("provider")
-        try:
-            res = fetch_stock_assets(project_dir, query=q, kind=kind, count=count, provider=prov)
-            results.append({"query": q, "kind": kind, **res})
-        except Exception as exc:
-            failures.append({"query": q, "kind": kind, "error": str(exc)})
-    return {"succeeded": len(results), "failed": len(failures), "results": results, "failures": failures}
 
 
 def fetch_public_clip_ytdlp(

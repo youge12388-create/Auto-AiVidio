@@ -791,96 +791,6 @@ class HybridEngineTest(unittest.TestCase):
         ys_high = np.where(c_high.max(axis=2) > 120)[0]
         self.assertLess(float(np.mean(ys_high)), float(np.mean(ys_low)) - 180.0)
 
-    def test_v7_studio_workbench_api_and_audio_stems(self) -> None:
-        """验证本地可视化微调工作台 HTTP API（含 Range 视频流、路径穿越防护、保存回写）以及三路独立音轨导出。"""
-        import threading
-        import urllib.error
-        import urllib.request
-        from koubo import studio
-
-        cut = self.proj / "cut.mp4"
-        _make_test_video(cut, dur=4.0, w=640, h=360, with_audio=True)
-        sb = {
-            "meta": {"aspect": "16:9", "aesthetic": "saas_violet", "brand": "STUDIO TEST"},
-            "audio": {"bgm_style": "clean_minimal", "bgm_volume": 0.14, "sfx_cues": [{"t": 1.0, "sfx": "wood_tap"}]},
-            "person": [{"t": 0.0, "mode": "full", "layout": "card"}],
-            "scenes": [{"start": 0.0, "end": 4.0, "template": "saas_hero_metric", "theme": "light", "data": {"metric": "10×"}}],
-            "media_clips": [],
-        }
-        (self.proj / "storyboard.json").write_text(json.dumps(sb, ensure_ascii=False), encoding="utf-8")
-        (self.proj / "subtitles.json").write_text(
-            json.dumps([{"start": 0.2, "end": 3.5, "text": "工作台保存与三路音轨测试"}], ensure_ascii=False),
-            encoding="utf-8",
-        )
-        (self.proj / "custom_stage.css").write_text("/* studio-plugin-sentinel */", encoding="utf-8")
-
-        # 1. 验证三路独立分轨导出 (voice / bgm / sfx)
-        mixed_wav = self.proj / "output" / "mixed_audio.wav"
-        mixed_wav.parent.mkdir(parents=True, exist_ok=True)
-        aud_res = audio.render_mixed_audio(cut, sb, mixed_wav, duration=4.0, export_stems=True)
-        stems = aud_res.get("stems") or {}
-        for k in ("voice", "bgm", "sfx"):
-            self.assertTrue(Path(stems[k]).is_file(), f"缺少独立分轨: {k}")
-            self.assertGreater(Path(stems[k]).stat().st_size, 1024)
-
-        # 2. 启动本机工作台 HTTP 服务（port=0 随机空闲端口）并测试全套端点
-        server, url = studio.create_studio_server(self.proj, port=0)
-        th = threading.Thread(target=server.serve_forever, daemon=True)
-        th.start()
-        try:
-            # 首页 HTML
-            with urllib.request.urlopen(url) as resp:
-                body = resp.read().decode("utf-8")
-                self.assertEqual(resp.status, 200)
-                self.assertIn("KOUBO STUDIO", body)
-
-            # /stage 自动注入项目 custom_stage.css
-            with urllib.request.urlopen(url + "stage") as resp:
-                stage_html = resp.read().decode("utf-8")
-                self.assertIn("studio-plugin-sentinel", stage_html)
-
-            # /api/state 返回完整项目状态与目录
-            with urllib.request.urlopen(url + "api/state") as resp:
-                st = json.loads(resp.read().decode("utf-8"))
-                self.assertEqual(st["project"], self.proj.name)
-                self.assertEqual(st["canvas"]["width"], 1920)
-                self.assertEqual(st["canvas"]["topbar_height"], 0)
-                self.assertEqual(st["catalog"]["effects"], [])
-
-            # /media/cut.mp4 支持 HTTP Range 分片拖动
-            req_range = urllib.request.Request(url + "media/cut.mp4", headers={"Range": "bytes=0-1023"})
-            with urllib.request.urlopen(req_range) as resp:
-                self.assertEqual(resp.status, 206)
-                self.assertEqual(len(resp.read()), 1024)
-
-            # 路径穿越防护应返回 404
-            with self.assertRaises(urllib.error.HTTPError) as ctx:
-                urllib.request.urlopen(url + "media/../../make_video.py")
-            self.assertEqual(ctx.exception.code, 404)
-
-            # POST /api/save 回写 storyboard.json、留备份并刷新 storyboard_plan.md
-            sb["meta"]["subtitle"] = {"style": "cinema", "font_size": 48, "bottom_margin": 60, "y_offset": -40}
-            sb["meta"]["base_uri"] = "/media/"
-            sb["scenes"][0]["scale"] = 0.88
-            save_req = urllib.request.Request(
-                url + "api/save",
-                data=json.dumps({"storyboard": sb}, ensure_ascii=False).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            with urllib.request.urlopen(save_req) as resp:
-                sv = json.loads(resp.read().decode("utf-8"))
-                self.assertTrue(sv["ok"])
-
-            saved_sb = json.loads((self.proj / "storyboard.json").read_text(encoding="utf-8"))
-            self.assertNotIn("base_uri", saved_sb["meta"])
-            self.assertEqual(saved_sb["meta"]["subtitle"]["font_size"], 48)
-            self.assertAlmostEqual(saved_sb["scenes"][0]["scale"], 0.88)
-            self.assertTrue((self.proj / "storyboard.orig.bak.json").is_file())
-            self.assertTrue((self.proj / "storyboard_plan.md").is_file())
-        finally:
-            server.shutdown()
-            server.server_close()
 
     def test_v8_sound_skill_fusion_priority_heuristics_inspect_and_project_sfx(self) -> None:
         """验证融合 vibe-motion/sound 后的多源检索优先级、口碑与描述启发式、声学包络质检、去静音标准化、槽位升级与项目专属 assets/sfx/ 混音。"""
@@ -1228,7 +1138,7 @@ class HybridEngineTest(unittest.TestCase):
             encoding="utf-8",
             check=True,
         )
-        self.assertIn("[preflight 1/3 · ledger]", pre_proc.stdout)
+        self.assertIn("[preflight 1/4 · ledger]", pre_proc.stdout)
         self.assertIn("PASS", pre_proc.stdout)
         self.assertNotIn("[visual_craft/free_canvas_authoring]", pre_proc.stdout)
 

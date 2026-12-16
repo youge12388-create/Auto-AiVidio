@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 from pathlib import Path
 from typing import Any
@@ -61,12 +62,70 @@ def _format_srt_ts(sec: float) -> str:
     return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
 
 
+def _strip_md_emphasis(text: Any) -> str:
+    """剥除字幕里的 Markdown 加粗语法星号（**重点词** -> 重点词），保留纯净文本。"""
+    return re.sub(r"\*\*", "", str(text or "")).strip()
+
+
+def _camera_cue_keyframes(cue: dict[str, Any], total_sec: float) -> list[tuple[float, float, float, float]]:
+    """把 camera.py 新键名（at/in_s/t_in_end/t_hold_end/t_out_end/tx/ty）或旧键名统一为秒级关键帧。"""
+    if not isinstance(cue, dict):
+        return []
+    has_new_keys = any(k in cue for k in ("at", "in_s", "t_in_end", "t_hold_end", "t_out_end"))
+    if has_new_keys:
+        t_s = max(0.0, float(cue.get("at", cue.get("start", 0.0))))
+        t_e = min(total_sec, float(cue.get("t_out_end", cue.get("end", t_s))))
+        in_s = max(0.0, float(cue.get("in_s", 0.28)))
+        t_in_end = min(t_e, max(t_s, float(cue.get("t_in_end", t_s + in_s))))
+        t_hold_end = min(t_e, max(t_in_end, float(cue.get("t_hold_end", t_e))))
+    else:
+        t_s = max(0.0, float(cue.get("start", 0.0)))
+        t_e = min(total_sec, float(cue.get("end", t_s)))
+        span = max(0.0, t_e - t_s)
+        in_s = min(max(0.0, float(cue.get("in_s", 0.28))), span * 0.4)
+        out_s = min(max(0.0, float(cue.get("out_s", 0.30))), span * 0.4)
+        t_in_end = min(t_e, t_s + in_s)
+        t_hold_end = max(t_in_end, t_e - out_s)
+    if t_e - t_s < 0.15:
+        return []
+    zoom_v = max(1.0, min(2.4, float(cue.get("zoom", 1.0))))
+    if zoom_v <= 1.01:
+        return []
+    focus = cue.get("focus")
+    if isinstance(focus, (list, tuple)) and len(focus) >= 2:
+        fx, fy = float(focus[0]), float(focus[1])
+    else:
+        fx = float(cue.get("tx", cue.get("focus_x", 0.5)))
+        fy = float(cue.get("ty", cue.get("focus_y", 0.5)))
+    tx = max(-(zoom_v - 1.0), min(zoom_v - 1.0, (0.5 - fx) * (zoom_v - 1.0) * 2.0))
+    ty = max(-(zoom_v - 1.0), min(zoom_v - 1.0, (fy - 0.5) * (zoom_v - 1.0) * 2.0))
+    raw_points = [
+        (t_s, 1.0, 0.0, 0.0),
+        (t_in_end, zoom_v, tx, ty),
+        (t_hold_end, zoom_v, tx, ty),
+        (t_e, 1.0, 0.0, 0.0),
+    ]
+    if t_hold_end >= t_e - 1e-4 and t_in_end < t_e - 0.002:
+        # 硬切释放/在停稳点直接切幕：保留到切点前一刻的放大，再瞬时回到 1.0，
+        # 避免剪映把“放大 -> 1.0”线性插值成整段缓慢拉远。
+        raw_points = [
+            (t_s, 1.0, 0.0, 0.0),
+            (t_in_end, zoom_v, tx, ty),
+            (max(t_in_end, t_e - 0.001), zoom_v, tx, ty),
+            (t_e, 1.0, 0.0, 0.0),
+        ]
+    by_time: dict[float, tuple[float, float, float, float]] = {}
+    for k_t, k_sc, k_x, k_y in raw_points:
+        by_time[round(k_t, 4)] = (k_t, k_sc, k_x, k_y)
+    return [by_time[k] for k in sorted(by_time)]
+
+
 def _write_srt(subtitles: list[dict[str, Any]], srt_path: Path) -> None:
     lines: list[str] = []
     for idx, item in enumerate(subtitles, start=1):
         lines.append(str(idx))
         lines.append(f"{_format_srt_ts(float(item['start']))} --> {_format_srt_ts(float(item['end']))}")
-        lines.append(str(item["text"]).strip())
+        lines.append(_strip_md_emphasis(item.get("text", "")))
         lines.append("")
     srt_path.write_text("\n".join(lines), encoding="utf-8")
 
@@ -652,26 +711,8 @@ def export_jianying_draft(
     )
     camera_cues = normalize_camera_track(storyboard)
     for cue in camera_cues:
-        t_s = max(0.0, float(cue.get("start", 0.0)))
-        t_e = min(total_sec, float(cue.get("end", t_s)))
-        if t_e - t_s < 0.15:
-            continue
-        zoom_v = max(1.0, min(2.4, float(cue.get("zoom", 1.0))))
-        if zoom_v <= 1.01:
-            continue
-        fx, fy = cue.get("focus") or (0.5, 0.5)
-        tx = max(-(zoom_v - 1.0), min(zoom_v - 1.0, (0.5 - float(fx)) * (zoom_v - 1.0) * 2.0))
-        ty = max(-(zoom_v - 1.0), min(zoom_v - 1.0, (float(fy) - 0.5) * (zoom_v - 1.0) * 2.0))
-        in_d = min(float(cue.get("in_s", 0.28)), (t_e - t_s) * 0.4)
-        out_d = min(float(cue.get("out_s", 0.30)), (t_e - t_s) * 0.4)
-        k_points = [
-            (_sec_to_us(t_s), 1.0, 0.0, 0.0),
-            (_sec_to_us(t_s + in_d), zoom_v, tx, ty),
-            (_sec_to_us(max(t_s + in_d, t_e - out_d)), zoom_v, tx, ty),
-            (_sec_to_us(t_e), 1.0, 0.0, 0.0),
-        ]
-        for k_us, k_sc, k_x, k_y in k_points:
-            k_us = max(0, min(total_us, k_us))
+        for k_t, k_sc, k_x, k_y in _camera_cue_keyframes(cue, total_sec):
+            k_us = max(0, min(total_us, _sec_to_us(k_t)))
             stage_seg.add_keyframe(KeyframeProperty.uniform_scale, k_us, round(k_sc, 4))
             stage_seg.add_keyframe(KeyframeProperty.position_x, k_us, round(k_x, 4))
             stage_seg.add_keyframe(KeyframeProperty.position_y, k_us, round(k_y, 4))
@@ -779,7 +820,7 @@ def export_jianying_draft(
         if e_us - s_us < 60_000:
             continue
         tseg = TextSegment(
-            str(item["text"]).strip(),
+            _strip_md_emphasis(item.get("text", "")),
             Timerange(s_us, e_us - s_us),
             style=TextStyle(
                 size=7.4 if is_portrait else 6.8,

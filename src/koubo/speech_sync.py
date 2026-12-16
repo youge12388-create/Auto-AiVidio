@@ -538,12 +538,26 @@ def build_stage_speech_payload(
         return {}
     sk_path = proj / "output" / "speech_skeleton.json"
     skeleton: dict[str, Any] | None = None
+    has_sub_or_tr = (proj / "subtitles.json").is_file() or (proj / "transcript.json").is_file()
     if sk_path.is_file():
         try:
-            skeleton = json.loads(sk_path.read_text(encoding="utf-8"))
+            sk_mtime = sk_path.stat().st_mtime
+            stale = any(
+                (proj / name).is_file() and sk_mtime + 1e-3 < (proj / name).stat().st_mtime
+                for name in ("subtitles.json", "transcript.json", "cut.mp4", "voice_master.wav")
+            )
+            if stale and has_sub_or_tr:
+                skeleton = build_speech_skeleton(proj, write=True)
+            else:
+                skeleton = json.loads(sk_path.read_text(encoding="utf-8"))
         except Exception:
             skeleton = None
-    elif (proj / "subtitles.json").is_file() or (proj / "transcript.json").is_file():
+            if has_sub_or_tr:
+                try:
+                    skeleton = build_speech_skeleton(proj, write=False)
+                except Exception:
+                    skeleton = None
+    elif has_sub_or_tr:
         try:
             skeleton = build_speech_skeleton(proj, write=False)
         except Exception:

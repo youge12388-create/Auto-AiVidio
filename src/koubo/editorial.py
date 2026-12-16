@@ -115,7 +115,7 @@ def clean_script_lines(script_path: str | Path) -> list[str]:
         ln = raw.strip()
         if not ln or ln.startswith(("#", ">", "---", "|", "```")) or _SECTION_MARKER_RE.match(ln):
             continue
-        ln = re.sub(r"【[^】]*】|\[[^\]]*\]\([^)]*\)|[*_`]", "", ln)
+        ln = re.sub(r"【[^】]*】|\[[^\]]*\]\([^)]*\)|（[^）]*）|\([^)]*\)|[*_`]", "", ln)
         ln = re.sub(r"^(?:[-•*]\s+|\d+[.、)]\s+)", "", ln).strip()
         if ln:
             out.append(ln if ln[-1] in (_SENT_END | _SENT_MID) else ln + "。")
@@ -1057,6 +1057,13 @@ def _storyboard_to_resolved_view(
                         anchor_times.append(float(item))
                     elif isinstance(item, dict) and isinstance(item.get("at"), (int, float)):
                         anchor_times.append(float(item["at"]))
+        for cue in sc.get("speech_cues") or []:
+            if not isinstance(cue, dict):
+                continue
+            if isinstance(cue.get("t"), (int, float)) and not isinstance(cue.get("t"), bool):
+                anchor_times.append(float(cue["t"]))
+            elif isinstance(cue.get("local_t"), (int, float)) and not isinstance(cue.get("local_t"), bool):
+                anchor_times.append(st_t + float(cue["local_t"]))
         for t_a in sorted({round(x, 3) for x in anchor_times if st_t + 0.15 < x < ed_t - 0.05}):
             events.append({
                 "id": f"o{eid:03d}",
@@ -1070,8 +1077,13 @@ def _storyboard_to_resolved_view(
             })
             eid += 1
 
-        if ed_t - st_t < 1.0 and tpl not in ("", "none"):
-            warnings.append(f"scene {st_t:.2f}-{ed_t:.2f}s ({tpl}) 时长仅 {ed_t - st_t:.2f}s（含字/图建议 ≥ 1.0s）")
+        if (
+            ed_t - st_t < 1.0
+            and not bool(sc.get("montage", False))
+            and not bool(sc.get("no_edit", False))
+        ):
+            tpl_lbl = tpl or str(sc.get("id") or sc.get("renderer") or "free_canvas")
+            warnings.append(f"scene {st_t:.2f}-{ed_t:.2f}s ({tpl_lbl}) 时长仅 {ed_t - st_t:.2f}s（含字/图建议 ≥ 1.0s）")
 
     # 2. person 关键帧 -> host / camera 事件
     prev_zoom = 1.0

@@ -432,6 +432,15 @@ def apply_roughcut(
     (proj / "transcript.txt").write_text("\n".join(txt_lines) + ("\n" if txt_lines else ""), encoding="utf-8")
     sub_path.write_text(json.dumps(new_subs, ensure_ascii=False, indent=2), encoding="utf-8")
 
+    skeleton_path = ""
+    try:
+        from .speech_sync import build_speech_skeleton
+
+        sk_res = build_speech_skeleton(proj, write=True)
+        skeleton_path = str(sk_res.get("skeleton_path") or "")
+    except Exception:
+        pass
+
     return {
         "applied": True,
         "original_duration": round(orig_dur, 3),
@@ -441,6 +450,7 @@ def apply_roughcut(
         "keep_segments": len(keep_intervals),
         "subtitles_count": len(new_subs),
         "backup_video": str(raw_backup),
+        "speech_skeleton_path": skeleton_path,
     }
 
 
