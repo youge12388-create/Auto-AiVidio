@@ -36,6 +36,10 @@ VALID_UI_FOCUS_MODES = frozenset({
     "chart_tour",
     "slice_relay",
 })
+GENERIC_COMPONENT_TAGS = frozenset({
+    "div", "span", "svg", "img", "p", "section",
+})
+PURE_SCENE_SYMBOL_RE = re.compile(r"^(?:s|scene|shot)[_-]?\d+$", re.IGNORECASE)
 
 BLIND_REVIEW_DIMENSIONS: tuple[tuple[str, str, float], ...] = (
     ("restraint_no_slop", "稳重与运动克制（0 瞎放大 / 0 飘忽特效 / 聚焦招式不重复晕屏）", 0.22),
@@ -452,13 +456,18 @@ def run_gate1_static_code_audit(proj: Path, storyboard: dict[str, Any]) -> dict[
             continue
         if not cname:
             continue
-        # 核验该新组件/新机制确实在本片 JS 代码或分镜场景中被实际调用，拒绝空壳申报
-        used_in_js = bool(call_sym and re.search(re.escape(call_sym), all_js_blob))
-        used_in_sb = any(
-            call_sym in (str(sc.get("id") or ""), str(sc.get("renderer") or ""), str(sc.get("ui_focus_mode") or ""))
-            for sc in scenes
-        )
-        if used_in_js or used_in_sb:
+        # 核验该新组件/新机制确实在本片 JS 代码中有边界完整的真实调用或函数定义，拒绝空壳/子串蒙混
+        used_in_js = False
+        if call_sym and len(call_sym) >= 2 and call_sym.lower() not in GENERIC_COMPONENT_TAGS and not PURE_SCENE_SYMBOL_RE.fullmatch(call_sym):
+            sym_esc = re.escape(call_sym)
+            call_or_def_re = re.compile(
+                r"(?:function\s+" + sym_esc + r"(?![A-Za-z0-9_$])\s*\("
+                r"|(?<![A-Za-z0-9_$])(?:const|let|var)\s+" + sym_esc + r"(?![A-Za-z0-9_$])"
+                r"|\." + sym_esc + r"\s*\("
+                r"|(?<![A-Za-z0-9_$])" + sym_esc + r"\s*\()"
+            )
+            used_in_js = bool(call_or_def_re.search(all_js_blob))
+        if used_in_js:
             verified_new_comps.append(cname)
         else:
             hollow_new_comps.append(cname)
@@ -929,13 +938,28 @@ def _render_mobile_thumb_sheet(
         out_path.write_bytes(buf.tobytes())
 
 
+def _fit_forensics_frame_size(width: int, height: int, long_edge: int = 320) -> tuple[int, int]:
+    """按原画幅等比缩放到长边 320（偶数尺寸），保持 16:9 / 9:16 / 3:4 真实纵横比。"""
+    w = max(2, int(width or 2))
+    h = max(2, int(height or 2))
+    scale = float(long_edge) / float(max(w, h))
+    out_w = max(2, int(round(w * scale / 2.0)) * 2)
+    out_h = max(2, int(round(h * scale / 2.0)) * 2)
+    return out_w, out_h
+
+
 def _sample_video_frames_for_forensics(video_path: Path, sample_fps: float = 4.0) -> tuple[list[float], list[np.ndarray]]:
-    """直接从已渲染成片按 4fps 抽样低清帧序列（320x180），速度极快。"""
+    """直接从已渲染成片按 4fps 抽样低清帧序列（按原画幅等比缩至长边 320），速度极快。"""
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         return [], []
     src_fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
     stride = max(1, int(round(src_fps / max(1.0, sample_fps))))
+    src_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+    src_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+    target_size: tuple[int, int] | None = (
+        _fit_forensics_frame_size(src_w, src_h) if src_w >= 2 and src_h >= 2 else None
+    )
     times: list[float] = []
     frames: list[np.ndarray] = []
     idx = 0
@@ -945,7 +969,8 @@ def _sample_video_frames_for_forensics(video_path: Path, sample_fps: float = 4.0
         if idx % stride == 0:
             ok, fr = cap.retrieve()
             if ok and fr is not None:
-                small = cv2.resize(fr, (320, 180), interpolation=cv2.INTER_AREA)
+                size_now = target_size or _fit_forensics_frame_size(fr.shape[1], fr.shape[0])
+                small = cv2.resize(fr, size_now, interpolation=cv2.INTER_AREA)
                 times.append(round(idx / max(1.0, src_fps), 3))
                 frames.append(small)
         idx += 1
@@ -1102,7 +1127,11 @@ def run_gates_2_and_3_runtime_audit(
                     arr = np.frombuffer(raw, dtype=np.uint8)
                     bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
                     if bgr is not None:
-                        small = cv2.resize(bgr, (320, 180), interpolation=cv2.INTER_AREA)
+                        small = cv2.resize(
+                            bgr,
+                            _fit_forensics_frame_size(bgr.shape[1], bgr.shape[0]),
+                            interpolation=cv2.INTER_AREA,
+                        )
                         sample_times.append(t)
                         sample_frames.append(small)
         finally:
@@ -1196,10 +1225,120 @@ def run_gates_2_and_3_runtime_audit(
     else:
         g2_checks.append(_item("gate2_flat_hierarchy", "gate2", "pass", "字阶反差清晰有力"))
 
+    # 2.7 连续同构居中卡片墙告警（warn，不盲目误杀短片）
+    from .media import AMBIENT_LAYOUTS as _AMBIENT_LAYOUTS
+
+    _probes_by_scene: dict[int, list[dict[str, Any]]] = {}
+    for _r in dom_results:
+        _probes_by_scene.setdefault(int(_r["scene_index"]), []).append(_r)
+
+    def _pick_scene_fingerprint(sidx: int) -> dict[str, Any] | None:
+        probes = _probes_by_scene.get(sidx) or []
+        if not probes:
+            return None
+        by_phase = {str(p.get("phase")): p for p in probes}
+        chosen = by_phase.get("HOLD") or by_phase.get("LATE") or by_phase.get("ACTION") or probes[0]
+        fp = (chosen.get("dom") or {}).get("layoutFingerprint")
+        if not isinstance(fp, dict):
+            return None
+        dr = fp.get("dominantRect")
+        if not isinstance(dr, (list, tuple)) or len(dr) != 4:
+            return None
+        try:
+            vals = [float(x) for x in dr]
+        except (TypeError, ValueError):
+            return None
+        return {
+            "polarity": str(fp.get("polarity") or "dark").lower(),
+            "hasMedia": bool(fp.get("hasMedia")),
+            "dominantRect": vals,
+        }
+
+    _media_clips_cfg = [c for c in (storyboard.get("media_clips") or []) if isinstance(c, dict)]
+
+    def _scene_has_storyboard_media(scene_obj: dict[str, Any]) -> bool:
+        st_s = float(scene_obj.get("start", 0.0))
+        ed_s = float(scene_obj.get("end", st_s + 1.0))
+        dur_s = max(0.1, ed_s - st_s)
+        for mc in _media_clips_cfg:
+            layout = str(mc.get("layout", "auto")).strip().lower()
+            if layout in _AMBIENT_LAYOUTS:
+                continue
+            try:
+                c_st = float(mc.get("start", 0.0))
+                c_ed = float(mc.get("end", c_st))
+            except (TypeError, ValueError):
+                continue
+            overlap = max(0.0, min(ed_s, c_ed) - max(st_s, c_st))
+            if overlap >= 0.25 * dur_s:
+                return True
+        return False
+
+    _non_no_edit_total = 0
+    _eligible_fp: list[tuple[int, str, dict[str, Any]]] = []
+    for idx_s, sc in enumerate(scenes):
+        sid_s = str(sc.get("id") or sc.get("renderer") or f"s{idx_s + 1:02d}").strip()
+        if bool(sc.get("no_edit", False)) or sid_s in meta_no_edit_ids:
+            continue
+        _non_no_edit_total += 1
+        fp_cur = _pick_scene_fingerprint(idx_s)
+        if fp_cur is None:
+            continue
+        if fp_cur["hasMedia"] or _scene_has_storyboard_media(sc):
+            continue
+        _eligible_fp.append((idx_s, sid_s, fp_cur))
+
+    _monotony_runs: list[list[tuple[int, str, dict[str, Any]]]] = []
+    _cur_run: list[tuple[int, str, dict[str, Any]]] = []
+    for item in _eligible_fp:
+        idx_c, sid_c, fp_c = item
+        if not _cur_run:
+            _cur_run = [item]
+            continue
+        prev_idx, prev_sid, prev_fp = _cur_run[-1]
+        # 必须为原分镜顺序的相邻幕（中间隔了 no_edit/实拍幕则不视为连续同构）
+        if idx_c != prev_idx + 1:
+            _monotony_runs.append(_cur_run)
+            _cur_run = [item]
+            continue
+        rc, cc, wc, hc = fp_c["dominantRect"]
+        rp, cp, wp, hp = prev_fp["dominantRect"]
+        same_pol = fp_c["polarity"] == prev_fp["polarity"]
+        center_dist = math.hypot(rc - rp, cc - cp)
+        size_diff = max(abs(wc - wp), abs(hc - hp))
+        centered = abs(rc - 0.5) <= 0.16 and abs(cc - 0.5) <= 0.16 and abs(rp - 0.5) <= 0.16 and abs(cp - 0.5) <= 0.16
+        if same_pol and centered and center_dist <= 0.12 and size_diff <= 0.16:
+            _cur_run.append(item)
+        else:
+            _monotony_runs.append(_cur_run)
+            _cur_run = [item]
+    if _cur_run:
+        _monotony_runs.append(_cur_run)
+
+    _monotony_runs = [run for run in _monotony_runs if len(run) >= 4]
+    if _non_no_edit_total >= 5 and _monotony_runs:
+        _run = max(_monotony_runs, key=len)
+        _ids = [x[1] for x in _run]
+        _pol = _run[0][2]["polarity"]
+        _range_txt = f"{_ids[0]}→{_ids[-1]}" if len(_ids) > 2 else "→".join(_ids)
+        g2_checks.append(_item(
+            "gate2_layout_monotony",
+            "gate2",
+            "warn",
+            f"检测到连续同构居中卡片墙：{_range_txt} 连续 {len(_ids)} 幕均无实拍/强图示介质、明暗极性同为 {_pol}、主容器居中且原位重合（{', '.join(_ids)}）",
+            "用黑白极性硬切 / 插入真实实拍空镜 / strikeFlip 破局 / 强因果图示重构构图，打破连续同构居中卡片墙的审美疲劳",
+            {"scene_ids": _ids, "polarity": _pol, "runs": len(_monotony_runs)},
+        ))
+    else:
+        g2_checks.append(_item(
+            "gate2_layout_monotony",
+            "gate2",
+            "pass",
+            f"无连续同构居中卡片墙（非留白幕 {_non_no_edit_total} 幕，未触发连续 >=4 幕同构告警）",
+        ))
+
     # 2.8 横屏软件界面手机可读性硬拦截（允许 OPEN 短暂全景锚点，但 ACTION/HOLD 必须真正聚焦看清）
-    dom_by_scene: dict[int, list[dict[str, Any]]] = {}
-    for r in dom_results:
-        dom_by_scene.setdefault(int(r["scene_index"]), []).append(r)
+    dom_by_scene: dict[int, list[dict[str, Any]]] = _probes_by_scene
 
     ui_unfocused_hits: list[str] = []
     ui_weak_zoom_hits: list[str] = []
@@ -1339,8 +1478,18 @@ def run_gates_2_and_3_runtime_audit(
     dxs: list[float] = [0.0] * len(sample_frames)
     dys: list[float] = [0.0] * len(sample_frames)
 
-    # 裁掉底部 18% 字幕带，只分析主舞台区域
-    crop_h = int(180 * 0.82)
+    # 按缩放后真实帧高与画幅比例自适应裁掉底部字幕带，只分析主舞台区域
+    if sample_frames:
+        _fh0, _fw0 = sample_frames[0].shape[:2]
+        if _fw0 > _fh0:
+            _crop_factor = 0.85
+        elif ch >= 1700 or (_fw0 / max(1, _fh0)) <= 0.63:
+            _crop_factor = 0.75
+        else:
+            _crop_factor = 0.78
+        crop_h = max(2, min(_fh0, int(round(_fh0 * _crop_factor))))
+    else:
+        crop_h = 0
     grays = [cv2.cvtColor(f[:crop_h], cv2.COLOR_BGR2GRAY) for f in sample_frames]
     for i in range(1, len(sample_frames)):
         absd = cv2.absdiff(sample_frames[i - 1][:crop_h], sample_frames[i][:crop_h])
@@ -1612,6 +1761,36 @@ def evaluate_gate4_blind_review(
         checks.append(_item("gate4_blind_review_parse", "gate4", "fail", f"blind_review.json 解析失败: {exc}", "修正为合法 JSON"))
         return {"gate": "gate4_blind_review", "status": "fail", "fail_count": 1, "warn_count": 0, "total_score": 0.0, "checks": checks}
 
+    current_visual_hash = ""
+    try:
+        sb_path = proj / "storyboard.json"
+        if sb_path.is_file():
+            sb_obj = json.loads(sb_path.read_text(encoding="utf-8"))
+            from .qa import compute_visual_hash
+
+            current_visual_hash = compute_visual_hash(proj, sb_obj)
+    except Exception:
+        current_visual_hash = ""
+    recorded_visual_hash = str(data.get("visual_hash") or "").strip()
+    stale_visual_hash = bool(
+        recorded_visual_hash and current_visual_hash and recorded_visual_hash != current_visual_hash
+    )
+    if stale_visual_hash:
+        checks.append(_item(
+            "gate4_blind_review_stale",
+            "gate4",
+            "fail",
+            f"blind_review.json 绑定的 visual_hash 已过期（stale: {recorded_visual_hash[:12]}… != 当前 {current_visual_hash[:12]}…），需重新盲审",
+            "画面/scenes.js/分镜改动后，请重新独立盲审并写入当前项目 visual_hash",
+        ))
+    elif recorded_visual_hash:
+        checks.append(_item(
+            "gate4_blind_review_fresh",
+            "gate4",
+            "pass",
+            "blind_review.json 已绑定当前项目 visual_hash（非过期盲审）",
+        ))
+
     reviewer = str(data.get("reviewer_role") or "").strip().lower()
     if not reviewer or reviewer in ("author", "self", "writer"):
         checks.append(_item(
@@ -1677,8 +1856,50 @@ def evaluate_gate4_blind_review(
         "summary": str(data.get("summary") or ""),
         "rework_items": list(data.get("rework_items") or []),
         "review_path": str(review_path),
+        "visual_hash": current_visual_hash,
+        "blind_review_visual_hash": recorded_visual_hash,
+        "stale": stale_visual_hash,
         "checks": checks,
     }
+
+
+def check_blind_review(
+    project_dir: str | Path,
+    *,
+    require_blind_review: bool = True,
+    min_dim_score: int = 4,
+    min_total_score: float = 85.0,
+) -> dict[str, Any]:
+    """核验 output/blind_review.json（含 visual_hash 过期 stale 判定）。"""
+    return evaluate_gate4_blind_review(
+        Path(project_dir),
+        require_blind_review=require_blind_review,
+        min_dim_score=min_dim_score,
+        min_total_score=min_total_score,
+    )
+
+
+def write_blind_review(
+    project_dir: str | Path,
+    review: dict[str, Any],
+) -> dict[str, Any]:
+    """写入 output/blind_review.json 并自动绑定当前项目 visual_hash。"""
+    proj = Path(project_dir).resolve()
+    sb_path = proj / "storyboard.json"
+    if not sb_path.is_file():
+        raise FileNotFoundError(f"未找到分镜文件: {sb_path}")
+    storyboard = json.loads(sb_path.read_text(encoding="utf-8"))
+    from .qa import compute_visual_hash
+
+    payload = dict(review or {})
+    payload["visual_hash"] = compute_visual_hash(proj, storyboard)
+    out_dir = proj / "output"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "blind_review.json").write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    return payload
 
 
 def _write_acceptance_markdown(report: dict[str, Any], md_path: Path) -> None:

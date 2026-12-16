@@ -15,7 +15,9 @@ from typing import Any
 import cv2
 import numpy as np
 
-_MAX_ZOOM = 3.6
+_DEFAULT_MAX_ZOOM = 1.6
+_HARD_MAX_ZOOM = 3.6
+_MAX_ZOOM = _HARD_MAX_ZOOM
 
 
 def _clamp(v: float, lo: float, hi: float) -> float:
@@ -61,7 +63,9 @@ def _parse_cue(raw: dict[str, Any], idx: int, *, scene_start: float | None = Non
         at = float(at_raw)
     except (TypeError, ValueError):
         return None
-    zoom = _clamp(float(raw.get("zoom", 1.85)), 1.0, _MAX_ZOOM)
+    allow_extreme_zoom = bool(raw.get("allow_extreme_zoom", False))
+    max_zoom = _HARD_MAX_ZOOM if allow_extreme_zoom else _DEFAULT_MAX_ZOOM
+    zoom = _clamp(float(raw.get("zoom", 1.85)), 1.0, max_zoom)
     tgt = raw.get("target", raw.get("focus", [0.5, 0.5]))
     if isinstance(tgt, (list, tuple)) and len(tgt) == 2:
         tx = _clamp(float(tgt[0]), 0.0, 1.0)
@@ -103,6 +107,7 @@ def _parse_cue(raw: dict[str, Any], idx: int, *, scene_start: float | None = Non
         "t_hold_end": round(t_hold_end, 4),
         "t_out_end": round(t_out_end, 4),
         "zoom": round(zoom, 4),
+        "allow_extreme_zoom": allow_extreme_zoom,
         "tx": round(tx, 4),
         "ty": round(ty, 4),
         "ax": round(ax, 4),

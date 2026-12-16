@@ -476,10 +476,11 @@ def resolve_adaptive_frame(
             else min(full_w / eff_w, full_h / eff_h)
         )
         is_landscape_hd_video = (actual_kind == "video") and (int(src_w) >= 1920 and int(src_h) >= 1080)
+        portrait_hd_min_h = 1600 if ch >= 1700 else max(1080, int(round(ch * 0.84)))
         is_portrait_hd_video = (
             (actual_kind == "video")
             and is_portrait_canvas
-            and (int(src_w) >= 1080 and int(src_h) >= 1600)
+            and (int(src_w) >= 1080 and int(src_h) >= portrait_hd_min_h)
         )
         is_hd_video = is_landscape_hd_video or is_portrait_hd_video
         if scale_full <= cap_upscale + 1e-6 and (is_hd_video or allow_fullbleed):
@@ -533,8 +534,10 @@ def resolve_adaptive_frame(
     margin_x = 36 if is_portrait_canvas else 56
     safe_y0 = int(topbar_h) + (36 if is_portrait_canvas else 24)
     eff_bottom_safe = int(bottom_safe)
-    if is_portrait_canvas and eff_bottom_safe < 310:
-        eff_bottom_safe = 310
+    if is_portrait_canvas:
+        portrait_min_bottom = 310 if ch >= 1700 else max(160, int(round(310 * ch / 1920.0)))
+        if eff_bottom_safe < portrait_min_bottom:
+            eff_bottom_safe = portrait_min_bottom
     safe_y1 = max(safe_y0 + 120, ch - eff_bottom_safe)
     safe_h = float(safe_y1 - safe_y0)
     safe_w = float(max(120, cw - margin_x * 2))
@@ -801,7 +804,10 @@ def normalize_media_clips(
     face_cfg = face or meta.get("face") or {"cx": 0.5, "cy": 0.4, "size": 0.55}
     default_side = _resolve_default_overlay_side(storyboard, face_cfg)
     is_portrait_canvas = canvas_h > canvas_w
-    bottom_safe_default = 330 if is_portrait_canvas else 150
+    if is_portrait_canvas:
+        bottom_safe_default = 330 if canvas_h >= 1700 else max(180, int(round(330 * canvas_h / 1920.0)))
+    else:
+        bottom_safe_default = 150
 
     normalized: list[dict[str, Any]] = []
     for idx, item in enumerate(raw_clips):

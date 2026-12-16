@@ -284,8 +284,8 @@ class AntiReuseAndCameraMotionTests(unittest.TestCase):
                     "theme": "dark",
                     "template": "title_card",
                     "focus_zooms": [
-                        {"id": "z1", "at": 1.0, "in_ms": 300, "hold_ms": 1000, "out_ms": 300, "zoom": 2.2, "target": [0.85, 0.20], "dim_outside": 0.35},
-                        {"id": "z2", "at": 2.1, "in_ms": 300, "hold_ms": 800, "out_ms": 300, "zoom": 2.0, "target": [0.15, 0.80], "ease_in": "inout_expo"},
+                        {"id": "z1", "at": 1.0, "in_ms": 300, "hold_ms": 1000, "out_ms": 300, "zoom": 2.2, "target": [0.85, 0.20], "dim_outside": 0.35, "allow_extreme_zoom": True},
+                        {"id": "z2", "at": 2.1, "in_ms": 300, "hold_ms": 800, "out_ms": 300, "zoom": 2.0, "target": [0.15, 0.80], "ease_in": "inout_expo", "allow_extreme_zoom": True},
                     ],
                 }
             ],

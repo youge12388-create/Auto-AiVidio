@@ -359,7 +359,15 @@ def prepare_storyboard_payload(
             resolved = _media_mod.resolve_media_path(proj, ref)
             if not resolved.is_file():
                 continue
-            info = extract_video_frames(resolved, fps=fps, max_w=960)
+            raw_stage_video_max_w = meta.get("stage_video_max_w")
+            if raw_stage_video_max_w is not None and str(raw_stage_video_max_w).strip() != "":
+                try:
+                    stage_video_max_w = max(320, int(raw_stage_video_max_w))
+                except (TypeError, ValueError):
+                    stage_video_max_w = min(1920, max(1280, int(width)))
+            else:
+                stage_video_max_w = min(1920, max(1280, int(width)))
+            info = extract_video_frames(resolved, fps=fps, max_w=stage_video_max_w)
             uri_pat = frame_uri_pattern(info)
             stage_video_map[ref] = {
                 "uri_pattern": uri_pat,

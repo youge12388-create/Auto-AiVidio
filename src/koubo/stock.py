@@ -41,9 +41,60 @@ _IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 _AUDIO_EXTS = {".mp3", ".wav", ".ogg"}
 
 
-def classify_stock_resolution(width: int, height: int = 0) -> tuple[bool, bool]:
-    """分级校验外部素材宽度（B-5 规则）：>=1280 首选，960-1279 标记 framed_only，<960 拒收。"""
+def _is_portrait_orientation(orientation: str = "landscape", is_portrait: bool = False) -> bool:
+    if bool(is_portrait):
+        return True
+    return str(orientation or "").strip().lower() in {"portrait", "vertical", "9:16", "3:4"}
+
+
+def _classify_video_resolution(
+    width: int,
+    height: int = 0,
+    *,
+    orientation: str = "landscape",
+    is_portrait: bool = False,
+) -> tuple[bool, bool]:
+    """按项目画幅方向校验视频素材：横屏拒竖拍；竖屏放行短边 >=720 的竖拍，亦接受高清横屏作画框素材。"""
     w = int(width or 0)
+    h = int(height or 0)
+    if w <= 0:
+        return False, False
+    portrait_mode = _is_portrait_orientation(orientation, is_portrait)
+    is_vertical = h > 0 and h >= w
+    if portrait_mode:
+        if is_vertical:
+            short_side = min(w, h)
+            if short_side < 720:
+                return False, False
+            return True, short_side < _FRAMED_MIN_WIDTH
+        if w < _FRAMED_MIN_WIDTH:
+            return False, False
+        return True, w < _MIN_WIDTH
+    if is_vertical:
+        return False, False
+    if w < _FRAMED_MIN_WIDTH:
+        return False, False
+    return True, (w < _MIN_WIDTH)
+
+
+def classify_stock_resolution(
+    width: int,
+    height: int = 0,
+    *,
+    orientation: str = "landscape",
+    is_portrait: bool = False,
+    is_video: bool = False,
+) -> tuple[bool, bool]:
+    """分级校验外部素材宽度（B-5 规则）：>=1280 首选，960-1279 标记 framed_only，<960 拒收。"""
+    if is_video:
+        return _classify_video_resolution(width, height, orientation=orientation, is_portrait=is_portrait)
+    w = int(width or 0)
+    h = int(height or 0)
+    if _is_portrait_orientation(orientation, is_portrait) and h > 0 and h >= w:
+        short_side = min(w, h)
+        if short_side < 720:
+            return False, False
+        return True, short_side < _FRAMED_MIN_WIDTH
     if w < _FRAMED_MIN_WIDTH:
         return False, False
     return True, (w < _MIN_WIDTH)
@@ -176,7 +227,29 @@ def _transcode_video_to_standard_mp4(raw_path: Path, out_mp4: Path, max_sec: flo
     return out_mp4
 
 
-def _pexels_pick_video(files: list[dict[str, Any]], min_width: int = _MIN_WIDTH) -> tuple[str | None, int, int]:
+def _pexels_pick_video(
+    files: list[dict[str, Any]],
+    min_width: int = _MIN_WIDTH,
+    *,
+    orientation: str = "landscape",
+    is_portrait: bool = False,
+) -> tuple[str | None, int, int]:
+    if _is_portrait_orientation(orientation, is_portrait):
+        def _dims(v: dict[str, Any]) -> tuple[int, int]:
+            return int(v.get("width") or 0), int(v.get("height") or 0)
+
+        portrait_files: list[dict[str, Any]] = []
+        for v in files:
+            w, h = _dims(v)
+            if h >= w and w > 0 and min(w, h) >= 720:
+                portrait_files.append(v)
+        if portrait_files:
+            portrait_files.sort(key=lambda v: min(_dims(v)))
+            for thresh in (max(_FRAMED_MIN_WIDTH, min(int(min_width), _MIN_WIDTH)), _FRAMED_MIN_WIDTH, 720):
+                for pick in portrait_files:
+                    w, h = _dims(pick)
+                    if min(w, h) >= thresh:
+                        return pick.get("link"), w, h
     ranked = sorted(files, key=lambda v: int(v.get("width") or 0))
     enough = [v for v in ranked if int(v.get("width") or 0) >= max(_MIN_WIDTH, int(min_width))]
     if enough:
@@ -565,6 +638,8 @@ def _fetch_local_library(
     fresh_only: bool = False,
     cooldown_projects: int = 0,
     min_eff_score: float | None = None,
+    orientation: str = "landscape",
+    is_portrait: bool = False,
 ) -> list[dict[str, Any]]:
     candidates = list_local_library_assets(kind=kind)
     if not candidates:
@@ -609,6 +684,18 @@ def _fetch_local_library(
     entries: list[dict[str, Any]] = []
     for idx, (eff_score, overlap, recent_w, item) in enumerate(scored[:count], start=1):
         src: Path = item["path"]
+        vinfo_local: dict[str, Any] | None = None
+        if kind == "video":
+            try:
+                vinfo_local = probe_video(src)
+                vw_l, vh_l = int(vinfo_local.get("width") or 0), int(vinfo_local.get("height") or 0)
+                if _is_portrait_orientation(orientation, is_portrait):
+                    if vh_l >= vw_l and min(vw_l, vh_l) < 720:
+                        continue
+                elif vh_l > vw_l and vw_l > 0 and vh_l > 0:
+                    continue
+            except Exception:
+                vinfo_local = None
         dst = out_dir / f"local_{idx}_{src.name}"
         if not dst.is_file():
             shutil.copy2(src, dst)
@@ -624,13 +711,20 @@ def _fetch_local_library(
             "attribution_required": False,
         }
         if kind == "video":
-            try:
-                vinfo = probe_video(dst)
-                entry["width"] = int(vinfo["width"])
-                entry["height"] = int(vinfo["height"])
-                entry["duration_sec"] = round(float(vinfo["duration"]), 2)
-            except Exception:
-                pass
+            if vinfo_local is None:
+                try:
+                    vinfo_local = probe_video(dst)
+                except Exception:
+                    vinfo_local = None
+            if vinfo_local is not None:
+                vw_e, vh_e = int(vinfo_local["width"]), int(vinfo_local["height"])
+                entry["width"] = vw_e
+                entry["height"] = vh_e
+                entry["duration_sec"] = round(float(vinfo_local["duration"]), 2)
+                ok_e, framed_e = _classify_video_resolution(
+                    vw_e, vh_e, orientation=orientation, is_portrait=is_portrait
+                )
+                entry["framed_only"] = bool(framed_e) if ok_e else False
         entries.append(entry)
     return entries
 
@@ -643,6 +737,8 @@ def _fetch_openverse(
     key: str = "",
     min_width: int = _MIN_WIDTH,
     raw_dir: Path | None = None,
+    orientation: str = "landscape",
+    is_portrait: bool = False,
 ) -> list[dict[str, Any]]:
     q = urllib.parse.urlencode({
         "q": query,
@@ -686,9 +782,13 @@ def _fetch_wikimedia(
     key: str = "",
     min_width: int = _MIN_WIDTH,
     raw_dir: Path | None = None,
+    orientation: str = "landscape",
+    is_portrait: bool = False,
 ) -> list[dict[str, Any]]:
     if kind == "video":
-        return _fetch_wikimedia_video(query, count, out_dir, raw_dir=raw_dir)
+        return _fetch_wikimedia_video(
+            query, count, out_dir, raw_dir=raw_dir, orientation=orientation, is_portrait=is_portrait
+        )
 
     q = urllib.parse.urlencode({
         "action": "query",
@@ -742,6 +842,9 @@ def _fetch_wikimedia_video(
     count: int,
     out_dir: Path,
     raw_dir: Path | None = None,
+    *,
+    orientation: str = "landscape",
+    is_portrait: bool = False,
 ) -> list[dict[str, Any]]:
     """免 Key 从 Wikimedia Commons 拉取开源视频，并自动静音转码为标准 H.264 MP4。"""
     q = urllib.parse.urlencode({
@@ -775,7 +878,16 @@ def _fetch_wikimedia_video(
             continue
         if size_bytes > _MAX_VIDEO_BYTES:
             continue
-        if w and w < _FRAMED_MIN_WIDTH:
+        if w and h:
+            if _is_portrait_orientation(orientation, is_portrait):
+                if h >= w:
+                    if min(w, h) < 720:
+                        continue
+                elif w < _FRAMED_MIN_WIDTH:
+                    continue
+            elif h > w or w < _FRAMED_MIN_WIDTH:
+                continue
+        elif w and w < _FRAMED_MIN_WIDTH:
             continue
         url = info.get("url")
         if not url:
@@ -803,7 +915,9 @@ def _fetch_wikimedia_video(
         except Exception:
             converted.unlink(missing_ok=True)
             continue
-        accepted, framed_only = classify_stock_resolution(vw, vh)
+        accepted, framed_only = classify_stock_resolution(
+            vw, vh, orientation=orientation, is_portrait=is_portrait, is_video=True
+        )
         if not accepted:
             converted.unlink(missing_ok=True)
             continue
@@ -834,15 +948,23 @@ def _fetch_pexels(
     key: str = "",
     min_width: int = _MIN_WIDTH,
     raw_dir: Path | None = None,
+    orientation: str = "landscape",
+    is_portrait: bool = False,
 ) -> list[dict[str, Any]]:
     base = "https://api.pexels.com/videos/search" if kind == "video" else "https://api.pexels.com/v1/search"
-    q = urllib.parse.urlencode({"query": query, "per_page": count, "orientation": "landscape"})
+    orient_param = "portrait" if _is_portrait_orientation(orientation, is_portrait) else "landscape"
+    q = urllib.parse.urlencode({"query": query, "per_page": count, "orientation": orient_param})
     data = _get_json(f"{base}?{q}", headers={"Authorization": key}, timeout=_TIMEOUT_VIDEO if kind == "video" else _TIMEOUT_IMAGE)
     entries: list[dict[str, Any]] = []
     items = data.get("videos" if kind == "video" else "photos", [])[:count]
     for i, r in enumerate(items):
         if kind == "video":
-            url, pick_w, pick_h = _pexels_pick_video(r.get("video_files", []), min_width)
+            url, pick_w, pick_h = _pexels_pick_video(
+                r.get("video_files", []),
+                min_width,
+                orientation=orientation,
+                is_portrait=is_portrait,
+            )
             default_ext = ".mp4"
             t_out = _TIMEOUT_VIDEO
         else:
@@ -862,7 +984,9 @@ def _fetch_pexels(
                     real_w, real_h = int(vinfo["width"]), int(vinfo["height"])
                 except Exception:
                     real_w, real_h = pick_w, pick_h
-                accepted, framed_only = classify_stock_resolution(real_w, real_h)
+                accepted, framed_only = classify_stock_resolution(
+                    real_w, real_h, orientation=orientation, is_portrait=is_portrait, is_video=True
+                )
                 if not accepted:
                     f.unlink(missing_ok=True)
                     continue
@@ -891,6 +1015,8 @@ def _fetch_pixabay(
     key: str = "",
     min_width: int = _MIN_WIDTH,
     raw_dir: Path | None = None,
+    orientation: str = "landscape",
+    is_portrait: bool = False,
 ) -> list[dict[str, Any]]:
     base = "https://pixabay.com/api/videos/" if kind == "video" else "https://pixabay.com/api/"
     q = urllib.parse.urlencode({"key": key, "q": query, "per_page": count, "safesearch": "true"})
@@ -918,7 +1044,9 @@ def _fetch_pixabay(
                     real_w, real_h = int(vinfo["width"]), int(vinfo["height"])
                 except Exception:
                     real_w, real_h = 0, 0
-                accepted, framed_only = classify_stock_resolution(real_w, real_h)
+                accepted, framed_only = classify_stock_resolution(
+                    real_w, real_h, orientation=orientation, is_portrait=is_portrait, is_video=True
+                )
                 if not accepted:
                     f.unlink(missing_ok=True)
                     continue
@@ -947,6 +1075,8 @@ def _fetch_freesound(
     key: str = "",
     min_width: int = _MIN_WIDTH,
     raw_dir: Path | None = None,
+    orientation: str = "landscape",
+    is_portrait: bool = False,
 ) -> list[dict[str, Any]]:
     """使用融合后的 vibe-motion/sound 免 Key + API 混合检索器拉取 Freesound 音效（含下载数/评分/描述/许可）。"""
     from .sfx import fetch_sfx_keys, save_sfx_index, search_freesound
@@ -986,6 +1116,8 @@ def _fetch_kenney_sfx(
     key: str = "",
     min_width: int = _MIN_WIDTH,
     raw_dir: Path | None = None,
+    orientation: str = "landscape",
+    is_portrait: bool = False,
 ) -> list[dict[str, Any]]:
     if kind != "sfx":
         return []
@@ -1020,6 +1152,9 @@ def _fetch_mixkit_video(
     out_dir: Path,
     min_width: int = _MIN_WIDTH,
     raw_dir: Path | None = None,
+    *,
+    orientation: str = "landscape",
+    is_portrait: bool = False,
 ) -> list[dict[str, Any]]:
     """免 Key 检索 Mixkit 免费商用高清实拍视频库（自动优先 1080p 横屏 MP4，静音标准化转码）。"""
     slug_main = _slug(query)
@@ -1075,9 +1210,22 @@ def _fetch_mixkit_video(
             dl_raw.unlink(missing_ok=True)
             continue
         vw, vh = int(info.get("width") or 0), int(info.get("height") or 0)
-        if vw < max(_FRAMED_MIN_WIDTH, min(min_width, _MIN_WIDTH)) or vw < vh:
-            dl_raw.unlink(missing_ok=True)
-            continue
+        if _is_portrait_orientation(orientation, is_portrait):
+            if vh >= vw:
+                if min(vw, vh) < 720:
+                    dl_raw.unlink(missing_ok=True)
+                    continue
+                framed_flag = min(vw, vh) < _FRAMED_MIN_WIDTH
+            else:
+                if vw < max(_FRAMED_MIN_WIDTH, min(min_width, _MIN_WIDTH)):
+                    dl_raw.unlink(missing_ok=True)
+                    continue
+                framed_flag = vw < _MIN_WIDTH
+        else:
+            if vw < max(_FRAMED_MIN_WIDTH, min(min_width, _MIN_WIDTH)) or vw < vh:
+                dl_raw.unlink(missing_ok=True)
+                continue
+            framed_flag = vw < _MIN_WIDTH
         out_mp4 = out_dir / f"mixkit_vid_{vid_id}.mp4"
         std = _transcode_video_to_standard_mp4(dl_raw, out_mp4, max_sec=16.0)
         if std is None:
@@ -1096,7 +1244,7 @@ def _fetch_mixkit_video(
             "width": int(std_info.get("width") or vw),
             "height": int(std_info.get("height") or vh),
             "duration_sec": round(float(std_info.get("duration") or info.get("duration") or 0.0), 2),
-            "framed_only": int(std_info.get("width") or vw) < _MIN_WIDTH,
+            "framed_only": framed_flag,
             "attribution_required": False,
         })
     return entries
@@ -1110,9 +1258,19 @@ def _fetch_mixkit_sfx(
     key: str = "",
     min_width: int = _MIN_WIDTH,
     raw_dir: Path | None = None,
+    orientation: str = "landscape",
+    is_portrait: bool = False,
 ) -> list[dict[str, Any]]:
     if kind == "video":
-        return _fetch_mixkit_video(query, count, out_dir, min_width=min_width, raw_dir=raw_dir)
+        return _fetch_mixkit_video(
+            query,
+            count,
+            out_dir,
+            min_width=min_width,
+            raw_dir=raw_dir,
+            orientation=orientation,
+            is_portrait=is_portrait,
+        )
     if kind != "sfx":
         return []
     from .sfx import fetch_sfx_keys, save_sfx_index, search_mixkit
@@ -1148,6 +1306,8 @@ def _fetch_nasa(
     key: str = "",
     min_width: int = _MIN_WIDTH,
     raw_dir: Path | None = None,
+    orientation: str = "landscape",
+    is_portrait: bool = False,
 ) -> list[dict[str, Any]]:
     """免 Key 从 NASA Images & Video 官方开放库拉取公共领域高清视频或实拍图片。"""
     if kind not in ("image", "video"):
@@ -1252,7 +1412,9 @@ def _fetch_nasa(
                 vw, vh, vdur = int(vinfo["width"]), int(vinfo["height"]), round(float(vinfo["duration"]), 2)
             except Exception:
                 continue
-            accepted, framed_only = classify_stock_resolution(vw, vh)
+            accepted, framed_only = classify_stock_resolution(
+                vw, vh, orientation=orientation, is_portrait=is_portrait, is_video=True
+            )
             if not accepted or vdur < 1.5:
                 converted.unlink(missing_ok=True)
                 continue
@@ -1281,6 +1443,8 @@ def _fetch_archive(
     key: str = "",
     min_width: int = _MIN_WIDTH,
     raw_dir: Path | None = None,
+    orientation: str = "landscape",
+    is_portrait: bool = False,
 ) -> list[dict[str, Any]]:
     """免 Key 从 Internet Archive 开放媒体库检索轻量实拍 MP4 视频并标准化静音转码。"""
     if kind != "video":
@@ -1353,7 +1517,9 @@ def _fetch_archive(
             vw, vh, vdur = int(vinfo["width"]), int(vinfo["height"]), round(float(vinfo["duration"]), 2)
         except Exception:
             continue
-        accepted, framed_only = classify_stock_resolution(vw, vh)
+        accepted, framed_only = classify_stock_resolution(
+            vw, vh, orientation=orientation, is_portrait=is_portrait, is_video=True
+        )
         if not accepted or vdur < 1.5:
             converted.unlink(missing_ok=True)
             continue
@@ -1401,7 +1567,11 @@ def promote_to_local_library(
         sub_folder = "videos"
         try:
             vinfo = probe_video(src)
-            if int(vinfo.get("width", 0)) < _FRAMED_MIN_WIDTH or float(vinfo.get("duration", 0)) < 1.2:
+            vw_p, vh_p = int(vinfo.get("width", 0)), int(vinfo.get("height", 0))
+            if vh_p >= vw_p and vh_p > 0:
+                if min(vw_p, vh_p) < 720 or float(vinfo.get("duration", 0)) < 1.2:
+                    return None
+            elif vw_p < _FRAMED_MIN_WIDTH or float(vinfo.get("duration", 0)) < 1.2:
                 return None
         except Exception:
             return None
@@ -1584,10 +1754,14 @@ def fetch_stock_assets(
     cooldown_projects: int = DEFAULT_BROLL_COOLDOWN_PROJECTS,
     allow_recent: bool = False,
     origin_project: str = "",
+    orientation: str = "landscape",
+    is_portrait: bool = False,
 ) -> dict[str, Any]:
     """拉取指定主题的 B-roll 候选素材并写入 manifest.json（默认外部拉新优先，本地池跨片冷却兜底）。"""
     if kind not in ("image", "video", "sfx"):
         raise ValueError(f"不支持的素材类型 {kind!r}，可选: image / video / sfx")
+    portrait_mode = _is_portrait_orientation(orientation, is_portrait)
+    orient_norm = "portrait" if portrait_mode else "landscape"
     providers = available_providers(kind=kind, forced=provider, prefer_fresh=prefer_fresh)
     if not providers:
         raise RuntimeError(
@@ -1647,6 +1821,8 @@ def fetch_stock_assets(
                         fresh_only=(name == "local_fresh"),
                         cooldown_projects=0 if allow_recent else max(0, int(cooldown_projects)),
                         min_eff_score=None if allow_recent else 0.05,
+                        orientation=orient_norm,
+                        is_portrait=portrait_mode,
                     )
                 else:
                     batch = _FETCHERS[name](
@@ -1657,6 +1833,8 @@ def fetch_stock_assets(
                         get_secret(f"{name.upper()}_API_KEY") if name not in ("local", "openverse", "wikimedia", "nasa", "archive") else "",
                         min_width,
                         raw_dir,
+                        orientation=orient_norm,
+                        is_portrait=portrait_mode,
                     )
             except Exception as exc:
                 errors.append(f"{pub_name}({q_str}): {exc}")
@@ -1713,6 +1891,7 @@ def fetch_stock_assets(
         "kind": kind,
         "provider": primary_prov,
         "providers_used": used_providers,
+        "orientation": orient_norm,
         "candidates": entries,
     }
     manifest_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")

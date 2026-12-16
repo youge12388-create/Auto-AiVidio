@@ -352,10 +352,30 @@
     return null;
   }
 
+  function getSubtitleSafeBottom() {
+    const meta = (_storyboard && _storyboard.meta) || {};
+    const subCfg = (meta.subtitle && typeof meta.subtitle === "object") ? meta.subtitle : {};
+    const hiddenRaw = subCfg.hidden != null ? subCfg.hidden : meta.subtitle_hidden;
+    if (Boolean(hiddenRaw)) return 80;
+    const rawBm = subCfg.bottom_margin != null ? subCfg.bottom_margin : meta.subtitle_bottom_margin;
+    const hasBm = rawBm != null && String(rawBm).trim() !== "" && Number.isFinite(Number(rawBm));
+    const bm = hasBm ? Number(rawBm) : null;
+    const rawFs = subCfg.font_size != null ? subCfg.font_size : meta.subtitle_font_size;
+    const hasFs = rawFs != null && String(rawFs).trim() !== "" && Number.isFinite(Number(rawFs));
+    const fs = hasFs ? Number(rawFs) : 41;
+    if (_stageW > _stageH) {
+      return Math.round((bm != null ? bm : 44) + 2.3 * fs);
+    }
+    if (_stageH >= 1700) {
+      return Math.round((bm != null ? bm : 310) + 156);
+    }
+    return Math.round((bm != null ? bm : 210) + 148);
+  }
+
   function getSafeArea() {
     const isPortrait = _stageH > _stageW;
     const top = isPortrait ? 120 : 56;
-    const bottom = isPortrait ? 340 : 148;
+    const bottom = getSubtitleSafeBottom();
     const left = isPortrait ? 64 : 80;
     const right = isPortrait ? 140 : 80;
     return {
@@ -1068,13 +1088,22 @@
    * - 零镜头推拉晕动感、手机小窗一眼看清、与 cursorFocusZoom 轮换避免变焦疲劳
    */
   function uiCardPullout(opts = {}) {
-    const sw = Math.max(1, Number(opts.width != null ? opts.width : (_stageW || 1920)));
-    const sh = Math.max(1, Number(opts.height != null ? opts.height : (_stageH || 1080)));
+    const stSz = getStageSize();
+    const maxStageW = Math.max(1, stSz.w);
+    const toNum = (v, fallback) => {
+      if (v == null) return fallback;
+      const n = typeof v === "number" ? v : parseFloat(String(v));
+      return Number.isFinite(n) ? n : fallback;
+    };
+    const sw = Math.max(1, Math.min(toNum(opts.width, maxStageW), maxStageW));
+    const sh = Math.max(1, toNum(opts.height, stSz.h));
     const p = easeSettle(clamp(Number(opts.progress != null ? opts.progress : 1), 0, 1));
     const dark = String(opts.polarity || "light").toLowerCase() === "dark";
     const maxBlur = Number(opts.blurPx != null ? opts.blurPx : 9);
     const dimMax = clamp(Number(opts.dimOpacity != null ? opts.dimOpacity : (dark ? 0.62 : 0.46)), 0, 0.90);
-    const cardW = Number(opts.cardWidth != null ? opts.cardWidth : 1200);
+    const maxCardW = Math.max(1, Math.round(stSz.w * 0.90));
+    const rawCardW = toNum(opts.cardWidth, 1200);
+    const cardW = rawCardW > Math.round(stSz.w * 0.92) ? maxCardW : rawCardW;
     const cardH = opts.cardHeight != null ? Number(opts.cardHeight) : null;
     const targetX = opts.cardX != null ? Number(opts.cardX) : (sw - cardW) * 0.5;
     const targetY = opts.cardY != null ? Number(opts.cardY) : (cardH != null ? Math.min(sh - cardH - 165, (sh - cardH) * 0.46) : 185);
@@ -1220,9 +1249,15 @@
    * - 砍掉杂乱浏览器边框、侧边栏与无关表格，只保留核心开关/菜单/参数行，以手机小窗一眼看清的大字阶呈现
    */
   function uiCleanCloseup(opts = {}, ...children) {
+    const stSz = getStageSize();
     const p = easeSettle(clamp(Number(opts.progress != null ? opts.progress : 1), 0, 1));
     const dark = String(opts.polarity || "light").toLowerCase() === "dark";
-    const width = px(opts.width != null ? opts.width : 1260);
+    const maxW = Math.max(1, Math.round(stSz.w * 0.90));
+    const rawW = opts.width != null
+      ? (Number.isFinite(parseFloat(String(opts.width))) ? parseFloat(String(opts.width)) : 1260)
+      : 1260;
+    const widthPx = rawW > Math.round(stSz.w * 0.92) ? maxW : rawW;
+    const width = px(widthPx);
     const height = opts.height != null ? px(opts.height) : "auto";
     const accent = opts.accentColor || (dark ? "#34D399" : "#00B578");
     const bg = opts.bg || (dark ? "#131924" : "#FFFFFF");
@@ -1234,7 +1269,7 @@
         display: "flex",
         alignItems: "center",
         justifyContent: "space-between",
-        padding: "24px 36px",
+        padding: stSz.isPortrait ? "18px 24px" : "24px 36px",
         borderBottom: dark ? "1px solid rgba(255,255,255,0.08)" : "1px solid rgba(15,23,42,0.08)",
         background: dark ? "rgba(255,255,255,0.03)" : "rgba(15,23,42,0.02)",
       },
@@ -1301,7 +1336,7 @@
       }, opts.style || {}),
     },
       headBar,
-      el("div", { style: Object.assign({ position: "relative", padding: opts.padding || "34px 40px" }, opts.bodyStyle || {}) }, ...children),
+      el("div", { style: Object.assign({ position: "relative", padding: opts.padding || (stSz.isPortrait ? "24px 24px" : "34px 40px") }, opts.bodyStyle || {}) }, ...children),
       cursorNode,
     );
   }
@@ -2165,10 +2200,17 @@
    * 6. RealUIStage — 高保真 Mac 窗口 / 手机壳 / 真实光标点击与跨屏数据包容器（零塑料描边）
    */
   function realUIStage(opts = {}, ...children) {
+    const stSz = getStageSize();
     const kind = String(opts.kind || "mac_dark").toLowerCase();
     const isLight = kind === "mac_light" || kind === "phone_light";
     const isPhone = kind.startsWith("phone");
-    const width = px(opts.width || (isPhone ? 430 : 1240));
+    const maxW = Math.max(1, Math.round(stSz.w * 0.90));
+    const defaultW = isPhone ? 430 : 1240;
+    const rawW = opts.width != null && Number.isFinite(parseFloat(String(opts.width)))
+      ? parseFloat(String(opts.width))
+      : defaultW;
+    const widthPx = rawW > Math.round(stSz.w * 0.92) ? maxW : rawW;
+    const width = px(widthPx);
     const height = opts.height ? px(opts.height) : "auto";
     const bg = opts.bg || (isLight ? "#FFFFFF" : "#212123");
     const barBg = opts.barBg || (isLight ? "#F4F4F6" : "#161618");
@@ -2228,7 +2270,7 @@
       }, opts.style || {}),
     },
       header,
-      el("div", { style: Object.assign({ position: "relative", flex: "1", padding: opts.padding || "32px 38px" }, opts.bodyStyle || {}) }, ...children),
+      el("div", { style: Object.assign({ position: "relative", flex: "1", padding: opts.padding || (stSz.isPortrait ? "22px 22px" : "32px 38px") }, opts.bodyStyle || {}) }, ...children),
       cursorNode,
     );
   }
@@ -2388,6 +2430,9 @@
     _depthPass = String(pass || "all").trim().toLowerCase() || "all";
     if (document.documentElement) {
       document.documentElement.dataset.kouboDepthPass = _depthPass;
+      if (document.documentElement.classList) {
+        document.documentElement.classList.toggle("koubo-pass-stage-fg", _depthPass === "stage_fg");
+      }
     }
   }
 
@@ -2501,6 +2546,7 @@
     getStageVideoFrame,
     getMediaBox,
     getSafeArea,
+    getSubtitleSafeBottom,
     getSpeechEnergy,
     getSpeechAt,
     getSceneCues,

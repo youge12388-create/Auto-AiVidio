@@ -172,6 +172,22 @@
   html.koubo-bg-transparent #stage {
     background: transparent !important;
   }
+
+  html.koubo-pass-stage-fg,
+  html.koubo-pass-stage-fg body,
+  html.koubo-pass-stage-fg #stage {
+    background: transparent !important;
+  }
+  html.koubo-pass-stage-fg #backdrop-layer,
+  html.koubo-pass-stage-fg #stage #scenes-layer * {
+    visibility: hidden !important;
+  }
+  html.koubo-pass-stage-fg #stage #scenes-layer .koubo-fg,
+  html.koubo-pass-stage-fg #stage #scenes-layer .koubo-fg *,
+  html.koubo-pass-stage-fg #stage #scenes-layer [data-koubo-fg="1"],
+  html.koubo-pass-stage-fg #stage #scenes-layer [data-koubo-fg="1"] * {
+    visibility: visible !important;
+  }
 </style>
 <script src="./vendor/three.min.js"></script>
 <script src="./canvas_kit.js"></script>
@@ -492,8 +508,41 @@
     if (isIdentity) return node;
     const camWrap = document.createElement("div");
     camWrap.className = "koubo-scene-cam";
-    const orig = Array.isArray(cmObj.origin) && cmObj.origin.length === 2
-      ? `${(Number(cmObj.origin[0]) * 100).toFixed(1)}% ${(Number(cmObj.origin[1]) * 100).toFixed(1)}%`
+    function _parseNormalizedOriginPt(raw) {
+      if (!Array.isArray(raw) || raw.length < 2) return null;
+      function _one(v) {
+        if (typeof v === "string") {
+          const s = v.trim();
+          if (!s) return null;
+          if (s.endsWith("%")) {
+            const n = parseFloat(s);
+            return Number.isFinite(n) ? n / 100 : null;
+          }
+          const n = Number(s);
+          if (!Number.isFinite(n)) return null;
+          return (n > 1 && n <= 100) ? n / 100 : n;
+        }
+        const n = Number(v);
+        if (!Number.isFinite(n)) return null;
+        return (n > 1 && n <= 100) ? n / 100 : n;
+      }
+      const fx = _one(raw[0]);
+      const fy = _one(raw[1]);
+      if (fx == null || fy == null) return null;
+      if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return null;
+      return [fx, fy];
+    }
+    let originPt = null;
+    if (Array.isArray(cmObj.origin) && cmObj.origin.length === 2) {
+      const ox = Number(cmObj.origin[0]);
+      const oy = Number(cmObj.origin[1]);
+      if (Number.isFinite(ox) && Number.isFinite(oy)) originPt = [ox, oy];
+    }
+    if (!originPt) originPt = _parseNormalizedOriginPt(cmObj.focus);
+    if (!originPt) originPt = _parseNormalizedOriginPt(cmObj.target);
+    const _fmtPct = (v) => `${Number((v * 100).toFixed(1))}%`;
+    const orig = originPt
+      ? `${_fmtPct(originPt[0])} ${_fmtPct(originPt[1])}`
       : "50% 50%";
     const parts = [];
     if (Math.abs(tiltX) > 0.01 || Math.abs(tiltY) > 0.01) parts.push("perspective(1400px)");
@@ -785,7 +834,8 @@
     let maxFocusZoom = 1.0;
     const focusNodes = queryAllRoots("[data-koubo-ui-focus], [data-koubo-cursor-zoom='1']");
     const subtitleZoneCollisions = [];
-    const subtitleSafeY = sw > sh ? sh - 138 : sh - 290;
+    const safeAreaInfo = KC.getSafeArea ? KC.getSafeArea() : { top: 0, right: 0, bottom: sw > sh ? 138 : 340, left: 0 };
+    const subtitleSafeY = Math.max(0, sh - Number(safeAreaInfo.bottom || 0));
     for (const fn of focusNodes) {
       const vs = isNodeVisible(fn);
       if (!vs.vis) continue;
@@ -842,7 +892,18 @@
       const r = im.getBoundingClientRect();
       if (r.width < 24 || r.height < 24) continue;
       // getBoundingClientRect() 已包含外层所有 CSS transform scale，可直接衡量真实光学渲染倍率
-      const scaleRatio = r.width / Math.max(1, natW);
+      // 2× DPI 网页取证/Retina 截图：优先读显式 data-dpr / data-koubo-dpr，其次按逻辑原宽估算有效倍率
+      const dprHost = (im.closest && im.closest("[data-dpr], [data-koubo-dpr]")) || null;
+      const rawDpr = im.dataset.dpr || im.dataset.kouboDpr || (dprHost && (dprHost.dataset.dpr || dprHost.dataset.kouboDpr)) || "";
+      let effDpr = parseFloat(rawDpr);
+      if (!Number.isFinite(effDpr) || effDpr <= 0) {
+        const isReceiptSrc = /(?:^|\/)receipts\//i.test(srcStr) || /assets\/receipts/i.test(srcStr);
+        if (natW >= sw * 1.25 && (isReceiptSrc || natW >= 2200)) effDpr = 2;
+        else effDpr = 1;
+      }
+      const logicalNatW = natW / effDpr;
+      const scaleRatio = r.width / Math.max(1, logicalNatW);
+      const legacyScaleRatio = r.width / Math.max(1, natW);
       const focusHost = im.closest ? im.closest("[data-koubo-ui-focus], [data-koubo-cursor-zoom='1']") : null;
       const hostMode = focusHost ? String(focusHost.dataset.kouboUiFocus || (focusHost.dataset.kouboCursorZoom === "1" ? "cursor_zoom" : "")) : "";
       const hostZoom = focusHost ? (parseFloat(focusHost.dataset.kouboFocusZoom || focusHost.dataset.zoom || "1") || 1.0) : 1.0;
@@ -856,6 +917,10 @@
         } else if (natW >= 900 && scaleRatio < 0.82) {
           unfocused = true;
         } else if (natW >= 480 && natW < 900 && r.width < sw * 0.46) {
+          unfocused = true;
+        }
+        // 绝对显示宽度红线：1920 舞台上整屏 UI 截图不得缩成邮票
+        if (r.width < sw * 0.55) {
           unfocused = true;
         }
       } else if (!replacesTinyUi) {
@@ -878,11 +943,162 @@
           renW: Math.round(r.width),
           renH: Math.round(r.height),
           scaleRatio: Math.round(scaleRatio * 100) / 100,
+          legacyScaleRatio: Math.round(legacyScaleRatio * 100) / 100,
+          effDpr: Math.round(effDpr * 100) / 100,
+          logicalNatW: Math.round(logicalNatW),
           hostMode: hostMode || "none",
           hostZoom: Math.round(hostZoom * 100) / 100,
         });
       }
     }
+
+    // 4b. 轻量布局指纹：识别连续同构居中卡片墙（反审美疲劳，不误杀短片）
+    function _parseRgbLum(str) {
+      if (!str) return null;
+      const m = String(str).match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,\s\/]+([\d.]+))?\s*\)/i);
+      if (!m) return null;
+      const a = m[4] != null ? parseFloat(m[4]) : 1;
+      if (!Number.isFinite(a) || a < 0.08) return null;
+      const r = parseFloat(m[1]), g = parseFloat(m[2]), b = parseFloat(m[3]);
+      if (![r, g, b].every(Number.isFinite)) return null;
+      return 0.299 * r + 0.587 * g + 0.114 * b;
+    }
+    function _parseAnyColorLum(str) {
+      if (!str) return null;
+      const rgbM = String(str).match(/rgba?\([^)]+\)/i);
+      if (rgbM) return _parseRgbLum(rgbM[0]);
+      const hexM = String(str).match(/#[0-9a-f]{6}\b|#[0-9a-f]{3}\b/i);
+      if (hexM) {
+        let h = hexM[0].slice(1);
+        if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+        const r = parseInt(h.slice(0, 2), 16);
+        const g = parseInt(h.slice(2, 4), 16);
+        const b = parseInt(h.slice(4, 6), 16);
+        if ([r, g, b].every(Number.isFinite)) return 0.299 * r + 0.587 * g + 0.114 * b;
+      }
+      return null;
+    }
+    function _clipRectToStage(rect) {
+      const x0 = Math.max(0, Math.min(sw, rect.left));
+      const y0 = Math.max(0, Math.min(sh, rect.top));
+      const x1 = Math.max(0, Math.min(sw, rect.right));
+      const y1 = Math.max(0, Math.min(sh, rect.bottom));
+      if (x1 <= x0 || y1 <= y0) return null;
+      return { x0, y0, x1, y1, w: x1 - x0, h: y1 - y0, area: (x1 - x0) * (y1 - y0) };
+    }
+    function _rectPartiallyAlpha(el, ownerWin, cs) {
+      const bc = _parseRgbLum(cs.backgroundColor);
+      if (bc != null) return true;
+      if (cs.backgroundImage && cs.backgroundImage !== "none" && /rgb|#|gradient/i.test(cs.backgroundImage)) return true;
+      const bw = parseFloat(cs.borderTopWidth || "0") || 0;
+      if (bw >= 1 && cs.borderTopStyle !== "none") {
+        const bl = _parseRgbLum(cs.borderTopColor);
+        if (bl != null) return true;
+      }
+      return false;
+    }
+    let bestBgArea = 0;
+    let bestBgLum = null;
+    const cardRects = [];
+    const seenCardRects = [];
+    const contentBoxes = [];
+    const allStageNodes = [];
+    try {
+      for (const elNode of document.querySelectorAll("#backdrop-layer, #backdrop-layer *, #scenes-layer, #scenes-layer *")) {
+        allStageNodes.push(elNode);
+      }
+    } catch (_) {}
+    for (const r of inspectRoots) {
+      if (r === root) continue;
+      try {
+        for (const elNode of r.querySelectorAll("*")) allStageNodes.push(elNode);
+      } catch (_) {}
+    }
+    for (const elNode of allStageNodes) {
+      if (!elNode || elNode.nodeType !== 1) continue;
+      const tag = String(elNode.tagName || "").toLowerCase();
+      if (["script", "style", "br", "meta", "link", "head", "html", "body"].includes(tag)) continue;
+      if (elNode.closest && elNode.closest("[data-koubo-bg-deco='1']")) continue;
+      const vs = isNodeVisible(elNode);
+      if (!vs.vis) continue;
+      const rr = elNode.getBoundingClientRect();
+      const cr = _clipRectToStage(rr);
+      if (!cr) continue;
+      const ownerDoc = elNode.ownerDocument || document;
+      const ownerWin = ownerDoc.defaultView || window;
+      let cs;
+      try { cs = ownerWin.getComputedStyle(elNode); } catch (_) { continue; }
+      const areaRatio = cr.area / stageArea;
+
+      // 极性：取最大铺底容器（优先覆盖舞台中心的可见背景）
+      if (areaRatio >= 0.18) {
+        const bgLum = _parseRgbLum(cs.backgroundColor);
+        const imgLum = (bgLum == null && cs.backgroundImage && cs.backgroundImage !== "none")
+          ? _parseAnyColorLum(cs.backgroundImage) : null;
+        const lum = bgLum != null ? bgLum : imgLum;
+        const coversCenter = rr.left <= sw * 0.5 && rr.right >= sw * 0.5 && rr.top <= sh * 0.5 && rr.bottom >= sh * 0.5;
+        if (lum != null && (coversCenter || areaRatio >= 0.75)) {
+          if (areaRatio > bestBgArea + 1e-4) {
+            bestBgArea = areaRatio;
+            bestBgLum = lum;
+          }
+        }
+      }
+
+      // 可见卡片/面板类盒子：面积占画布 8%-85% 且带独立背景或边框
+      const hasOwnSurface = _rectPartiallyAlpha(elNode, ownerWin, cs);
+      if (hasOwnSurface) {
+        if (areaRatio <= 0.92) contentBoxes.push(cr);
+        if (areaRatio >= 0.08 && areaRatio <= 0.85 && cr.w >= 24 && cr.h >= 24) {
+          const dup = seenCardRects.some((d) => Math.abs(d.x0 - cr.x0) <= 4 && Math.abs(d.y0 - cr.y0) <= 4 && Math.abs(d.x1 - cr.x1) <= 4 && Math.abs(d.y1 - cr.y1) <= 4);
+          if (!dup) {
+            seenCardRects.push(cr);
+            cardRects.push(cr);
+          }
+        }
+      }
+    }
+    for (const tb of textBoxes) {
+      const cr = _clipRectToStage({ left: tb.x0, top: tb.y0, right: tb.x1, bottom: tb.y1 });
+      if (cr) contentBoxes.push(cr);
+    }
+    for (const mn of queryAllRoots("img, video, svg, canvas")) {
+      if (mn.closest && (mn.closest("[data-koubo-bg-deco='1']") || mn.closest("[data-koubo-ui-backdrop='1']"))) continue;
+      if (!isNodeVisible(mn).vis) continue;
+      const cr = _clipRectToStage(mn.getBoundingClientRect());
+      if (cr && cr.area / stageArea >= 0.02 && cr.area / stageArea <= 0.92) contentBoxes.push(cr);
+    }
+    let dominantRect;
+    if (contentBoxes.length) {
+      contentBoxes.sort((a, b) => b.area - a.area);
+      const dom0 = contentBoxes[0];
+      dominantRect = [
+        Math.round(((dom0.x0 + dom0.x1) * 0.5 / sw) * 100) / 100,
+        Math.round(((dom0.y0 + dom0.y1) * 0.5 / sh) * 100) / 100,
+        Math.round((dom0.w / sw) * 100) / 100,
+        Math.round((dom0.h / sh) * 100) / 100,
+      ];
+    } else {
+      dominantRect = [0.5, 0.5, 1, 1];
+    }
+    let hasMediaSubject = false;
+    for (const mn of queryAllRoots("img, video, svg")) {
+      if (mn.closest && (mn.closest("[data-koubo-bg-deco='1']") || mn.closest("[data-koubo-ui-backdrop='1']"))) continue;
+      if (!isNodeVisible(mn).vis) continue;
+      const rr = mn.getBoundingClientRect();
+      const cr = _clipRectToStage(rr);
+      if (!cr) continue;
+      if (cr.area / stageArea >= 0.04) {
+        hasMediaSubject = true;
+        break;
+      }
+    }
+    const layoutFingerprint = {
+      polarity: (bestBgLum != null && bestBgLum >= 175) ? "light" : "dark",
+      cardCount: cardRects.length,
+      dominantRect,
+      hasMedia: hasMediaSubject,
+    };
 
     // 采集当前可见文字快照与疑似“未滚到位”的占位数字（供关键台词秒级实帧验货核对）
     const visibleTextSample = textBoxes.map((b) => b.text).join(" | ").slice(0, 600);
@@ -911,6 +1127,10 @@
       placeholder_tokens: placeholderTokens.slice(0, 6),
       double_cursor_conflict: doubleCursorConflict,
       subtitle_zone_collisions: subtitleZoneCollisions.slice(0, 6),
+      subtitle_safe_y: Math.round(subtitleSafeY),
+      subtitleSafeY: Math.round(subtitleSafeY),
+      safe_area: safeAreaInfo,
+      layoutFingerprint,
       ui_focus: {
         modes: Array.from(uiFocusModes),
         max_zoom: Math.round(maxFocusZoom * 100) / 100,
@@ -925,6 +1145,9 @@
     const scenesLayer = document.getElementById("scenes-layer");
     const overlayLayer = document.getElementById("overlay-layer");
     const pass = KC.getDepthPass();
+    if (document.documentElement) {
+      document.documentElement.classList.toggle("koubo-pass-stage-fg", pass === "stage_fg");
+    }
     const isTransparent =
       document.documentElement.classList.contains("koubo-bg-transparent") ||
       pass === "stage_fg" ||
@@ -1015,6 +1238,37 @@
 
     if (scenesLayer) {
       scenesLayer.replaceChildren(...activeNodes);
+      if (pass === "stage_fg") {
+        try {
+          const swp = KC.getStageSize().w || 1920;
+          const shp = KC.getStageSize().h || 1080;
+          const _hasOpaqueBg = (cs) => {
+            const matched = String(cs.backgroundColor || "").match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,\s\/]+([\d.]+))?\s*\)/i);
+            if (matched) {
+              const a = matched[4] != null ? parseFloat(matched[4]) : 1;
+              if (Number.isFinite(a) && a >= 0.08) return true;
+            }
+            return Boolean(cs.backgroundImage && cs.backgroundImage !== "none" && /rgb|#|gradient/i.test(cs.backgroundImage));
+          };
+          for (const hostNode of Array.from(scenesLayer.children)) {
+            let outNode = hostNode && hostNode.firstElementChild;
+            if (hostNode && !hostNode.classList.contains("koubo-free-scene") && hostNode.querySelector) {
+              outNode = hostNode.querySelector(".koubo-free-scene > *") || outNode;
+            }
+            if (!outNode) continue;
+            if (outNode.matches && outNode.matches(".koubo-fg, [data-koubo-fg='1']")) continue;
+            if (outNode.querySelector && outNode.querySelector(".koubo-fg, [data-koubo-fg='1']")) continue;
+            const rr = outNode.getBoundingClientRect();
+            const cs = window.getComputedStyle(outNode);
+            const bgOpaque = _hasOpaqueBg(cs);
+            const isFullBackdrop = rr.width >= swp * 0.85 && rr.height >= shp * 0.85 && bgOpaque;
+            if (!isFullBackdrop) {
+              outNode.classList.add("koubo-fg");
+              outNode.dataset.kouboFg = "1";
+            }
+          }
+        } catch (_) {}
+      }
     }
 
     // 3. 可选自由全局前景层（由 AI 自由决定是否绘制）

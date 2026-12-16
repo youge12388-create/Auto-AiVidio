@@ -27,7 +27,13 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from .acceptance_gate import run_gate1_static_code_audit
-from .audio import _measure_mono_voice_stats, _read_audio_stereo_f32, build_sfx_events, resolve_bgm_plan
+from .audio import (
+    _measure_mono_voice_stats,
+    _read_audio_stereo_f32,
+    build_sfx_events,
+    resolve_bgm_plan,
+    resolve_pause_windows,
+)
 from .camera import normalize_camera_track
 from .compose import (
     _apply_subtitle_overrides,
@@ -2081,8 +2087,9 @@ def run_qa_audit(
         checks.append(_check_item("subtitle_overlap", "subtitle", "pass", "字幕时间轴严格非重叠"))
 
     # --- 6. 音乐与音效规划检查 ---
-    bgm_plan = resolve_bgm_plan(storyboard, duration)
-    sfx_events = build_sfx_events(storyboard, duration, project_dir=proj)
+    pause_windows = resolve_pause_windows(proj)
+    bgm_plan = resolve_bgm_plan(storyboard, duration, pause_windows=pause_windows)
+    sfx_events = build_sfx_events(storyboard, duration, project_dir=proj, pause_windows=pause_windows)
     # 按独立音效簇统计密度（微爆发 steps 与复合层 layers 共享 group_id 计为 1 簇，与 audio_qa.sfx_density_budget 口径一致）
     sfx_cluster_ids = {
         f"grp:{ev['group_id']}" if ev.get("group_id") else f"solo:{idx_e}"

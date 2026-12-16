@@ -134,6 +134,8 @@ _PITCH_VARIATION_ALLOWED = {
     "glitch_spark",
 }
 
+_RR_RATES = (1.0, 1.045, 0.96, 1.07, 0.935)
+
 # 音效频段安全通道分类（<220Hz low / 3.2-7.5kHz air / 宽立体声侧翼 side）
 _SFX_BAND_MAP: dict[str, str] = {
     "soft_thud": "low",
@@ -645,8 +647,7 @@ def _apply_sfx_variation(
     # 1. 音高/速率调整：显式 rate 优先，否则在重复出现时做温和 Round-Robin
     rate = float(explicit_rate) if explicit_rate is not None else 1.0
     if explicit_rate is None and occurrence_idx > 0 and name in _PITCH_VARIATION_ALLOWED:
-        rates = (1.0, 1.045, 0.96, 1.07, 0.935)
-        rate = rates[occurrence_idx % len(rates)]
+        rate = _RR_RATES[occurrence_idx % len(_RR_RATES)]
     if abs(rate - 1.0) > 1e-3:
         new_n = max(32, int(round(len(out) / max(0.5, min(2.0, rate)))))
         x_old = np.linspace(0.0, 1.0, len(out), dtype=np.float64)
@@ -669,6 +670,27 @@ def _apply_sfx_variation(
         dyn = (1.0, 0.93, 0.97, 0.90)
         out *= float(dyn[occurrence_idx % len(dyn)])
     return out
+
+
+def _resolve_sfx_final_rate(
+    name: str,
+    occurrence_idx: int,
+    rate: float,
+    pan: float = 0.0,
+    burst: bool = False,
+    compound: bool = False,
+) -> float:
+    """与 render_mixed_audio/_apply_sfx_variation 完全一致的最终播放速率解析（含 Round-Robin 微调）。"""
+    raw_rate = max(0.5, min(2.0, float(rate)))
+    has_custom_rp = (
+        abs(raw_rate - 1.0) > 1e-3
+        or abs(float(pan)) > 1e-3
+        or bool(burst)
+        or bool(compound)
+    )
+    if not has_custom_rp and occurrence_idx > 0 and name in _PITCH_VARIATION_ALLOWED:
+        return float(_RR_RATES[occurrence_idx % len(_RR_RATES)])
+    return raw_rate
 
 
 # =====================================================================
@@ -2466,11 +2488,14 @@ def build_sfx_events(
         eff_rate = max(0.5, min(2.0, float(rate)))
         eff_peak_t = peak_t / eff_rate
 
-        # 默认峰值对齐规则：只要 peak_time_sec > 0.04 即默认 align="peak"；显式 align 优先
-        if align in ("peak", "start"):
-            eff_align = align
+        # 默认峰值对齐规则：只要 peak_time_sec > 0.005 即默认 align="peak"（5–40ms 短脆实录同样精准预滚）；
+        # 显式 align="peak" / align="start" 始终优先保留用户意图。
+        if align == "peak":
+            eff_align = "peak"
+        elif align == "start":
+            eff_align = "start"
         else:
-            eff_align = "peak" if peak_t > 0.04 else "start"
+            eff_align = "peak" if peak_t > 0.005 else "start"
 
         if lead_ms is not None:
             eff_lead_ms = float(lead_ms)
@@ -2505,6 +2530,7 @@ def build_sfx_events(
             {
                 "time": round(place_t, 4),
                 "anchor_time": round(anchor_t, 4),
+                "base_peak_time_sec": round(peak_t, 4),
                 "trim_start_sec": trim_start_sec,
                 "peak_time_sec": round(eff_peak_t, 4),
                 "align": eff_align,
@@ -2675,7 +2701,8 @@ def build_sfx_events(
                     push(t, "whip_pan", 0.68, f"person_punch_zoom_{i}", cooldown_sec=1.6)
                     last_cam_sfx_t = t
                 continue
-            if cur_mode == "full" and not is_ultra:
+            # 切回真人主讲默认保持干净留白，任何策略（含 ultra）都不自动叠装饰 Whoosh
+            if cur_mode == "full":
                 continue
             if t - last_cam_sfx_t < cam_cd or _near_explicit_or_x5(t, 0.65):
                 continue
@@ -2685,6 +2712,8 @@ def build_sfx_events(
             last_cam_sfx_t = t
             cam_alt += 1
         else:
+            if cur_mode == "full" and prev_mode != "full":
+                continue
             push(t, "whoosh_cut", 0.78, f"person_{cur_mode}")
 
     # 4. 叙事场景与内容关键转折（兼容 57+ 旧模板与新 7 大语法原语）
@@ -2937,20 +2966,51 @@ def build_sfx_events(
     for item in selected:
         occ = occ_counter[item["name"]]
         occ_counter[item["name"]] += 1
+        raw_rate = float(item["rate"])
+        final_rate = _resolve_sfx_final_rate(
+            item["name"],
+            occ,
+            raw_rate,
+            float(item.get("pan", 0.0)),
+            bool(item.get("burst")),
+            bool(item.get("compound")),
+        )
+        ev_time = float(item["time"])
+        ev_trim = float(item["trim_start_sec"])
+        ev_peak = float(item["peak_time_sec"])
+        ev_offset = float(item["effective_peak_offset_ms"])
+        if abs(final_rate - raw_rate) > 1e-6:
+            # Round-Robin 变调会改变声学峰值时刻，必须按最终播放速率同步重算放置点与预滚量
+            base_peak_t = float(item.get("base_peak_time_sec", item["peak_time_sec"]))
+            eff_peak_t = round(base_peak_t / final_rate, 4)
+            anchor_t = float(item["anchor_time"])
+            lead_ms = float(item["lead_ms"])
+            if item["align"] == "peak":
+                raw_place = anchor_t + (lead_ms / 1000.0) - eff_peak_t
+            else:
+                raw_place = anchor_t + (lead_ms / 1000.0)
+            if raw_place < 0.0:
+                ev_trim = round(-raw_place, 4)
+                ev_time = 0.0
+            else:
+                ev_trim = 0.0
+                ev_time = raw_place
+            ev_peak = eff_peak_t
+            ev_offset = round(((raw_place + eff_peak_t) - anchor_t) * 1000.0, 2)
         cleaned.append(
             {
-                "time": item["time"],
+                "time": round(ev_time, 4),
                 "anchor_time": item["anchor_time"],
-                "trim_start_sec": item["trim_start_sec"],
-                "peak_time_sec": item["peak_time_sec"],
+                "trim_start_sec": ev_trim,
+                "peak_time_sec": ev_peak,
                 "align": item["align"],
                 "lead_ms": item["lead_ms"],
-                "effective_peak_offset_ms": item["effective_peak_offset_ms"],
+                "effective_peak_offset_ms": ev_offset,
                 "name": item["name"],
                 "path": item["path"],
                 "gain": item["gain"],
                 "pan": item["pan"],
-                "rate": item["rate"],
+                "rate": round(final_rate, 4),
                 "band": item["band"],
                 "group_id": item["group_id"],
                 "burst": item["burst"],
@@ -2960,6 +3020,7 @@ def build_sfx_events(
                 "reason": item["reason"],
             }
         )
+    cleaned.sort(key=lambda it: (float(it["time"]), float(it["anchor_time"])))
     return cleaned
 
 
@@ -3025,6 +3086,136 @@ def _detect_voice_pauses(voice_stereo: np.ndarray, sr: int = SAMPLE_RATE, min_du
         if dur >= min_dur:
             pauses.append((round(q0 * hop / float(sr), 3), round(n / float(sr), 3)))
     return pauses
+
+
+def _merge_pause_windows(
+    intervals: list[tuple[float, float]] | list[list[float]],
+    min_dur: float = 0.25,
+) -> list[tuple[float, float]]:
+    cleaned: list[tuple[float, float]] = []
+    for item in intervals or []:
+        try:
+            a = max(0.0, float(item[0]))
+            b = max(a, float(item[1]))
+        except (TypeError, ValueError, IndexError):
+            continue
+        if b - a >= min_dur - 1e-6:
+            cleaned.append((round(a, 3), round(b, 3)))
+    cleaned.sort(key=lambda x: x[0])
+    merged: list[list[float]] = []
+    for a, b in cleaned:
+        if merged and a <= merged[-1][1] + 0.02:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    return [
+        (round(max(0.0, a), 3), round(b, 3))
+        for a, b in merged
+        if b - a >= min_dur - 1e-6
+    ]
+
+
+def resolve_pause_windows(
+    project_dir: str | Path,
+    *,
+    voice_wav: str | Path | None = None,
+    subtitles: list[dict[str, Any]] | None = None,
+) -> list[tuple[float, float]]:
+    """统一解析 >=0.25s 的说话停顿窗（供渲染、audio_qa、qa 与剪映草稿共用同一份 BGM 切点依据）。
+
+    优先级：
+    1. `output/speech_skeleton.json` 的 `pauses`（真实波形气口）；
+    2. `subtitles.json` 句间空隙；
+    3. 项目人声波形（显式 `voice_wav`，否则自动探测精修人声/原始人声/cut.mp4）融合补全。
+    """
+    proj = Path(project_dir)
+    min_dur = 0.25
+    base: list[tuple[float, float]] = []
+
+    sk_path = proj / "output" / "speech_skeleton.json"
+    if sk_path.is_file():
+        try:
+            sk = json.loads(sk_path.read_text(encoding="utf-8"))
+            raw_pauses = sk.get("pauses") if isinstance(sk, dict) else None
+            if isinstance(raw_pauses, list):
+                converted: list[tuple[float, float]] = []
+                for p in raw_pauses:
+                    if isinstance(p, dict):
+                        try:
+                            st_p = float(p.get("start", 0.0))
+                            ed_p = float(p.get("end", st_p + float(p.get("dur", 0.0) or 0.0)))
+                        except (TypeError, ValueError):
+                            continue
+                        if ed_p - st_p >= min_dur - 1e-6:
+                            converted.append((st_p, ed_p))
+                    elif isinstance(p, (list, tuple)) and len(p) >= 2:
+                        try:
+                            st_p, ed_p = float(p[0]), float(p[1])
+                        except (TypeError, ValueError):
+                            continue
+                        if ed_p - st_p >= min_dur - 1e-6:
+                            converted.append((st_p, ed_p))
+                base = _merge_pause_windows(converted, min_dur=min_dur)
+        except Exception:
+            base = []
+
+    if not base:
+        subs: Any = subtitles
+        if subs is None:
+            sub_path = proj / "subtitles.json"
+            if sub_path.is_file():
+                try:
+                    subs = json.loads(sub_path.read_text(encoding="utf-8"))
+                except Exception:
+                    subs = []
+        if isinstance(subs, list):
+            rows: list[tuple[float, float]] = []
+            for item in subs:
+                if not isinstance(item, dict):
+                    continue
+                try:
+                    st_s = float(item.get("start", 0.0))
+                    ed_s = float(item.get("end", st_s))
+                except (TypeError, ValueError):
+                    continue
+                if ed_s > st_s:
+                    rows.append((st_s, ed_s))
+            rows.sort(key=lambda x: x[0])
+            gaps: list[tuple[float, float]] = []
+            prev_end = 0.0
+            for st_s, ed_s in rows:
+                if st_s - prev_end >= min_dur - 1e-6:
+                    gaps.append((prev_end, st_s))
+                prev_end = max(prev_end, ed_s)
+            base = _merge_pause_windows(gaps, min_dur=min_dur)
+
+    explicit_voice = voice_wav is not None
+    voice_path: Path | None = None
+    if voice_wav is not None:
+        p = Path(voice_wav)
+        if p.is_file() and p.stat().st_size > 0:
+            voice_path = p
+    else:
+        for cand in (
+            proj / "output" / "assets" / "voice_mastered.wav",
+            proj / "output" / "stems" / "voice.wav",
+            proj / "voice_master.wav",
+            proj / "output" / "mixed_audio.wav",
+            proj / "cut.mp4",
+        ):
+            if cand.is_file() and cand.stat().st_size > 0:
+                voice_path = cand
+                break
+
+    if voice_path is not None and (explicit_voice or not base):
+        try:
+            voice_arr = _read_audio_stereo_f32(voice_path, SAMPLE_RATE)
+            voice_pauses = _detect_voice_pauses(voice_arr, SAMPLE_RATE, min_dur=min_dur)
+            if voice_pauses:
+                base = _merge_pause_windows(list(base) + list(voice_pauses), min_dur=min_dur)
+        except Exception:
+            pass
+    return base
 
 
 def compute_lookahead_ducking_envelope(
@@ -3232,7 +3423,10 @@ def render_mixed_audio(
     )
     actual_dur = len(voice) / SAMPLE_RATE
     voice_activity = _compute_voice_activity(voice, SAMPLE_RATE)
-    pause_windows = _detect_voice_pauses(voice, SAMPLE_RATE, min_dur=0.25)
+    if eff_project_dir is not None:
+        pause_windows = resolve_pause_windows(eff_project_dir)
+    else:
+        pause_windows = _detect_voice_pauses(voice, SAMPLE_RATE, min_dur=0.25)
     mix = voice.copy()
 
     # 1. BGM 总线（custom 真实曲目优先 + 智能切点吸附 + 段落能量/声场宽度 + 40ms 前瞻分档闪避 + 展示段释放挖槽）
@@ -3252,6 +3446,7 @@ def render_mixed_audio(
         target_under_db = float(prof_spec.get("bgm_under_voice_db", -16.0))
         profile_bgm_scale = float(10.0 ** ((target_under_db + 16.0) / 20.0)) if target_under_db < 0 else 1.0
 
+        valid_segs: list[dict[str, Any]] = []
         for idx_b, seg in enumerate(bgm_plan):
             seg_path = Path(seg["path"])
             if not seg_path.is_file():
@@ -3264,35 +3459,91 @@ def render_mixed_audio(
             seg_n = s1 - s0
             if seg_n <= 0:
                 continue
-            reps = int(np.ceil(seg_n / len(loop_arr)))
-            tiled = np.tile(loop_arr, (reps, 1))[:seg_n].astype(np.float32)
+            valid_segs.append({
+                "idx": idx_b,
+                "start_s": float(seg["start"]),
+                "end_s": float(seg["end"]),
+                "s0": s0,
+                "s1": s1,
+                "seg_n": seg_n,
+                "loop_arr": loop_arr,
+                "stereo_width": float(seg.get("stereo_width", 1.0)),
+                "volume": float(seg["volume"]),
+                "section_energy": str(seg.get("section_energy", "body")),
+            })
+
+        # 相邻两段边界：真重叠等功率 Crossfade（cos² + sin² = 1，消灭边界 0 电平 V 型静音坑）
+        boundaries: list[dict[str, Any]] = []
+        for i_b in range(len(valid_segs) - 1):
+            a_seg, b_seg = valid_segs[i_b], valid_segs[i_b + 1]
+            contiguous = abs(float(a_seg["end_s"]) - float(b_seg["start_s"])) <= 0.06
+            boundary = int(b_seg["s0"])
+            half_xf = min(xfade_n // 2, int(a_seg["seg_n"]) // 3, int(b_seg["seg_n"]) // 3)
+            half_xf = max(0, min(half_xf, boundary, len(mix) - boundary))
+            boundaries.append({"boundary": boundary, "half_xf": half_xf, "contiguous": contiguous})
+
+        for i_seg, seg_info in enumerate(valid_segs):
+            left_b = boundaries[i_seg - 1] if i_seg > 0 else None
+            right_b = boundaries[i_seg] if i_seg < len(valid_segs) - 1 else None
+            left_half = int(left_b["half_xf"]) if (left_b and left_b["contiguous"]) else 0
+            right_half = int(right_b["half_xf"]) if (right_b and right_b["contiguous"]) else 0
+            ext_s0 = max(0, int(seg_info["s0"]) - left_half)
+            ext_s1 = min(len(mix), int(seg_info["s1"]) + right_half)
+            ext_n = ext_s1 - ext_s0
+            if ext_n <= 0:
+                continue
+            loop_arr = seg_info["loop_arr"]
+            reps = int(np.ceil(ext_n / float(len(loop_arr))))
+            tiled = np.tile(loop_arr, (reps, 1))[:ext_n].astype(np.float32)
 
             # 按段落 stereo_width (0.45-1.15) 塑造声场宽度弧线
-            sw = float(seg.get("stereo_width", 1.0))
+            sw = float(seg_info["stereo_width"])
             if abs(sw - 1.0) > 1e-3:
                 tiled = _apply_stereo_width(tiled, sw)
 
             # 按真实 RMS 轻微归一化 BGM 曲目，避免不同真实曲目原始响度差异导致铺底忽大忽小
             seg_rms = float(np.sqrt(np.mean(tiled * tiled)) + 1e-9)
             norm_scale = float(np.clip(0.16 / seg_rms, 0.45, 2.0)) if voice_mono_rms > 0.005 else 1.0
-            energy_mult = BGM_SECTION_ENERGY_GAIN.get(str(seg.get("section_energy", "body")), 1.0)
-            seg_vol = min(0.24, float(seg["volume"]) * norm_scale * profile_bgm_scale * energy_mult)
+            energy_mult = BGM_SECTION_ENERGY_GAIN.get(seg_info["section_energy"], 1.0)
+            seg_vol = min(0.24, seg_info["volume"] * norm_scale * profile_bgm_scale * energy_mult)
+            env_seg = np.ones((ext_n, 1), dtype=np.float32) * seg_vol
 
-            env_seg = np.ones((seg_n, 1), dtype=np.float32) * seg_vol
-            fi = min(seg_n // 3, xfade_n if idx_b > 0 else int(max(0.05, bgm_fade_in_sec) * SAMPLE_RATE))
-            fo = min(seg_n // 3, xfade_n if idx_b < len(bgm_plan) - 1 else int(1.2 * SAMPLE_RATE))
-            if fi > 1:
-                env_seg[:fi] *= np.linspace(0.0, 1.0, fi, dtype=np.float32)[:, None]
-            if fo > 1:
-                env_seg[-fo:] *= np.cos(np.linspace(0.0, np.pi / 2.0, fo, dtype=np.float32))[:, None]
-            bgm_bus_raw[s0:s1] += tiled * env_seg
+            if i_seg == 0:
+                fi = min(ext_n // 3, int(max(0.05, bgm_fade_in_sec) * SAMPLE_RATE))
+                if fi > 1:
+                    env_seg[:fi] *= np.linspace(0.0, 1.0, fi, dtype=np.float32)[:, None]
+            elif left_b and left_b["contiguous"] and left_half > 0:
+                xf_block = min(ext_n, 2 * left_half)
+                if xf_block > 1:
+                    phase = np.linspace(0.0, np.pi / 2.0, xf_block, dtype=np.float32)
+                    env_seg[:xf_block] *= np.sin(phase)[:, None]
+            else:
+                fi = min(ext_n // 3, xfade_n)
+                if fi > 1:
+                    env_seg[:fi] *= np.linspace(0.0, 1.0, fi, dtype=np.float32)[:, None]
+
+            if i_seg == len(valid_segs) - 1:
+                fo = min(ext_n // 3, int(1.2 * SAMPLE_RATE))
+                if fo > 1:
+                    env_seg[-fo:] *= np.cos(np.linspace(0.0, np.pi / 2.0, fo, dtype=np.float32))[:, None]
+            elif right_b and right_b["contiguous"] and right_half > 0:
+                xf_block = min(ext_n, 2 * right_half)
+                if xf_block > 1:
+                    phase = np.linspace(0.0, np.pi / 2.0, xf_block, dtype=np.float32)
+                    env_seg[-xf_block:] *= np.cos(phase)[:, None]
+            else:
+                fo = min(ext_n // 3, xfade_n)
+                if fo > 1:
+                    env_seg[-fo:] *= np.cos(np.linspace(0.0, np.pi / 2.0, fo, dtype=np.float32))[:, None]
+
+            bgm_bus_raw[ext_s0:ext_s1] += tiled * env_seg
 
         bgm_bus_pocket = _apply_vocal_pocket_eq(bgm_bus_raw, SAMPLE_RATE)
         duck_norm, showreel_mask = compute_lookahead_ducking_envelope(
             voice,
             SAMPLE_RATE,
             base_vol=1.0,
-            fade_in_sec=bgm_fade_in_sec,
+            fade_in_sec=0.0,  # 首段已在 bgm_bus_raw 做过 bgm_fade_in_sec 淡入，绝不再叠乘第二遍
             return_showreel_mask=True,
         )
         # 在 >=1.5s 纯展示间奏窗口中平滑淡除 Vocal Pocket 挖槽，还原本真全频音乐质感

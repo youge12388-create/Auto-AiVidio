@@ -31,6 +31,8 @@ DEFAULT_WIDTH = 1920
 DEFAULT_HEIGHT = 1080
 PORTRAIT_WIDTH = 1080
 PORTRAIT_HEIGHT = 1920
+PORTRAIT_3X4_WIDTH = 1080
+PORTRAIT_3X4_HEIGHT = 1440
 DEFAULT_FPS = 30
 TOP_BAR_HEIGHT = 0
 
@@ -42,7 +44,7 @@ def resolve_canvas_size(meta: dict | None) -> tuple[int, int, bool]:
     raw_w = m.get("width")
     raw_h = m.get("height")
     if aspect in ("3:4", "editorial_portrait", "xhs", "xiaohongshu"):
-        return int(raw_w or PORTRAIT_WIDTH), int(raw_h or 1440), True
+        return int(raw_w or PORTRAIT_3X4_WIDTH), int(raw_h or PORTRAIT_3X4_HEIGHT), True
     if aspect in ("9:16", "portrait", "vertical", "shorts", "douyin"):
         w = int(raw_w) if raw_w else PORTRAIT_WIDTH
         h = int(raw_h) if raw_h else PORTRAIT_HEIGHT

@@ -588,6 +588,12 @@ class _SubtitleRenderer:
         self._last_text: str | None = None
         self._last_patch: tuple[int, int, np.ndarray, np.ndarray] | None = None
 
+    def _base_bottom_margin(self, landscape_default: int = 42) -> int:
+        if not self.is_portrait:
+            return int(landscape_default)
+        # 9:16（约 1920 高）留 310px，3:4（约 1440 高）协调收紧到 210px
+        return 310 if self.canvas_h >= 1700 else 210
+
     def _split_accent_spans(self, line: str) -> list[tuple[str, bool]]:
         if not line:
             return [("", False)]
@@ -770,7 +776,7 @@ class _SubtitleRenderer:
                     stroke_width=2,
                     stroke_fill=(8, 9, 12, 220),
                 )
-                bottom_margin = 310 if self.is_portrait else (34 if self.style == "minimal_low" else 44)
+                bottom_margin = self._base_bottom_margin(34 if self.style == "minimal_low" else 44)
             elif self.style == "capsule_light":
                 pad_x = 30
                 pad_y = 15
@@ -811,7 +817,7 @@ class _SubtitleRenderer:
                     accent_fill=acc_rgba,
                     spacing=10,
                 )
-                bottom_margin = 310 if self.is_portrait else 42
+                bottom_margin = self._base_bottom_margin(42)
             else:
                 # 精工暗色胶囊（对齐 FredTalk 视觉规格：极净炭黑 #19191C、克制柔和投影、无粗笨边框）
                 pad_x = 32
@@ -851,7 +857,7 @@ class _SubtitleRenderer:
                     accent_fill=acc_rgba,
                     spacing=10,
                 )
-                bottom_margin = 310 if self.is_portrait else 42
+                bottom_margin = self._base_bottom_margin(42)
 
             rgba = np.array(img, dtype=np.uint8)
             bgr = rgba[:, :, [2, 1, 0]].astype(np.float32)
@@ -1407,6 +1413,8 @@ def _compose_frame(
         if media_track is not None and media_track.is_bg_dim_active(t):
             media_track.render_layer(bg_canvas, t, "under_stage", sequential=sequential)
         canvas = bg_canvas.copy()
+        if media_track is not None and media_track.has_clips():
+            media_track.render_layer(canvas, t, "over_stage", sequential=sequential)
         _composite_person(canvas, src_frame, state, mask_cache)
         canvas = _blend_stage_over_bg(canvas, gfx_frame)
         stage_frame = _blend_stage_over_bg(bg_canvas, gfx_frame)
@@ -1860,6 +1868,25 @@ def export_clean_stage_video(
     return stage_mp4
 
 
+def _resolve_aac_peak_limit(audio_cfg: dict[str, Any] | None) -> float | None:
+    """解析 AAC True-Peak 限幅天花板：未设置默认 0.89（约 -1.0dBTP）；False/0 关闭；合法浮点按指定值。"""
+    cfg = audio_cfg if isinstance(audio_cfg, dict) else {}
+    raw = cfg.get("aac_peak_limit", None)
+    if raw is None:
+        return 0.89
+    if isinstance(raw, bool):
+        return 0.89 if raw else None
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        raise ValueError("audio.aac_peak_limit 应在 0.0625 到 1 之间（或 False/0 显式关闭）")
+    if val == 0.0:
+        return None
+    if not 0.0625 <= val <= 1.0:
+        raise ValueError("audio.aac_peak_limit 应在 0.0625 到 1 之间")
+    return val
+
+
 def render_final_video(
     project_dir: str | Path,
     use_cache: bool = True,
@@ -1883,13 +1910,12 @@ def render_final_video(
     total_frames = max(1, int(round(duration * fps)))
     times = [i / fps for i in range(total_frames)]
 
-    # AAC 编码可能重建出高于 PCM 母带的真峰。仅按项目显式配置限峰，补偿前瞻延迟。
+    # AAC 编码可能重建出高于 PCM 母带的真峰：默认开启 0.89（约 -1.0dBTP）True-Peak 护栏；
+    # 显式 False / 0 允许关闭，显式合法浮点数则按指定值生效。
     audio_filters = []
-    peak = (storyboard.get("audio") or {}).get("aac_peak_limit")
+    peak = _resolve_aac_peak_limit(storyboard.get("audio") or {})
     if peak is not None:
-        if not 0.0625 <= float(peak) <= 1:
-            raise ValueError("audio.aac_peak_limit 应在 0.0625 到 1 之间")
-        audio_filters = ["-af", f"alimiter=limit={float(peak)}:attack=4:release=50:level=0:latency=1"]
+        audio_filters = ["-af", f"alimiter=limit={peak}:attack=4:release=50:level=0:latency=1"]
 
     out_dir = proj / "output"
     assets_dir = out_dir / "assets"

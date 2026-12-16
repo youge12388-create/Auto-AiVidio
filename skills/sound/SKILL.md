@@ -10,6 +10,7 @@ description: >-
 
 > **核心工作哲学：画前只定音乐骨架，画面定型出接触表后再看图配音。**
 > 机械参数（频谱避让、闪避曲线、EBU R128 响度目标、并发 ≤2、密度预算、旧 `volume` 键拦截）已固化在 `audio.py` 与 9 项 `audio_qa` 门禁中，以 `sound polish --strict` 实测报错为准。
+> 画后 `sound brief` 已接入 **4fps 真实画面运动峰**（`acceptance_audit.json` 铁闸 3 / `motion_audit.json` 的每幕峰值 `peak_t`、`diff_score` 与稳态落定 `settle_t`）和 **`scenes.js` 脚本语音锚点**（`ctx.cueRaw` / `ctx.cue` / `ctx.cueSpan` / `KC.cueRaw` 的 `at_sec`、`finishAt`、`dur`），写入 `sound_pass_brief.json` 的 `visual_motion_peaks` 与 `script_cue_anchors` 并汇总在 `sound_pass_brief.md`，配音时优先把音效峰值砸在真实视觉落点与稳态落定时刻。
 
 ---
 
@@ -19,7 +20,7 @@ description: >-
 - **画后（`preflight` 出 `output/contact_sheet.jpg` 且画面定型后、正式 `render` 之前）**：
 
 ```powershell
-# 1) 勘测已定型画面材质、毫秒动作锚点与留白禁区
+# 1) 勘测已定型画面材质、毫秒动作锚点、真实画面运动峰、scenes.js 脚本锚点与留白禁区
 <PY> make_video.py sound brief projects/<name>
 
 # 2) 对照 output/contact_sheet.jpg 与 sound_pass_brief.md 编写 storyboard.json 的 audio.sfx_cues

@@ -17,6 +17,7 @@ from .audio import (
     build_sfx_events,
     measure_ebur128,
     resolve_bgm_plan,
+    resolve_pause_windows,
 )
 from .config import ASSETS_AUDIO_CUSTOM_DIR, ASSETS_AUDIO_V3_DIR
 from .sound_pass import (
@@ -97,6 +98,7 @@ def run_audio_checks(
     prof_spec = MASTER_PROFILES.get(master_profile, MASTER_PROFILES["viral_explainer"])
 
     checks: list[dict[str, Any]] = []
+    pause_windows = resolve_pause_windows(proj)
 
     # 1. bgm_real_asset：是否误回退至 v3 闷糊合成器循环
     bgm_plan = resolve_bgm_plan(
@@ -104,6 +106,7 @@ def run_audio_checks(
         dur,
         audio_dir=audio_dir,
         custom_dir=custom_dir,
+        pause_windows=pause_windows,
         warn_on_fallback=False,
     )
     if not bgm_plan:
@@ -224,6 +227,7 @@ def run_audio_checks(
         audio_dir=audio_dir,
         project_dir=proj if proj.exists() else None,
         custom_dir=custom_dir,
+        pause_windows=pause_windows,
     )
 
     # 4. sfx_peak_alignment：峰值预滚与提前量检查

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .audio import get_custom_audio_summary
+from .config import resolve_canvas_size
 from .media import IMAGE_EXTS, VIDEO_EXTS
 from .receipts import capture_topic_receipt
 from .sfx import get_sfx_sources_status, resolve_motion_cue_query
@@ -504,6 +505,15 @@ def match_project_assets(
     proj = Path(project_dir).resolve()
     proj.mkdir(parents=True, exist_ok=True)
 
+    is_portrait_project = False
+    sb_path = proj / "storyboard.json"
+    if sb_path.is_file():
+        try:
+            sb_meta = json.loads(sb_path.read_text(encoding="utf-8")).get("meta") or {}
+            _, _, is_portrait_project = resolve_canvas_size(sb_meta if isinstance(sb_meta, dict) else {})
+        except Exception:
+            is_portrait_project = False
+
     own_assets = _discover_own_assets(proj, own_dir=own_dir)
     seed_stats = seed_local_library_from_workspace() if external_stock else {"videos": 0, "images": 0}
 
@@ -565,6 +575,8 @@ def match_project_assets(
                 auto_promote=auto_promote,
                 tags=[*cn_tags, primary_q],
                 origin_project=proj.name,
+                orientation="portrait" if is_portrait_project else "landscape",
+                is_portrait=is_portrait_project,
             )
             return kind, primary_q, res
 
