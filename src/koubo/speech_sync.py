@@ -29,7 +29,7 @@ from .config import resolve_ffmpeg_binaries
 from .editorial import extract_project_seams, fix_whisper_onsets
 
 _PUNCT_STRIP_RE = re.compile(r"[\s，,。.、！!？?：:；;“”\"'‘’（）()…\-—《》<>【】\[\]]+")
-_UNIT_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9'’\-]*|\d+(?:\.\d+)?|[\u4e00-\u9fff]")
+_UNIT_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9'’\-]*|\d+(?:\.\d+)?[%％×]?|[\u4e00-\u9fff]")
 
 
 def _norm_key(text: str) -> str:

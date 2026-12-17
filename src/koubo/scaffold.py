@@ -18,16 +18,16 @@ from PIL import Image
 
 from .config import resolve_canvas_size
 from .matcher import analyze_content_slots
-from .media import DEFAULT_FRAMED_KB_RATE, IMAGE_EXTS, VIDEO_EXTS
+from .media import IMAGE_EXTS, VIDEO_EXTS
 from .probe import probe_video
 
 
-def _sha256_short(path: Path) -> str:
+def _sha256(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as fh:
         for chunk in iter(lambda: fh.read(1 << 16), b""):
             h.update(chunk)
-    return h.hexdigest()[:16]
+    return h.hexdigest()
 
 
 def _discover_project_media(proj: Path) -> list[dict[str, Any]]:
@@ -54,7 +54,7 @@ def _discover_project_media(proj: Path) -> list[dict[str, Any]]:
             ext = fp.suffix.lower()
             if ext not in VIDEO_EXTS and ext not in IMAGE_EXTS:
                 continue
-            sha = _sha256_short(fp)
+            sha = _sha256(fp)
             if sha in seen_sha:
                 continue
             seen_sha.add(sha)
@@ -176,7 +176,7 @@ def _best_plan_slot_for_scene(plan_slots: list[dict[str, Any]], scene: dict[str,
     st = float(scene.get("start", 0.0))
     ed = float(scene.get("end", st))
     best: dict[str, Any] | None = None
-    best_score = -1.0
+    best_score = 0.0
     for sl in plan_slots:
         if not isinstance(sl, dict):
             continue
@@ -225,7 +225,7 @@ def _build_starter_scenes_js(scenes: list[dict[str, Any]]) -> str:
             '        alignItems: "center", justifyContent: "center",',
             "        opacity: p.toFixed(3),",
             "      },",
-            '    }, KC.el("div", { className: "scene-placeholder", style: { fontSize: "56px", fontWeight: "700", color: "#fff" } }, ctx.data.headline || (ctx.scene && ctx.scene.said) || ""));',
+            '    }, KC.el("div", { className: "scene-placeholder", style: { fontSize: "56px", fontWeight: "700", color: "#fff" } }, ctx.data.headline || ""));',
             "  });",
             "",
         ])
@@ -243,6 +243,83 @@ def _build_starter_scenes_css() -> str:
         "  overflow: hidden;\n"
         "}\n"
     )
+
+
+def assign_scene_media(proj: Path, scenes: list[dict], cw: int, ch: int, no_presenter: bool,
+                       *, directed: bool = False) -> tuple[list[dict], dict]:
+    """编译稿只采纳重叠时段的真实匹配。旧脚手架没有计划时仍可按目录选材。"""
+    media_clips: list[dict[str, Any]] = []
+    visual_reviews: dict[str, dict[str, Any]] = {}
+    usable_slots = [sc for i, sc in enumerate(scenes) if (i > 0 or no_presenter)
+                    and not (sc.get("no_edit") or sc.get("media_clip_id") or sc.get("component") or sc.get("html"))]
+    match_plan_path = proj / "content_match_plan.json"
+    match_plan_slots: list[dict[str, Any]] = []
+    if match_plan_path.is_file():
+        try:
+            plan_data = json.loads(match_plan_path.read_text(encoding="utf-8"))
+            if isinstance(plan_data, dict) and isinstance(plan_data.get("slots"), list):
+                match_plan_slots = [x for x in plan_data["slots"] if isinstance(x, dict)]
+        except Exception:
+            match_plan_slots = []
+    if directed and not match_plan_slots:
+        return [], {}
+    media_pool = _discover_project_media(proj)
+    media_by_src = {m["src"]: m for m in media_pool}
+    from .stock import get_recent_broll_usage, get_retired_broll_hashes
+    blocked = set(get_recent_broll_usage(exclude_project=proj.name)) | set(get_retired_broll_hashes())
+    fallback_cursor = 0
+    for sc in usable_slots:
+        asset = None
+        slot = _best_plan_slot_for_scene(match_plan_slots, sc)
+        for cand in _plan_slot_candidates(proj, slot):
+            path = proj / cand["src"]
+            if not path.is_file():
+                continue
+            digest = media_by_src.get(cand["src"], {}).get("sha256") or _sha256(path)
+            if digest not in blocked:
+                blocked.add(digest)
+                asset = cand
+                break
+        if asset is None and not match_plan_slots:
+            while fallback_cursor < len(media_pool):
+                cand = media_pool[fallback_cursor]
+                fallback_cursor += 1
+                if cand["sha256"] not in blocked:
+                    blocked.add(cand["sha256"])
+                    asset = cand
+                    break
+        if asset is None:
+            continue
+        clip_id = f"clip_{len(media_clips) + 1:02d}"
+        is_vid = asset["kind"] == "video"
+        clip_entry: dict[str, Any] = {
+            "id": clip_id,
+            "src": asset["src"],
+            "source": asset["source"],
+            "media_type": asset["kind"],
+            "start": sc["start"],
+            "end": sc["end"],
+            "layout": "auto",
+            "frame": "auto",
+        }
+        if is_vid:
+            # 只给同画幅视频申请满屏，清晰度和放大上限仍由媒体层判定。
+            info = media_by_src.get(asset["src"], {})
+            w, h = info.get("width"), info.get("height")
+            if w and h and abs(w * ch / (h * cw) - 1) < 0.01:
+                clip_entry.update(layout="full", fade_in=0, fade_out=0)
+        else:
+            clip_entry["ken_burns"] = False
+        media_clips.append(clip_entry)
+        sc["media_clip_id"] = clip_id
+        if directed:
+            sc["layer"] = "media_sandwich"
+        visual_reviews[asset["src"]] = {
+            "score": 0,
+            "note": "待审片（请查看 output/assets_sheet.jpg 后填写真实 1-5 分评语）",
+        }
+
+    return media_clips, visual_reviews
 
 
 def generate_scaffold(
@@ -283,7 +360,6 @@ def generate_scaffold(
     duration = max(duration, 4.0)
 
     cw, ch, is_portrait = resolve_canvas_size({"aspect": aspect})
-    media_pool = _discover_project_media(proj)
 
     # 1. 构建纯时间轴分幕（优先消费 edit_plan.resolved.json，否则按字幕语义切分）
     scenes: list[dict[str, Any]] = []
@@ -350,64 +426,7 @@ def generate_scaffold(
             "_needs_polish": True,
         }]
 
-    # 2. 优先按 content_match_plan.json 槽位语义映射挂载素材，缺计划时再回退文件系统发现
-    media_clips: list[dict[str, Any]] = []
-    visual_reviews: dict[str, dict[str, Any]] = {}
-    usable_slots = [sc for i, sc in enumerate(scenes) if (i > 0 or no_presenter)]
-    match_plan_path = proj / "content_match_plan.json"
-    match_plan_slots: list[dict[str, Any]] = []
-    if match_plan_path.is_file():
-        try:
-            plan_data = json.loads(match_plan_path.read_text(encoding="utf-8"))
-            if isinstance(plan_data, dict) and isinstance(plan_data.get("slots"), list):
-                match_plan_slots = [x for x in plan_data["slots"] if isinstance(x, dict)]
-        except Exception:
-            match_plan_slots = []
-    plan_candidates_by_scene: list[list[dict[str, Any]]] = []
-    if match_plan_slots:
-        for sc in usable_slots:
-            best_slot = _best_plan_slot_for_scene(match_plan_slots, sc)
-            plan_candidates_by_scene.append(_plan_slot_candidates(proj, best_slot))
-    else:
-        plan_candidates_by_scene = [[] for _ in usable_slots]
-    used_srcs: set[str] = set()
-    fallback_cursor = 0
-    for sc_idx, sc in enumerate(usable_slots):
-        asset: dict[str, Any] | None = None
-        for cand in plan_candidates_by_scene[sc_idx]:
-            if cand["src"] not in used_srcs:
-                asset = cand
-                break
-        if asset is None:
-            while fallback_cursor < len(media_pool):
-                cand = media_pool[fallback_cursor]
-                fallback_cursor += 1
-                if cand["src"] not in used_srcs:
-                    asset = cand
-                    break
-        if asset is None:
-            continue
-        used_srcs.add(asset["src"])
-        clip_id = f"clip_{len(media_clips) + 1:02d}"
-        is_vid = asset["kind"] == "video"
-        clip_entry: dict[str, Any] = {
-            "id": clip_id,
-            "src": asset["src"],
-            "source": asset["source"],
-            "media_type": asset["kind"],
-            "start": sc["start"],
-            "end": sc["end"],
-            "layout": "auto",
-            "frame": "auto",
-        }
-        if not is_vid:
-            clip_entry["ken_burns_rate"] = DEFAULT_FRAMED_KB_RATE
-        media_clips.append(clip_entry)
-        sc["media_clip_id"] = clip_id
-        visual_reviews[asset["src"]] = {
-            "score": 0,
-            "note": "待审片（请查看 output/assets_sheet.jpg 后填写真实 1-5 分评语）",
-        }
+    media_clips, visual_reviews = assign_scene_media(proj, scenes, cw, ch, no_presenter)
 
     # 3. 构建自然呼吸的人像机位占位（纯配音模式全 hidden）
     if no_presenter or not cut_path.is_file():
@@ -438,7 +457,7 @@ def generate_scaffold(
             "editing_style": editing_style or "",
             "art_direction": "待 AI 根据文案与素材原创定义（背景材质、色彩光影、字阶与动效语言）",
             "palette": {},
-            "subtitle": {"style": "capsule_dark"},
+            "subtitle": {"style": "minimal_low"},
             "no_edit": no_edit_list,
             "visual_reviews": visual_reviews,
             "_needs_polish": True,
@@ -476,7 +495,12 @@ def _write_scaffold(proj: Path, storyboard: dict[str, Any], write: bool,
             sb_path.write_text(json.dumps(storyboard, ensure_ascii=False, indent=2), encoding="utf-8")
             written_files.append(str(sb_path))
         if overwrite_scenes_js or not scenes_js_path.is_file():
-            scenes_js_path.write_text(_build_starter_scenes_js(scenes), encoding="utf-8")
+            if compiled:
+                from .visual_script import _build_guided_scenes_js
+                code = _build_guided_scenes_js({"project": proj.name, "shots": scenes})
+            else:
+                code = _build_starter_scenes_js(scenes)
+            scenes_js_path.write_text(code, encoding="utf-8")
             written_files.append(str(scenes_js_path))
         if overwrite_scenes_js or not scenes_css_path.is_file():
             scenes_css_path.write_text(_build_starter_scenes_css(), encoding="utf-8")

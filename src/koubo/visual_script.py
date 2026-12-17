@@ -16,12 +16,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
 from typing import Any
 
-from .config import resolve_canvas_size
+from .config import ROOT_DIR, resolve_canvas_size
+from .direction import DESCRIPTIONS, _normalize_cn_numerals, bind_subjects, direct_shots
 from .lexicon import resolve_lexicon_refs, suggest_for_speech
 from .matcher import analyze_content_slots
 from .speech_sync import build_speech_skeleton, locate_phrase_time
@@ -120,35 +122,6 @@ def _merge_style(defaults: dict, overrides: dict) -> dict:
             value = _merge_style(result[key], value)
         result[key] = value
     return result
-
-
-_CN_DIGIT_MAP = {
-    "零": "0",
-    "一": "1",
-    "二": "2",
-    "两": "2",
-    "三": "3",
-    "四": "4",
-    "五": "5",
-    "六": "6",
-    "七": "7",
-    "八": "8",
-    "九": "9",
-}
-
-
-def _normalize_cn_numerals(text: str) -> str:
-    """把常用中文数词归一化为阿拉伯数字（二十→20、十五→15、十二→12、十→10、零一二两…→0-9）。"""
-    s = str(text or "")
-
-    def _repl_tens(m: re.Match[str]) -> str:
-        left, right = m.group(1), m.group(2)
-        tens = int(_CN_DIGIT_MAP[left]) if left else 1
-        ones = int(_CN_DIGIT_MAP[right]) if right else 0
-        return str(tens * 10 + ones)
-
-    s = re.sub(r"([一二两三四五六七八九])?十([一二两三四五六七八九])?", _repl_tens, s)
-    return "".join(_CN_DIGIT_MAP.get(ch, ch) for ch in s)
 
 
 def _norm_cn_alnum(text: str) -> str:
@@ -357,6 +330,7 @@ def init_visual_script(
     editing_style: str = "",
     production_mode: str = "hybrid_talking_head",
     overwrite: bool = False,
+    direct: bool = False,
 ) -> dict[str, Any]:
     """基于语音骨架与黑话词典，生成初始声画同步导演画面稿 `visual_script.json` 与 `visual_script.md`。"""
     proj = Path(project_dir).resolve()
@@ -375,6 +349,7 @@ def init_visual_script(
     lines = skeleton.get("lines") or []
     subtitles = [{"start": ln["start"], "end": ln["end"], "text": ln["text"]} for ln in lines]
     cw, ch, is_portrait = resolve_canvas_size({"aspect": aspect})
+    canvas_aspect = "3:4" if cw * 4 == ch * 3 else "9:16" if is_portrait else "16:9"
 
     material_brief_path = proj / "output" / "lookdev" / "material_brief.json"
     material_mood = ""
@@ -419,7 +394,7 @@ def init_visual_script(
                 "sfx": "",
             })
     elif subtitles:
-        raw_slots = analyze_content_slots(subtitles, pacing=pacing, aspect="9:16" if is_portrait else "16:9", project_name=proj.name)
+        raw_slots = analyze_content_slots(subtitles, pacing=pacing, aspect=canvas_aspect, project_name=proj.name)
         for sl in raw_slots:
             intent = sl.get("visual_intent") or {}
             slots.append({
@@ -498,10 +473,10 @@ def init_visual_script(
                 "pause_after": round(float(lns_here[-1]["pause_after"]), 3) if lns_here else 0.0,
                 "emphasis_words": [e["word"] for x in lns_here for e in (x.get("emphasis") or [])],
             },
-            "visual_vision": dir_note or "待 AI 结合本幕语音与文案写出心目中的完整画面（Z0底面/Z1信息层/Z2主体/Z3前景与情绪）",
+            "visual_vision": dir_note or "待 AI 写清观众此刻看哪个实拍动作或细节；保留原色，必要时只留一个标注，换焦点先清场",
             "lexicon_refs": lex_refs,
             "suggested_lexicon": [f"{m['id']} {m['name_zh']} ({m['name_en']})" for m in hints["motions"]],
-            "camera_and_lighting": "待 AI 用专业镜头/布光黑话描写（如推镜/变焦/轮廓光/景深层次）",
+            "camera_and_lighting": "待 AI 说明如何利用现场光和主体动作；只在看清具体细节时推近并停稳",
             "attention": {"expect": "", "focus": "", "before": "", "after": "", "handoff": "", "cue": ""},
             "speech_cues": speech_cues,
             "asset_needs": [
@@ -539,7 +514,7 @@ def init_visual_script(
         "radius": 20,
         "shadow": "0 18px 42px rgba(15, 23, 42, 0.08)",
         "stage_cadence_sec": [4.0, 6.0],
-        "subtitle_style": "capsule_dark",
+        "subtitle_style": "minimal_low",
         "source_note_position": "bottom_left",
         "optical_grain": 0.025,
         "banned_effects": ["screen_shake", "white_flash", "slam_spam", "neon_rainbow"],
@@ -586,7 +561,7 @@ def init_visual_script(
         "meta": {
             "production_mode": prod_mode,
             "no_presenter": bool(is_pure_motion or inherited_no_presenter),
-            "aspect": "9:16" if is_portrait else "16:9",
+            "aspect": canvas_aspect,
             "width": cw,
             "height": ch,
             "duration": skeleton.get("duration", 0.0),
@@ -609,6 +584,16 @@ def init_visual_script(
         "shots": shots,
     }
 
+    if direct:
+        script_data["shots"] = _resolve_shots(script_data, skeleton, float(skeleton["duration"]))
+        for sh in script_data["shots"]:
+            sh.pop("_anchor_resolved", None)
+        direct_shots(script_data, skeleton)
+        if not (proj / "cut.mp4").is_file():
+            script_data["meta"]["no_presenter"] = True
+        validation = validate_visual_script(proj, script_data=script_data, skeleton=skeleton)
+        if not validation["ok"]:
+            raise ValueError("自动画面稿校验失败：" + "；".join(validation["errors"]))
     vs_path.write_text(json.dumps(script_data, ensure_ascii=False, indent=2), encoding="utf-8")
     md_path = proj / "visual_script.md"
     md_path.write_text(render_visual_script_markdown(script_data), encoding="utf-8")
@@ -736,6 +721,7 @@ def validate_visual_script(
     valid_ui_focus = {"", "none", "cursor_zoom", "card_pullout", "clean_closeup", "spotlight_crop", "chart_tour", "slice_relay"}
     ui_focus_seq: list[tuple[str, str]] = []
     planned_real_video_shots = 0
+    expected_shots = []
     for idx, sh in enumerate(shots, start=1):
         sid = str(sh.get("id") or f"s{idx:02d}")
         if sid in seen_ids:
@@ -776,6 +762,27 @@ def validate_visual_script(
                 errors.append(f"{label}: 时间格式错误")
                 continue
             expected.append(cue)
+            if "visual" in cue:
+                visual = cue["visual"]
+                if not isinstance(visual, dict) or visual.get("kind") not in DESCRIPTIONS:
+                    errors.append(f"{label}: 未知画面动作 visual.kind")
+                else:
+                    text = visual.get("label")
+                    if not isinstance(text, str) or not text.strip():
+                        errors.append(f"{label}: 缺少显示内容 visual.label")
+                    elif visual["kind"] == "measure" and not re.fullmatch(r"\d+(?:\.\d+)?\s*[^\d.]*", text):
+                        errors.append(f"{label}: 数值动画需要非负数值和可选单位")
+                    if "change" in visual:
+                        change = visual["change"]
+                        if not (visual["kind"] == "edit" and isinstance(change, list) and len(change) == 2
+                                and all(isinstance(x, str) and x.strip() for x in change)):
+                            errors.append(f"{label}: 替换动作需要原内容和新内容两个字符串")
+                    target = visual.get("target")
+                    if target is not None and not (isinstance(target, list) and len(target) == 2
+                            and all(type(v) in (int, float) and 0 <= v <= 1 for v in target)):
+                        errors.append(f"{label}: 观察点需要两个 0 到 1 之间的坐标")
+                if len(expected) > 1 and cue["t"] is not None and expected[-2]["t"] is not None and cue["t"] <= expected[-2]["t"]:
+                    errors.append(f"{label}: 动作必须按时间先后排列")
             if _is_placeholder_text(cue.get("action")):
                 errors.append(f"{label}: 请写清该词出口时的具体画面变化")
             if not cue["id"] or cue["id"] in ids:
@@ -804,7 +811,7 @@ def validate_visual_script(
             near_head_ok = (st - min(1.0, max(0.35, lead_tol)) - 1e-6) <= cue["t"] < st if cue["t"] is not None else False
             if cue["t"] is None or not (st <= cue["t"] < ed or near_head_ok) or not 0 < dur <= ed - st:
                 errors.append(f"{label}: 缺失时间、动作越界或时长无效")
-            elif max(st, cue["t"]) + dur > ed - 0.5:
+            elif max(st, cue["t"]) + (0 if cue.get("finish_at") else dur) > ed - 0.5:
                 warnings.append(f"{label}: 动作后留白不足半秒，请检查是否被切断")
             c_lex = str(cue.get("lexicon") or "").strip()
             if c_lex:
@@ -813,6 +820,19 @@ def validate_visual_script(
                     errors.append(f"{sid} cue#{c_idx}: 无效黑话编号 {c_lex}")
 
         att = sh.get("attention") or {}
+        zooms = sh.get("focus_zooms", [])
+        if not isinstance(zooms, list):
+            errors.append(f"{sid}: focus_zooms 应为列表")
+            zooms = []
+        for z in zooms:
+            target = z.get("target", z.get("focus")) if isinstance(z, dict) else None
+            if not (isinstance(target, (list, tuple)) and len(target) == 2
+                    and all(type(v) in (int, float) and 0 <= v <= 1 for v in target)):
+                errors.append(f"{sid}: 实拍推近必须指定观察目标 target=[横向比例, 纵向比例]")
+                continue
+            at = z.get("at", z.get("t", z.get("start")))
+            if type(at) not in (int, float) or not st <= at < ed:
+                errors.append(f"{sid}: 实拍推近的 at 必须是本幕内的全片秒数")
         cm_raw = sh.get("camera_motion")
         if cm_raw and cm_raw != "none":
             cm_obj = cm_raw if isinstance(cm_raw, dict) else {"kind": str(cm_raw)}
@@ -852,18 +872,17 @@ def validate_visual_script(
                 errors.append(f"{sid}: 开场第一幕必须填写 attention（expect/focus/before/cue/after/handoff），避免静态 PPT 开屏")
             elif "attention" in sh:
                 warnings.append(f"{sid}: 未规划视线与结果，需人工复核")
-        if idx <= len(actual):
-            sc = actual[idx - 1]
-            keys = ("id", "at_word", "t", "local_t", "action", "duration")
-            def signature(items):
-                return [
-                    tuple(c.get(k) for k in keys)
-                    for c in items
-                    if str(c.get("source") or "") != "edit_plan_overlay"
-                ]
+        expected_shots.append({**sh, "speech_cues": expected})
+
+    if actual and not errors:
+        bind_subjects(expected_shots)
+        keys = ("id", "at_word", "t", "local_t", "action", "duration", "visual")
+        def signature(items):
+            return [tuple(c.get(k) for k in keys) for c in items if c.get("source") != "edit_plan_overlay"]
+        for sc, sh in zip(actual, expected_shots):
             if (any(sc.get(k) != sh.get(k) for k in ("id", "start", "end", "attention"))
-                    or signature(sc.get("speech_cues") or []) != signature(expected)):
-                errors.append(f"{sid}: 实际分镜的时间、动作或视觉叙事与画面稿不同，请重新编译")
+                    or signature(sc.get("speech_cues") or []) != signature(sh["speech_cues"])):
+                errors.append(f"{sh['id']}: 实际分镜的时间、动作或视觉叙事与画面稿不同，请重新编译")
 
     if schema_has_attention and non_no_edit_count >= 3:
         min_att = max(2, int((non_no_edit_count * 3 + 9) // 10))
@@ -1003,7 +1022,7 @@ def render_visual_script_markdown(
 def _build_guided_scenes_js(resolved: dict[str, Any]) -> str:
     """根据编译后的《声画同步导演画面稿》，生成仅调用实存 API 的起手脚本。
 
-    每幕起手骨架只做“干脆入场 + 卡词落定 + 纹丝不动阅读窗”，不塞无观察目标的慢缩放；
+    逐词执行画面稿中的结构化动作，并保留导演备注供精修。
     画面构思、导演备注、黑话 spec_en 与声画锚点全部作为注释透传，供后续原创重写。
     """
     art = resolved.get("art_direction") or {}
@@ -1061,75 +1080,9 @@ def _build_guided_scenes_js(resolved: dict[str, Any]) -> str:
                     f"{_js_comment(c.get('action'))[:96]}"
                 )
 
-        primary_cue_key = str(att.get("cue") or "").strip()
-        primary_cue_obj: dict[str, Any] | None = None
-        for c in cues:
-            if not isinstance(c, dict):
-                continue
-            if not primary_cue_key:
-                primary_cue_key = str(c.get("id") or c.get("at_word") or "").strip()
-            if (
-                primary_cue_key
-                and str(c.get("id") or "").strip() == primary_cue_key
-            ) or (
-                primary_cue_key
-                and str(c.get("at_word") or "").strip() == primary_cue_key
-            ):
-                primary_cue_obj = c
-                break
-        if primary_cue_obj is None and cues and isinstance(cues[0], dict):
-            primary_cue_obj = cues[0]
-            if not primary_cue_key:
-                primary_cue_key = str(primary_cue_obj.get("id") or primary_cue_obj.get("at_word") or "").strip()
-
-        focus_label = ""
-        if primary_cue_obj is not None:
-            focus_label = str(primary_cue_obj.get("at_word") or primary_cue_obj.get("id") or "").strip()
-        if not focus_label:
-            focus_label = primary_cue_key or str(att.get("focus") or sh.get("anchor_word") or "核心结论")
-
-        cue_key_js = json.dumps(primary_cue_key, ensure_ascii=False)
-        focus_label_js = json.dumps(focus_label, ensure_ascii=False)
-        if primary_cue_key:
-            cue_progress_line = f"    const cueP = ctx.cueRaw({cue_key_js}, {{ dur: 0.45, finishAt: true }});"
-        else:
-            cue_progress_line = "    const cueP = KC.settle(ctx.localT, 0.12, 0.45);"
-
-        lines.extend([
-            f'  KC.defineScene("{sid}", function (ctx) {{',
-            "    // 请按上方【画面构思 / 导演备注 / 注意力闭环 / 黑话 spec_en】自由重写本幕原创画面",
-            "    // 起手骨架：干脆入场（≤0.45s）→ 卡词落定 → 停稳阅读窗（后续不再加任何慢缩放/漂移）",
-            "    const enterP = KC.settle(ctx.localT, 0.04, 0.45);",
-            cue_progress_line,
-            "    const hitP = Math.max(0, Math.min(1, cueP));",
-            "    const title = (ctx.data && ctx.data.title) || (ctx.scene && ctx.scene.said) || \"\";",
-            "    return ctx.el(\"div\", {",
-            "      className: \"scene-shell\",",
-            "      style: {",
-            "        position: \"absolute\", inset: \"0\", display: \"flex\", flexDirection: \"column\",",
-            "        alignItems: \"center\", justifyContent: \"center\", gap: \"28px\", padding: \"72px 120px 180px\",",
-            "        background: \"#10131A\", color: \"#F8FAFC\", overflow: \"hidden\",",
-            "        fontFamily: \"KouboSans, MiSans, sans-serif\",",
-            "      },",
-            "    },",
-            "      ctx.el(\"div\", {",
-            "        style: {",
-            "          maxWidth: \"1480px\", textAlign: \"center\", fontSize: \"40px\", fontWeight: \"600\", lineHeight: \"1.3\",",
-            "          color: \"#CBD5E1\", opacity: enterP.toFixed(3),",
-            "          transform: `translate3d(0, ${((1 - enterP) * 18).toFixed(1)}px, 0)`,",
-            "        },",
-            "      }, title),",
-            "      ctx.el(\"div\", {",
-            "        style: {",
-            "          maxWidth: \"1560px\", textAlign: \"center\", fontSize: \"112px\", fontWeight: \"900\", lineHeight: \"1.12\",",
-            "          letterSpacing: \"-0.02em\", color: \"#FFFFFF\", opacity: hitP.toFixed(3),",
-            "          transform: `translate3d(0, ${((1 - hitP) * 24).toFixed(1)}px, 0)`,",
-            "        },",
-            f"      }}, {focus_label_js}),",
-            "    );",
-            "  });",
-            "",
-        ])
+        if not sh.get("component") and not sh.get("html"):
+            lines.append(f"  KC.defineScene({json.dumps(sid)}, drawDirectedScene);")
+    lines.append((ROOT_DIR / "templates" / "directed_motion.js").read_text(encoding="utf-8"))
     lines.append("})();")
     lines.append("")
     return "\n".join(lines)
@@ -1292,6 +1245,7 @@ def compile_visual_script(
                         nd_entry["prompt_en_full"] = f"{nd_entry['prompt_en']}, {style_prompt_en_suffix}"
                 asset_build_list.append(nd_entry)
 
+    bind_subjects(resolved_shots)
     resolved_meta: dict[str, Any] = {
         **(script_data.get("meta") or {}),
         "duration": round(duration, 3),
@@ -1342,12 +1296,14 @@ def compile_visual_script(
     )
 
     sb_path = proj / "storyboard.json"
+    directed = any(c.get("visual") for sh in resolved_shots for c in sh["speech_cues"])
     if write_storyboard:
         existing_sb: dict[str, Any] = {}
         if sb_path.is_file():
             existing_sb = json.loads(sb_path.read_text(encoding="utf-8"))
 
         ex_meta = dict(existing_sb.get("meta") or {})
+        generated_hash = (ex_meta.get("visual_script") or {}).get("generated_sha256")
         if resolved["style_contract"]:
             ex_meta["style_contract"] = _merge_style(
                 ex_meta.get("style_contract") or {}, resolved["style_contract"])
@@ -1362,7 +1318,7 @@ def compile_visual_script(
         cw, ch, is_portrait = resolve_canvas_size({"aspect": vs_meta.get("aspect", ex_meta.get("aspect", "16:9"))})
         ex_meta.update({
             "mode": "free_canvas",
-            "aspect": "9:16" if is_portrait else "16:9",
+            "aspect": "3:4" if cw * 4 == ch * 3 else "9:16" if is_portrait else "16:9",
             "width": cw,
             "height": ch,
             "fps": int(ex_meta.get("fps") or 30),
@@ -1461,7 +1417,7 @@ def compile_visual_script(
                 "no_edit": bool(sh.get("no_edit")),
                 "speech_cues": [
                     {
-                        **{k: c[k] for k in ("matched_speech", "occurrence", "duration", "lead_sec", "lead_ms", "finish_at", "source", "why") if k in c},
+                        **{k: c[k] for k in ("matched_speech", "occurrence", "duration", "lead_sec", "lead_ms", "finish_at", "source", "why", "visual") if k in c},
                         "id": c["id"],
                         "at_word": c["at_word"],
                         "t": c["t"],
@@ -1491,6 +1447,8 @@ def compile_visual_script(
                 base["prop_refs"] = list(sh["prop_refs"])
             if sh.get("camera_motion"):
                 base["camera_motion"] = sh["camera_motion"]
+            if isinstance(sh.get("focus_zooms"), list):
+                base["focus_zooms"] = sh["focus_zooms"]
             if sh.get("ui_focus_mode"):
                 base["ui_focus_mode"] = str(sh["ui_focus_mode"]).strip().lower()
             if not validation["ok"]:
@@ -1560,6 +1518,17 @@ def compile_visual_script(
             sc_t = _find_scene_at(ev_t)
             if sc_t is None:
                 continue
+            # 画布运镜只作用于舞台，不能再附送一次全画面推近。
+            if isinstance(ev.get("camera_motion"), (dict, str)):
+                sc_t["camera_motion"] = ev["camera_motion"]
+            elif ev.get("motion_kind") or ev.get("stops"):
+                sc_t["camera_motion"] = {
+                    "kind": ev.get("motion_kind") or "directed",
+                    "stops": ev.get("stops") or [],
+                }
+            target = ev.get("target") or ev.get("focus")
+            if not isinstance(target, (list, tuple)) or len(target) != 2:
+                continue
             fzs = list(sc_t.get("focus_zooms") or [])
             fz_id = str(ev.get("id") or f"fz_{len(fzs) + 1}")
             if any(isinstance(x, dict) and str(x.get("id") or "") == fz_id for x in fzs):
@@ -1570,7 +1539,6 @@ def compile_visual_script(
                 zoom_val = 1.12
             if zoom_val <= 1.0:
                 zoom_val = 1.12
-            target = ev.get("target") or ev.get("focus") or [0.5, 0.42]
             fzs.append({
                 "id": fz_id,
                 "at": ev_t,
@@ -1581,13 +1549,6 @@ def compile_visual_script(
                 "out_ms": int(ev.get("out_ms", 260) or 260),
             })
             sc_t["focus_zooms"] = fzs
-            if isinstance(ev.get("camera_motion"), (dict, str)):
-                sc_t["camera_motion"] = ev["camera_motion"]
-            elif ev.get("motion_kind") or ev.get("stops"):
-                sc_t["camera_motion"] = {
-                    "kind": ev.get("motion_kind") or "directed",
-                    "stops": ev.get("stops") or [],
-                }
 
         generated_person: list[dict[str, Any]] = []
         if not bool(ex_meta.get("no_presenter", False)):
@@ -1687,20 +1648,32 @@ def compile_visual_script(
             person_out = list(existing_person)
         else:
             person_out = list(default_person)
+        clips = existing_sb.get("media_clips") or []
+        if directed and not clips and not (proj / "scenes.js").exists():
+            from .scaffold import assign_scene_media
+            clips, reviews = assign_scene_media(proj, merged_scenes, cw, ch, bool(ex_meta.get("no_presenter")), directed=True)
+            if reviews:
+                ex_meta["visual_reviews"] = {**reviews, **(ex_meta.get("visual_reviews") or {})}
         out_sb = {
             **existing_sb,
             "meta": ex_meta,
             "chapters": existing_sb.get("chapters") or [{"name": "开篇", "start": 0.0}],
             "person": person_out,
-            "media_clips": existing_sb.get("media_clips") or [],
+            "media_clips": clips,
             "scenes": merged_scenes,
             "audio": audio_cfg,
         }
-        sb_path.write_text(json.dumps(out_sb, ensure_ascii=False, indent=2), encoding="utf-8")
-
     scenes_js_path = proj / "scenes.js"
-    if write_scenes_js and (overwrite_scenes_js or not scenes_js_path.is_file()):
-        scenes_js_path.write_text(_build_guided_scenes_js(resolved), encoding="utf-8")
+    write_scenes_js = write_scenes_js or (directed and write_storyboard and validation["ok"])
+    if write_scenes_js:
+        untouched = (write_storyboard and directed and generated_hash and scenes_js_path.is_file()
+                     and hashlib.sha256(scenes_js_path.read_bytes()).hexdigest() == generated_hash)
+        if overwrite_scenes_js or not scenes_js_path.is_file() or untouched:
+            scenes_js_path.write_text(_build_guided_scenes_js(resolved), encoding="utf-8")
+            if write_storyboard and directed:
+                ex_meta["visual_script"]["generated_sha256"] = hashlib.sha256(scenes_js_path.read_bytes()).hexdigest()
+    if write_storyboard:
+        sb_path.write_text(json.dumps(out_sb, ensure_ascii=False, indent=2), encoding="utf-8")
 
     return {
         "project": proj.name,

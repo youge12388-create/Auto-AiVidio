@@ -241,6 +241,10 @@ class TestFourGateAntiSlopAcceptance(unittest.TestCase):
             proj = Path(td) / "clean_studio"
             proj.mkdir(parents=True)
             sb = {
+                "payoff_manifest": [
+                    {"t": 1.6, "expected_tokens": ["稳如磐石的实体界面"]},
+                    {"t": 4.3, "expected_tokens": ["一眼锁死观众注意力"]},
+                ],
                 "meta": {"aspect": "16:9", "width": 1920, "height": 1080, "duration": 6.0},
                 "scenes": [
                     {"id": "s1", "renderer": "s1", "start": 0.0, "end": 3.0, "camera_motion": "none"},

@@ -160,7 +160,8 @@ def build_storyboard_plan(
             "pacing": str(audio_cfg.get("sfx_policy", pacing)),
             "no_presenter": bool(meta.get("no_presenter", False)),
             "brand": str(meta.get("brand", "")),
-            "subtitle_style": str((meta.get("subtitle") or {}).get("style") or meta.get("subtitle_style") or "capsule_dark"),
+            "subtitle_style": str((meta.get("subtitle") or {}).get("style") or meta.get("subtitle_style")
+                                  or (meta.get("style_contract") or {}).get("subtitle_style") or "capsule_dark"),
         }
         no_edit_notes = meta.get("no_edit") if isinstance(meta.get("no_edit"), list) else []
         person_kfs = sorted(sb.get("person") or [], key=lambda x: float(x.get("t", 0.0)))

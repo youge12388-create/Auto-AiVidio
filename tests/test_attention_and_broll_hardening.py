@@ -294,6 +294,12 @@ class TestAttentionAndBrollHardening(unittest.TestCase):
             proj.mkdir(parents=True)
             _make_wide_ui_screenshot(proj / "assets" / "receipts" / "workbuddy_official_home.png")
             sb = {
+                "payoff_manifest": [
+                    {"t": 1.5, "label": "鼠标跟焦"},
+                    {"t": 4.5, "expected_tokens": ["1.58×"]},
+                    {"t": 7.5, "expected_tokens": ["省额首选"]},
+                    {"t": 10.5, "label": "聚光构图"},
+                ],
                 "meta": {"aspect": "16:9", "width": 1920, "height": 1080, "duration": 12.0},
                 "scenes": [
                     {"id": "s01", "renderer": "s01", "start": 0.0, "end": 3.0, "camera_motion": "none", "ui_focus_mode": "cursor_zoom"},

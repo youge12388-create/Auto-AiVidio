@@ -90,7 +90,6 @@ from koubo.tts import ARK_PRESET_VOICES, VOICE_STYLE_PRESETS, generate_project_v
 from koubo.visual_script import (  # noqa: E402
     compile_visual_script,
     init_visual_script,
-    render_visual_script_markdown,
     validate_visual_script,
 )
 
@@ -1465,14 +1464,14 @@ def cmd_script(args: argparse.Namespace) -> None:
             editing_style=getattr(args, "editing_style", "") or "",
             production_mode=getattr(args, "mode", "hybrid_talking_head") or "hybrid_talking_head",
             overwrite=bool(args.overwrite),
+            direct=args.direct,
         )
         if not res["created"]:
             print(f"[script] visual_script.json 已存在（使用 --overwrite 重新初始化）: {res['visual_script_path']}")
             return
-        if args.aspect == "3:4":
-            script = res["visual_script"]
-            _save_editorial_aspect(res["visual_script_path"], script)
-            Path(res["visual_script_md_path"]).write_text(render_visual_script_markdown(script), encoding="utf-8")
+        if args.direct:
+            print(f"自动画面稿已校验，共 {res['shots_count']} 幕。定调后编译：{res['visual_script_md_path']}")
+            return
         print(
             f"[script/init] 已根据语音骨架 + 黑话词典生成初始导演画面稿（{res['shots_count']} 幕）:\n"
             f"     结构化画面稿: {res['visual_script_path']}\n"
@@ -1509,9 +1508,6 @@ def cmd_script(args: argparse.Namespace) -> None:
             overwrite_scenes_js=bool(args.scenes_js),
             strict=bool(args.strict),
         )
-        if res["storyboard_path"] and res["resolved"]["meta"].get("aspect") == "3:4":
-            path = res["storyboard_path"]
-            _save_editorial_aspect(path, json.loads(Path(path).read_text(encoding="utf-8")))
         print(
             f"[script/compile] 声画同步导演画面稿编译完成: {res['validation']['ok'] and 'PASS' or 'WARN(非严格模式)'}\n"
             f"     编译结果    : {res['resolved_path']}\n"
@@ -1892,6 +1888,7 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["hybrid_talking_head", "pure_motion", "cinema_3d", "motion_graphics"],
         help="片型制作模式：全片型默认强制实拍保底；仅用户明确批准并写入 meta.broll_waiver 后豁免空镜门禁，纯代码占比按片型分级校验",
     )
+    p_script_init.add_argument("--direct", action="store_true", help="按语音自动生成并校验可执行动作画面稿")
     p_script_init.add_argument("--overwrite", action="store_true", help="覆盖已存在的 visual_script.json")
     p_script_init.set_defaults(func=cmd_script)
 

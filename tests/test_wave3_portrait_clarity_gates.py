@@ -96,6 +96,10 @@ class Wave3PortraitClarityGatesTest(unittest.TestCase):
                     const cw = Number((ctx.data && ctx.data.w) || 900);
                     const ch = Number((ctx.data && ctx.data.h) || 520);
                     return el("div", { style: { position: "absolute", inset: "0", background: bg } },
+                      ...(dark ? [0, 1500].map(x => el("div", {style: {
+                        position: "absolute", left: x + "px", top: "280px",
+                        width: "420px", height: "520px", background: "#253150"
+                      }})) : []),
                       el("div", {
                         className: dark ? "kb-surface-dark-bg" : "kb-surface",
                         style: {
@@ -161,6 +165,9 @@ class Wave3PortraitClarityGatesTest(unittest.TestCase):
             self.assertIn("s04", warn["detail"])
             self.assertIn("卡片墙", warn["detail"])
             self.assertIn("strikeFlip", warn.get("fix_hint", ""))
+            self.assertEqual(by_id["gate2_card_density"]["severity"], "warn")
+            self.assertIn("s05", by_id["gate2_card_density"]["detail"])
+            self.assertNotIn("s01", by_id["gate2_card_density"]["detail"])
 
     # ── 2. 2× DPI Retina 截图智能缩放 + 绝对显示宽度红线 ─────────────────
     def test_retina_2x_receipt_not_misflagged_but_tiny_stamp_still_blocked(self) -> None:

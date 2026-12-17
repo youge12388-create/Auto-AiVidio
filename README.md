@@ -114,15 +114,20 @@ bash ./setup.sh
 .venv\Scripts\python.exe make_video.py prep projects/my_video --srt "D:\path\to\cut.srt"
 # .venv\Scripts\python.exe make_video.py roughcut projects/my_video --apply
 
-# 2. 闸口 1：提取素材色温并生成原创概念对比预演图
-.venv\Scripts\python.exe make_video.py lookdev projects/my_video --concepts "projects/my_video/lookdev_concepts/*.html"
-
-# 3. 剪辑节奏、素材匹配、多源配音与骨架生成
+# 2. 匹配素材，按口播生成可编辑的动作。先核对画面稿与原创概念图，等待定调。
 .venv\Scripts\python.exe make_video.py match projects/my_video --own-dir "<自有素材目录>"
+.venv\Scripts\python.exe make_video.py script init projects/my_video --direct
+.venv\Scripts\python.exe make_video.py script validate projects/my_video
+.venv\Scripts\python.exe make_video.py lookdev projects/my_video --concepts "lookdev_concepts/dir_a.html,lookdev_concepts/dir_b.html"
+
+# 3. 定调通过后编译。已有手工场景脚本会保留。
+.venv\Scripts\python.exe make_video.py script compile projects/my_video --strict
 .venv\Scripts\python.exe make_video.py sfx autofill projects/my_video --license cc0
 .venv\Scripts\python.exe make_video.py scaffold projects/my_video
 
-# 4. 在项目目录编写 scenes.js / scenes.css（或 scenes/sXX.html）并完善 storyboard.json
+# 4. 复核素材和画面。动作由 speech_cues[].visual 的 kind、label 和可选 target 控制。
+#    target 使用相对画幅的 [x, y]。edit 的 change 可指定 [旧内容, 新内容]。
+#    word 为文字兜底，验收单独统计。未识别的重点应补充动作、真实画面或自定义场景。
 
 # 5. 闸口 2 + 防劣质四道铁闸：一键预检 + 独立盲审门禁 + 画后声音精修
 .venv\Scripts\python.exe make_video.py preflight projects/my_video --strict

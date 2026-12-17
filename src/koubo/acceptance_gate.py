@@ -9,10 +9,12 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import math
 import re
 import subprocess
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -798,7 +800,7 @@ def _build_payoff_probe_points(
         t_val = float(pt.get("t", -1.0))
         if t_val < 0.0 or t_val > max(0.2, duration):
             return
-        if any(abs(t_val - ut) < 0.75 for ut in used_times):
+        if pt["source"] == "auto_subtitle" and any(abs(t_val - ut) < 0.75 for ut in used_times):
             return
         used_times.append(t_val)
         points.append(pt)
@@ -812,13 +814,44 @@ def _build_payoff_probe_points(
         txt = str(item.get("spoken") or item.get("at_word") or item.get("label") or f"关键点#{idx + 1}").strip()
         exp_toks = [str(x).strip() for x in (item.get("expected_tokens") or []) if str(x).strip()]
         _add_point({
-            "t": round(float(t_raw), 2),
+            "t": round(float(t_raw), 3),
             "label": str(item.get("label") or item.get("at_word") or txt[:18]).strip(),
             "spoken": txt,
             "expected_tokens": exp_toks,
             "check_void": bool(item.get("check_void")) or _looks_like_payoff_contrast(txt),
             "source": "manifest",
         })
+
+    # 明确规划的动作逐项验收，不能被附近的数字或同一镜头的其他动作合并。
+    for sc in storyboard.get("scenes") or []:
+        if sc.get("no_edit"):
+            continue
+        start, end = float(sc.get("start", 0)), float(sc.get("end", duration))
+        cues = sc.get("speech_cues") or []
+        for i, cue in enumerate(cues):
+            if cue.get("t") is None:
+                continue
+            label = str(cue.get("at_word") or cue.get("id") or sc.get("id"))
+            visual = cue.get("visual") or {}
+            t = max(start, float(cue["t"]))
+            prev = float(cues[i-1].get("t") or start) if i else start
+            span = min(float(cue.get("duration") or .48), max(0, t-prev)*.8)
+            motion_times = []
+            if visual and visual.get("kind") != "word":
+                if i == 0 and t-start < .08:
+                    stop = float(cues[1].get("t") or end) if len(cues)>1 else end
+                    span = min(.42, (stop-start)*.5)
+                    motion_times = [start + span*.08, start + span*.8]
+                else:
+                    motion_times = [t-span*.64, t-span*.22]
+            _add_point({
+                "t": t, "label": label, "spoken": label, "motion_times": motion_times,
+                "expected_tokens": [visual["label"]] if visual.get("label") else [],
+                "cue_id": cue.get("id"), "source": "cue", "check_void": False,
+            })
+        if not any(start <= t < end for t in used_times) and sc.get("said"):
+            _add_point({"t": start + (end - start) * .72, "label": str(sc.get("id")),
+                        "spoken": sc["said"], "source": "scene", "expected_tokens": []})
 
     # 自动从 subtitles.json 补全所有含关键数字/模型名/对比结论的台词落点（取句中偏后 72% 时刻，即关键数字应已落稳）
     sub_path = proj / "subtitles.json"
@@ -851,7 +884,7 @@ def _build_payoff_probe_points(
                 })
 
     points.sort(key=lambda p: p["t"])
-    return points[:24]
+    return points
 
 
 def _render_payoff_audit_sheet(
@@ -863,7 +896,8 @@ def _render_payoff_audit_sheet(
     """将全片关键台词精确秒数的真实画面缩至 360px 手机宽度，带清晰中文字体标注拼图。"""
     if not tiles:
         return
-    tile_w, tile_h = 360, 202
+    h, w = tiles[0]["bgr"].shape[:2]
+    tile_w, tile_h = 360, round(360*h/w)
     cols = min(4, len(tiles))
     rows = (len(tiles) + cols - 1) // cols
     pad, head_h, top_bar = 12, 46, 44
@@ -913,7 +947,8 @@ def _render_mobile_thumb_sheet(
     """将每幕 HOLD 关键帧缩至真实手机横屏小窗宽度（360px）拼图，供审片官与用户一眼执行“手机眯眼测试”。"""
     if not tiles:
         return
-    tile_w, tile_h = 360, 202
+    h, w = tiles[0]["bgr"].shape[:2]
+    tile_w, tile_h = 360, round(360*h/w)
     cols = min(4, len(tiles))
     rows = (len(tiles) + cols - 1) // cols
     pad, head_h = 10, 28
@@ -978,6 +1013,32 @@ def _sample_video_frames_for_forensics(video_path: Path, sample_fps: float = 4.0
     return times, frames
 
 
+def _subject_frame(page, cue_id: str, t: float) -> np.ndarray | None:
+    """只比较当前动作的可见矢量主体，隔离底片、镜头及标题的变化。"""
+    page.evaluate("t => window.__kouboStepAndCheck(t, false, 'all', false)", t)
+    pixels = page.evaluate("""async id => {
+        const g = Array.from(document.querySelectorAll('#scenes-layer [data-motion-id]'))
+          .find(el => el.dataset.motionId === id);
+        if (!g || !g.checkVisibility({opacityProperty:true,visibilityProperty:true})) return null;
+        const svg = g.ownerSVGElement;
+        const copy = svg.cloneNode(false);
+        copy.append(g.cloneNode(true));
+        copy.removeAttribute('style');
+        const img = new Image();
+        img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(copy));
+        await img.decode();
+        const canvas = document.createElement('canvas');
+        canvas.width = 240;
+        canvas.height = Math.round(240 * img.height / img.width);
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        return canvas.toDataURL().split(',')[1];
+    }""", cue_id)
+    if not pixels:
+        return None
+    return cv2.imdecode(np.frombuffer(base64.b64decode(pixels), dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+
+
 def run_gates_2_and_3_runtime_audit(
     proj: Path,
     storyboard: dict[str, Any],
@@ -1032,6 +1093,45 @@ def run_gates_2_and_3_runtime_audit(
     else:
         target_times = []
 
+    # 浏览器只画图形层。素材和相机在合成器里叠加，必须从同一条合成路径抽样。
+    payoff_probes = _build_payoff_probe_points(proj, storyboard, duration)
+    audit_times = {p["t"] for p in payoff_probes}
+    audit_times.update(p["t"] for p in dom_probes if p["phase"] == "HOLD")
+    audit_frames = {}
+    source = "video" if use_existing_video else "stage"
+    if use_existing_video:
+        cap = cv2.VideoCapture(str(video_path))
+        try:
+            for t in sorted(audit_times):
+                cap.set(cv2.CAP_PROP_POS_MSEC, t * 1000)
+                ok, frame = cap.read()
+                if ok:
+                    audit_frames[t] = cv2.resize(frame, (360, round(360*ch/cw)), interpolation=cv2.INTER_AREA)
+        finally:
+            cap.release()
+    if target_times and (storyboard.get("media_clips") or storyboard.get("camera_track")
+                         or meta.get("camera_track") or ((proj / "cut.mp4").is_file() and not meta.get("no_presenter"))
+                         or any(s.get("focus_zooms") for s in scenes)) and (proj / "storyboard.json").is_file():
+        from .compose import export_stills
+        source = "composite"
+        forensic_times = set(target_times)
+        all_times = sorted(forensic_times | audit_times)
+        with tempfile.TemporaryDirectory() as tmp:
+            for offset in range(0, len(all_times), 32):
+                batch = all_times[offset:offset + 32]
+                paths = export_stills(proj, batch, storyboard_override=storyboard, stills_dir_override=Path(tmp))
+                for t, path in zip(batch, paths, strict=True):
+                    frame = cv2.imread(str(path))
+                    if frame is None:
+                        raise RuntimeError(f"无法读取合成抽帧 {t:.3f}s")
+                    if t in audit_times:
+                        audit_frames[t] = cv2.resize(frame, (360, round(360*ch/cw)), interpolation=cv2.INTER_AREA)
+                    if t in forensic_times:
+                        sample_times.append(t)
+                        sample_frames.append(cv2.resize(frame, _fit_forensics_frame_size(cw, ch), interpolation=cv2.INTER_AREA))
+                    path.unlink()
+        target_times = []
+
     page_errors: list[str] = []
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="chrome", headless=True, args=_CHROME_ARGS)
@@ -1062,25 +1162,49 @@ def run_gates_2_and_3_runtime_audit(
                             mobile_tiles.append({
                                 "scene_id": pr["scene_id"],
                                 "t": pr["t"],
-                                "bgr": bgr_m,
+                                "bgr": audit_frames.get(pr["t"], bgr_m),
                                 "focus_label": f_lbl,
                                 "unfocused_warn": bool(uf.get("raw_unfocused_ui_imgs")),
                             })
                     except Exception:
                         pass
 
-            payoff_probes = _build_payoff_probe_points(proj, storyboard, duration)
             payoff_tiles: list[dict[str, Any]] = []
             payoff_fail_hits: list[str] = []
+            subject_checks = 0
+            text_checks = 0
             for pp in payoff_probes:
                 pt_sec = float(pp["t"])
                 page.evaluate("([t]) => window.__kouboStepAndCheck(t, false, 'all', false)", [pt_sec])
                 p_dom = page.evaluate("() => (window.__kouboInspectDom ? window.__kouboInspectDom() : { ok: false })") or {}
-                raw_p = page.screenshot(type="jpeg", quality=78)
-                bgr_p = cv2.imdecode(np.frombuffer(raw_p, dtype=np.uint8), cv2.IMREAD_COLOR)
+                bgr_p = audit_frames.get(pt_sec)
+                if source == "stage":
+                    raw_p = page.screenshot(type="jpeg", quality=78)
+                    bgr_p = cv2.imdecode(np.frombuffer(raw_p, dtype=np.uint8), cv2.IMREAD_COLOR)
                 if bgr_p is None:
+                    payoff_fail_hits.append(f"{pt_sec}s 验货画面解码失败")
                     continue
                 p_reasons: list[str] = []
+                if pp.get("source") == "cue" and pp.get("expected_tokens"):
+                    visible = page.evaluate("""([id, label]) => Array.from(
+                        document.querySelectorAll('#scenes-layer [data-action-id]')).some(el => {
+                          const r = el.getBoundingClientRect();
+                          const text = el instanceof SVGTextElement ? el.textContent : el.innerText;
+                          return el.dataset.actionId === id && text.includes(label)
+                            && el.checkVisibility({opacityProperty:true,visibilityProperty:true})
+                            && r.width > 0 && r.height > 0 && r.right > 0 && r.bottom > 0
+                            && r.left < innerWidth && r.top < innerHeight;
+                        })""", [pp["cue_id"], pp["expected_tokens"][0]])
+                    if not visible:
+                        p_reasons.append("规划的动作未显示或关键词未落定")
+                    if pp["motion_times"]:
+                        subject_checks += 1
+                        a, b = [_subject_frame(page, pp["cue_id"], t) for t in pp["motion_times"]]
+                        if a is None or b is None or a.shape != b.shape or np.count_nonzero(
+                                np.max(cv2.absdiff(a, b), axis=2) > 20) < 8:
+                            p_reasons.append("主体缺失或静止，背景和标题变化不能代替主体动作")
+                    else:
+                        text_checks += 1
                 # 检查 1：嘴里报出了非零关键数字，但此刻舞台仍挂着醒目的 0.0 / ?? 占位符
                 vis_sample = str(p_dom.get("visible_text_sample") or "")
                 placeholders = p_dom.get("placeholder_tokens") or []
@@ -1115,8 +1239,8 @@ def run_gates_2_and_3_runtime_audit(
                     "label": pp["label"],
                     "spoken": pp["spoken"],
                     "status": p_status,
-                    "note": "；".join(p_reasons) if p_reasons else "准时落稳 · 手机直读",
-                    "bgr": bgr_p,
+                    "note": "；".join(p_reasons) if p_reasons else ("已检测到主体运动" if pp.get("motion_times") else "已抽帧，需复核表达"),
+                    "bgr": cv2.resize(bgr_p, (360, round(360*ch/cw)), interpolation=cv2.INTER_AREA),
                 })
 
             # 若无现成 MP4，在同一浏览器页用极速 JPEG 截屏采集 4fps 连续序列供铁闸 3 分析
@@ -1147,10 +1271,14 @@ def run_gates_2_and_3_runtime_audit(
     yahei_dom_hits: list[str] = []
     sparse_hits: list[str] = []
     flat_hier_hits: list[str] = []
+    dense_cards: list[str] = []
 
     for r in dom_results:
         d = r.get("dom") or {}
         tag = f"{r['scene_id']}@{r['t']:.2f}s({r['phase']})"
+        card_count = (d.get("layoutFingerprint") or {}).get("cardCount", 0)
+        if r["phase"] == "HOLD" and card_count >= 3:
+            dense_cards.append(f"{tag} 同屏 {card_count} 块面板")
         if d.get("text_overlaps"):
             ov0 = d["text_overlaps"][0]
             overlap_hits.append(f"{tag}: '{ov0.get('a', '')}' 压住 '{ov0.get('b', '')}' ({ov0.get('overlap_ratio', 0):.0%})")
@@ -1224,6 +1352,12 @@ def run_gates_2_and_3_runtime_audit(
         g2_checks.append(_item("gate2_flat_hierarchy", "gate2", "warn", f"检测到 {len(flat_hier_hits)} 帧字阶平淡缺乏主次冲击: {'; '.join(flat_hier_hits[:3])}", "把主标题/核心数字拉大至 96-160px，与次级文字拉开 >= 2x 字阶差"))
     else:
         g2_checks.append(_item("gate2_flat_hierarchy", "gate2", "pass", "字阶反差清晰有力"))
+
+    if dense_cards:
+        g2_checks.append(_item(
+            "gate2_card_density", "gate2", "warn", "；".join(dense_cards),
+            "核对停稳时的视觉焦点，优先保留实拍主体和一处标注，其余随口播依次替换",
+        ))
 
     # 2.7 连续同构居中卡片墙告警（warn，不盲目误杀短片）
     from .media import AMBIENT_LAYOUTS as _AMBIENT_LAYOUTS
@@ -1436,6 +1570,10 @@ def run_gates_2_and_3_runtime_audit(
     payoff_sheet_path = proj / "output" / "payoff_audit_sheet.jpg"
     if payoff_tiles:
         _render_payoff_audit_sheet(payoff_sheet_path, payoff_tiles)
+    if text_checks and not subject_checks:
+        g2_checks.append(_item("gate2_text_only", "gate2", "warn", "仅检查到文字，未验证主体动作"))
+    if not payoff_tiles:
+        payoff_fail_hits.append("没有可核验的关键画面，请补充口播动作或明确验货点")
     if payoff_fail_hits:
         g2_checks.append(_item(
             "gate2_key_payoff_delivery",
@@ -1465,9 +1603,11 @@ def run_gates_2_and_3_runtime_audit(
         "warn_count": sum(1 for c in g2_checks if c["severity"] == "warn"),
         "probes_checked": len(dom_results),
         "payoff_probes_checked": len(payoff_tiles),
+        "subject_probes_checked": subject_checks,
+        "text_probes_checked": text_checks,
         "ui_focus_summary": dom_ui_focus_summary,
         "mobile_thumb_jpg": str(mobile_thumb_path) if mobile_thumb_path.is_file() else "",
-        "payoff_audit_sheet_jpg": str(payoff_sheet_path) if payoff_sheet_path.is_file() else "",
+        "payoff_audit_sheet_jpg": str(payoff_sheet_path) if payoff_tiles and payoff_sheet_path.is_file() else "",
         "checks": g2_checks,
     }
 
@@ -1562,6 +1702,9 @@ def run_gates_2_and_3_runtime_audit(
                 person_intervals.append((t0, t1))
         return _union_overlap(person_intervals, st_t, ed_t) >= 0.60 * sc_dur
 
+    cuts = {float(s.get("start", 0)) for s in scenes + media_clips_cfg}
+    cuts.update(float(m["end"]) for m in media_clips_cfg if m.get("end") is not None)
+    within_shot = {i for i,t in enumerate(sample_times) if i and not any(sample_times[i-1] < cut <= t for cut in cuts)}
     for idx, sc in enumerate(scenes):
         st = float(sc.get("start", 0.0))
         ed = float(sc.get("end", st + 1.0))
@@ -1583,7 +1726,7 @@ def run_gates_2_and_3_runtime_audit(
         )
 
         # 收集本幕内部所有相邻帧（排除跨幕硬切首帧）
-        idxs = [i for i, t in enumerate(sample_times) if st + 0.12 <= t <= ed - 0.08 and i > 0 and sample_times[i - 1] >= st]
+        idxs = [i for i, t in enumerate(sample_times) if st + 0.12 <= t <= ed - 0.08 and i in within_shot]
         if len(idxs) < 2:
             scene_verdicts.append({"scene_index": idx, "scene_id": sid, "violations": []})
             continue
@@ -1634,7 +1777,7 @@ def run_gates_2_and_3_runtime_audit(
                 cur_run = 0
         longest_hold_sec = best_run * dt_step
 
-        if not is_no_edit and not is_real_dynamic and dur >= 1.8 and max_d < 0.005:
+        if not is_no_edit and dur >= 1.8 and max_d < 0.005:
             dead_ppt_scenes.append(f"{sid}(全幕最大变化仅 {max_d:.2%})")
             viols.append("dead_ppt")
         elif not is_continuous and not is_montage and dur >= 2.2 and longest_hold_sec < 0.48:
@@ -1652,7 +1795,7 @@ def run_gates_2_and_3_runtime_audit(
         })
 
     # (D) 0-3s 开场抓力与超 6.5s 死拖检测
-    opening_diffs = [diffs[i] for i, t in enumerate(sample_times) if 0.05 <= t <= 3.15 and i > 0]
+    opening_diffs = [diffs[i] for i in within_shot if 0.05 <= sample_times[i] <= 3.15]
     opening_peak = max(opening_diffs) if opening_diffs else 0.0
 
     # 全局最长无变化死拖段（排除 no_edit 区间）
@@ -1696,7 +1839,7 @@ def run_gates_2_and_3_runtime_audit(
     if duration >= 3.0 and opening_peak < 0.020:
         g3_checks.append(_item("gate3_opening_hook", "gate3", "fail", f"前 3 秒画面峰值变化仅 {opening_peak:.2%}，开场静态无抓力", "0-3 秒内必须完成强钩子视觉变化（蒙太奇/大字砸落/真实交互触发/空间重排）"))
     else:
-        g3_checks.append(_item("gate3_opening_hook", "gate3", "pass", f"前 3 秒具备清晰动态钩子（峰值变化 {opening_peak:.1%}）"))
+        g3_checks.append(_item("gate3_opening_hook", "gate3", "pass", f"前 3 秒镜内有运动（排除切镜后峰值变化 {opening_peak:.1%}）"))
 
     if longest_dead_sec > 6.5:
         g3_checks.append(_item("gate3_boredom_stretch", "gate3", "fail", f"检测到长达 {longest_dead_sec:.1f}s 毫无画面演进的死拖段（超过 6.5s 红线）", "拆分节奏或在长幕中段加入卡词推进、Spotlight 聚焦或数据更新"))
@@ -1713,6 +1856,7 @@ def run_gates_2_and_3_runtime_audit(
         "status": "fail" if g3_fails else "pass",
         "fail_count": len(g3_fails),
         "warn_count": sum(1 for c in g3_checks if c["severity"] == "warn"),
+        "sample_source": source,
         "sampled_frames": len(sample_frames),
         "sample_fps": round(eff_fps, 2),
         "opening_peak_diff": round(opening_peak, 4),

@@ -27,10 +27,12 @@ if str(ROOT) not in sys.path:
 from koubo import (  # noqa: E402
     acceptance_gate,
     audio,
+    camera,
     compose,
     editorial,
     lexicon,
     lookdev,
+    matcher,
     media,
     qa,
     roughcut,
@@ -95,6 +97,35 @@ def _write_srt(path: Path, entries: list[tuple[float, float, str]]) -> Path:
 
 
 class Wave2FlowAndGatesTest(unittest.TestCase):
+    def test_live_footage_defaults(self) -> None:
+        subs = [{"start": i * 5, "end": i * 5 + 5, "text": line}
+                for i, line in enumerate(["看现场。", "走进车间。", "只花5秒。", "看结果。"])]
+        slots = matcher.analyze_content_slots(subs)
+        self.assertEqual(slots[2]["visual_intent"]["intent"], "data_impact")
+        for slot in slots:
+            self.assertEqual(slot["recommended_broll"]["prefer_kind"], "video")
+            self.assertEqual(slot["recommended_broll"]["prefer_layout"], "full")
+
+    def test_scaffold_live_cut_and_still(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            proj = Path(td)
+            _make_video(proj / "assets/own/a.mp4", w=1920, h=1080, color="orange")
+            _make_image(proj / "assets/own/b.jpg", (1920, 1080))
+            subs = [{"start": 0, "end": 5, "text": "走进车间。"}, {"start": 5, "end": 10, "text": "看细节。"}]
+            (proj / "subtitles.json").write_text(json.dumps(subs), encoding="utf-8")
+            sb = scaffold.generate_scaffold(proj, no_presenter=True, write=False)["storyboard"]
+            video, still = media.normalize_media_clips(proj, sb, 10, topbar_h=0)
+            self.assertEqual((video["layout"], video["frame"]), ("full", "none"))
+            self.assertEqual(media._eval_enter_exit_transform(video, 0), (1, 0, 0, 1, 1))
+            self.assertEqual((video["brightness"], video["dim"], video["blur_sigma"],
+                              video["vignette"], video["desaturate"]), (1, 0, 0, False, 0))
+            pixels = np.random.default_rng(1).integers(0, 256, (1080, 1920, 3), dtype=np.uint8)
+            canvas = np.zeros_like(pixels)
+            media.composite_media_clip(canvas, pixels, video, 1.0, media._RoundedMaskCache())
+            np.testing.assert_array_equal(canvas, pixels)
+            self.assertEqual(still["ken_burns_rate"], 0)
+            self.assertEqual(compose._build_subtitle_renderer(1920, 1080, sb["meta"]).style, "minimal_low")
+
     def test_no_presenter_full_chain_tts_lookdev_visual_script(self) -> None:
         with tempfile.TemporaryDirectory(prefix="koubo_w2_np_") as td:
             proj = Path(td) / "np_proj"
@@ -158,7 +189,7 @@ class Wave2FlowAndGatesTest(unittest.TestCase):
             init_res = visual_script.init_visual_script(proj, overwrite=True)
             vs = init_res["visual_script"]
             self.assertIs(vs["meta"]["no_presenter"], True)
-            self.assertEqual(vs["style_contract"]["subtitle_style"], "capsule_dark")
+            self.assertEqual(vs["style_contract"]["subtitle_style"], "minimal_low")
 
             # 旧分镜仅为占位 full 时，compile 必须强制同步为 hidden
             old_sb = {
@@ -234,6 +265,7 @@ class Wave2FlowAndGatesTest(unittest.TestCase):
                         "polarity": "light", "director_note": "括号导演备注",
                         "visual_vision": "黑白大字开场居中砸落并快速稳定",
                         "camera_and_lighting": "硬切开场，侧逆光勾边",
+                        "focus_zooms": [{"at": 0.5, "target": [0.54, 0.48], "zoom": 1.12}],
                         "lexicon_refs": ["#001"],
                         "attention": {
                             "expect": "问题是什么", "focus": "居中大字", "before": "空白画面",
@@ -302,6 +334,8 @@ class Wave2FlowAndGatesTest(unittest.TestCase):
                     {"id": "ev_ov", "layer": "overlay", "t": 2.5, "end": 3.2, "at": "", "show": "叠加数据卡", "why": "数据句"},
                     {"id": "ev_host", "layer": "host", "t": 3.0, "state": "side"},
                     {"id": "ev_cam", "layer": "camera", "t": 4.5, "end": 5.0, "zoom": 1.2, "target": [0.4, 0.5]},
+                    {"id": "ev_stage", "layer": "camera", "t": 2.6, "camera_motion": {"kind": "directed",
+                     "stops": [{"t": 0, "zoom": 1}, {"t": 0.6, "zoom": 1.1, "focusX": 650, "focusY": 420}]}},
                 ],
                 "no_edit": [{"t": 6.5, "at": "收尾", "why": "留白呼吸"}],
             }
@@ -325,8 +359,21 @@ class Wave2FlowAndGatesTest(unittest.TestCase):
             scenes_by_id = {s["id"]: s for s in sb["scenes"]}
             self.assertEqual(scenes_by_id["s01"]["theme"], "light")
             self.assertEqual(scenes_by_id["s02"]["theme"], "dark")
+            self.assertEqual(scenes_by_id["s02"]["camera_motion"]["kind"], "directed")
+            self.assertFalse(scenes_by_id["s02"].get("focus_zooms"))
             self.assertEqual(scenes_by_id["s01"]["polarity"], "light")
             self.assertEqual(scenes_by_id["s01"]["director_note"], "括号导演备注")
+            self.assertEqual(scenes_by_id["s01"]["focus_zooms"][0]["target"], [0.54, 0.48])
+            track = camera.normalize_camera_track(sb)
+            self.assertEqual(camera.eval_camera_state(track, 0.4)["active"], 0)
+            self.assertLess(camera.eval_camera_state(track, 0.6)["zoom"], 1.12)
+            held = camera.eval_camera_state(track, 1.0)
+            self.assertAlmostEqual(held["zoom"], 1.12)
+            self.assertEqual(held, camera.eval_camera_state(track, 1.6))
+            for bad in ({"at": 0.5}, {"at": 0.5, "target": [2, 0]}, {"at": 3, "target": [0.5, 0.5]}):
+                vs["shots"][0]["focus_zooms"] = [bad]
+                errors = visual_script.validate_visual_script(proj, script_data=vs)["errors"]
+                self.assertTrue(any("实拍推近" in e for e in errors))
             self.assertTrue(scenes_by_id["s01"]["lexicon_resolved"]["motions"])
             self.assertTrue(scenes_by_id["s04"].get("sfx_silence"))
             self.assertTrue(scenes_by_id["s04"].get("no_edit"))
@@ -838,7 +885,7 @@ class Wave2FlowAndGatesTest(unittest.TestCase):
             self.assertEqual(g2_by["gate2_text_overlap"]["severity"], "fail")
             self.assertIn("独立HTML叠字", g2_by["gate2_text_overlap"]["detail"])
 
-        # 4) --from-final 真实实拍/主讲幕豁免 dead_ppt 与阅读窗误判
+        # 4) 有实拍和主讲声明也要拦住纯色静帧，连续实拍仍豁免阅读窗。
         with tempfile.TemporaryDirectory(prefix="koubo_w2_g3_") as td:
             proj = Path(td) / "g3_proj"
             (proj / "output").mkdir(parents=True)
@@ -866,7 +913,9 @@ class Wave2FlowAndGatesTest(unittest.TestCase):
             (proj / "storyboard.json").write_text(json.dumps(sb_g3, ensure_ascii=False), encoding="utf-8")
             _g2b, g3 = acceptance_gate.run_gates_2_and_3_runtime_audit(proj, sb_g3, video_path=final_vid, sample_fps=4.0)
             g3_by = {c["id"]: c for c in g3["checks"]}
-            self.assertEqual(g3_by["gate3_dead_ppt"]["severity"], "pass")
+            self.assertEqual(g3_by["gate3_dead_ppt"]["severity"], "fail")
+            self.assertIn("s1", g3_by["gate3_dead_ppt"]["detail"])
+            self.assertIn("s2", g3_by["gate3_dead_ppt"]["detail"])
             self.assertEqual(g3_by["gate3_reading_hold_cadence"]["severity"], "pass")
 
         # 5) 纯白极简深色大字帧不被 frame_luma 误杀；真正无内容纯白屏仍被拦截

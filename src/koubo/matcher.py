@@ -262,7 +262,7 @@ def _suggest_visual_intent(
     cluster_sfx = str(matched_clusters[0].get("sfx") or "wood_tap") if matched_clusters else "wood_tap"
 
     if slot_idx == 0:
-        return "opening_hook", "开场视觉钩子：围绕首句核心冲突设计强辨识度原创主视觉或实拍叠加大字", "riser_hit"
+        return "opening_hook", "开场让贴题实拍动作直接提出问题，主体清晰，必要时只在空处标一处细节", "riser_hit"
     if slot_idx == total_slots - 1 and total_slots >= 3:
         return "closing_takeaway", "收尾记忆锚点：凝练核心金句与行动印记，与开场呼应", "success_chord"
     if re.search(r"\d+(?:\.\d+)?\s*(?:%|倍|万|亿|小时|分钟|秒|元|块|刀|x|×)", low):
@@ -276,6 +276,24 @@ def _suggest_visual_intent(
     if any(k in low for k in ("案例", "实测", "演示", "界面", "打开", "截图", "效果")):
         return "evidence_showcase", "实证展示：突出真实画面/录屏/截图细节，配合精准局部聚焦或轻巧标注", "camera_shutter"
     return "narrative_metaphor", "概念隐喻：围绕本句意象自由构图、融合实拍氛围或定制 SVG/3D/排版视觉", cluster_sfx
+
+
+# 先找可拍到的动作，再用主题扩展同义检索，避免泛词挤掉具体操作。
+_ACTION_SEARCH = (
+    (r"调试|报错|单元测试|测试失败|运行测试|测试通过|大于号|小于号|修复.{0,5}(代码|错误|漏洞)", "developer debugging code on screen"),
+    (r"写代码|编程|敲代码|代码编辑器", "programmer typing code close up"),
+    (r"提示词|输入框", "typing text in chat window"),
+    (r"订单|运费|免邮", "online shopping checkout cart"),
+    (r"表格|excel|电子表单", "spreadsheet data entry screen"),
+    (r"群聊|群消息|微信|私信|收件箱|发消息", "reading messages on smartphone"),
+    (r"剪辑|时间线|剪视频", "video editor timeline close up"),
+    (r"扫码|支付|付款|结账", "mobile payment checkout"),
+    (r"会议记录|开会|会议纪要", "taking meeting notes"),
+    (r"搜索|搜一下|查资料", "typing search query browser"),
+    (r"充电|电量", "phone battery charging close up"),
+    (r"成本|利润|营收|预算|账单", "analyzing financial reports"),
+    (r"跑步|晨跑", "runner feet close up"),
+)
 
 
 def analyze_content_slots(
@@ -312,8 +330,8 @@ def analyze_content_slots(
         sentence_break = prev_txt.endswith(("。", "！", "？", "!", "?", "；"))
         if cur_dur >= max_slot_sec or (cur_dur >= target_slot_sec and (sentence_break or len(cur_subs) >= 2)):
             raw_slots.append({
-                "start": round(slot_start, 2),
-                "end": round(float(cur_subs[-1].get("end", st)), 2),
+                "start": round(slot_start, 3),
+                "end": round(float(cur_subs[-1].get("end", st)), 3),
                 "text": " ".join(str(x.get("text", "")).strip() for x in cur_subs),
             })
             cur_subs = [sub]
@@ -322,13 +340,12 @@ def analyze_content_slots(
 
     if cur_subs:
         raw_slots.append({
-            "start": round(float(cur_subs[0].get("start", 0.0)), 2),
-            "end": round(float(cur_subs[-1].get("end", 0.0)), 2),
+            "start": round(float(cur_subs[0].get("start", 0.0)), 3),
+            "end": round(float(cur_subs[-1].get("end", 0.0)), 3),
             "text": " ".join(str(x.get("text", "")).strip() for x in cur_subs),
         })
 
     # 2. 为每一槽匹配多维中英检索词、素材形态与纯自由画面意图建议（零固定模板）
-    layout_cycle = ["full", "overlay", "right_panel", "bg_dim"]
     custom_sfx_set = set(get_custom_audio_summary().get("custom_sfx") or [])
     enriched: list[dict[str, Any]] = []
 
@@ -337,9 +354,12 @@ def analyze_content_slots(
         low = txt.lower()
         hit_clusters = [cl for cl in SEMANTIC_CLUSTERS if any(kw in low for kw in cl["keywords"])]
         active_clusters = hit_clusters if hit_clusters else global_clusters
+        actions = [query for pattern, query in _ACTION_SEARCH if re.search(pattern, low)]
+        if actions or len(active_clusters) > 1:
+            active_clusters = [cl for cl in active_clusters if cl["name"] != "ai_agent_llm"]
 
-        vid_queries: list[str] = []
-        img_queries: list[str] = []
+        vid_queries = list(actions)
+        img_queries = list(actions)
         receipt_topic: str | None = None
         cn_tags = re.findall(r"[\u4e00-\u9fff]{2,5}|[a-zA-Z0-9]{2,15}", txt)[:6]
 
@@ -364,15 +384,12 @@ def analyze_content_slots(
         )
 
         # 决定该槽优先融合哪种 B-roll 轨形态
-        if receipt_topic and idx % 3 == 1:
+        if receipt_topic and re.search(r"官网|原文|据报道|来源|截图|官方发布", txt):
             prefer_kind = "receipt"
             prefer_layout = "overlay"
-        elif idx % 2 == 0:
-            prefer_kind = "video"
-            prefer_layout = "bg_dim" if intent_id in ("data_impact", "contrast_reversal") else layout_cycle[idx % len(layout_cycle)]
         else:
-            prefer_kind = "image"
-            prefer_layout = "framed_right" if idx % 4 == 1 else "framed_center"
+            prefer_kind = "video"
+            prefer_layout = "full"
 
         sfx_hint = resolve_motion_cue_query(sfx)
         enriched.append({
@@ -515,7 +532,7 @@ def match_project_assets(
             is_portrait_project = False
 
     own_assets = _discover_own_assets(proj, own_dir=own_dir)
-    seed_stats = seed_local_library_from_workspace() if external_stock else {"videos": 0, "images": 0}
+    seed_stats = seed_local_library_from_workspace() if external_stock and auto_promote else {"videos": 0, "images": 0}
 
     subtitles: list[dict[str, Any]] = []
     sub_file = proj / "subtitles.json"
@@ -605,7 +622,8 @@ def match_project_assets(
                 fetch_errors.append(f"receipt({topic}): {exc}")
 
     # 将拉取到的海量不重复候选分配绑定到每一个时间槽位（严格防同 SHA-256 重复分配）
-    assigned_sha: set[str] = set()
+    from .stock import get_recent_broll_usage, get_retired_broll_hashes
+    assigned_sha = set(get_recent_broll_usage(exclude_project=proj.name)) | set(get_retired_broll_hashes())
     all_videos = [item for batch in video_pool.values() for item in batch]
     all_images = [item for batch in image_pool.values() for item in batch]
 
@@ -631,24 +649,23 @@ def match_project_assets(
         primary_vq = sl["video_queries"][0] if sl["video_queries"] else ""
         primary_iq = sl["image_queries"][0] if sl["image_queries"] else ""
 
-        if not slot_vids and all_videos:
-            ordered_v = [*(video_pool.get(primary_vq) or []), *all_videos]
-            for v in ordered_v:
+        if not slot_vids:
+            for v in video_pool.get(primary_vq, []):
                 sha = str(v.get("sha256") or v.get("file"))
                 if sha not in assigned_sha and len(slot_vids) < 1:
                     assigned_sha.add(sha)
                     slot_vids.append(v["file"])
-                elif len(slot_vids) < 2 and v["file"] not in slot_vids:
-                    slot_vids.append(v["file"])
+                    break
 
-        if not slot_imgs and all_images:
-            ordered_i = [*(image_pool.get(primary_iq) or []), *all_images]
-            for im in ordered_i:
+        if not slot_imgs:
+            for im in image_pool.get(primary_iq, []):
                 sha = str(im.get("sha256") or im.get("file"))
                 if sha not in assigned_sha and len(slot_imgs) < 1:
                     assigned_sha.add(sha)
                     slot_imgs.append(im["file"])
 
+        if not slot_vids:
+            fetch_errors.append(f"{sl['start']:.2f}s 未命中可用实拍，请补充：{primary_vq}")
         r_topic = sl.get("receipt_topic")
         r_file = receipt_pool[r_topic]["file"] if (r_topic and r_topic in receipt_pool) else None
         sl["matched_candidates"] = {
